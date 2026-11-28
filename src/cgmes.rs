@@ -50,8 +50,9 @@ pub enum CgmesError {
     },
     /// No `TopologicalNode` entries at all — the TP profile wasn't loaded.
     NoTopologicalNodes,
-    /// No `TopologicalIsland.AngleRefTopologicalNode` found — the SV profile
-    /// wasn't loaded, or the dataset genuinely has no angle reference.
+    /// No `TopologicalIsland.AngleRefTopologicalNode` found, and no
+    /// in-service machine with a `referencePriority` above 0 to stand in: the
+    /// dataset names no angle reference.
     NoAngleReference,
     /// A `PowerTransformer` with a winding count this converter doesn't
     /// handle (only 2- and 3-winding are supported), or another shape this
@@ -98,7 +99,8 @@ impl std::fmt::Display for CgmesError {
             CgmesError::NoAngleReference => {
                 write!(
                     f,
-                    "no TopologicalIsland.AngleRefTopologicalNode found (is the SV profile loaded?)"
+                    "no TopologicalIsland.AngleRefTopologicalNode, and no machine with a \
+                     referencePriority above 0, to take the angle reference from"
                 )
             }
             CgmesError::UnsupportedTransformer { mrid, reason } => {
@@ -2377,7 +2379,10 @@ fn convert_equipment(
     // ("Nodes with no path to any active source... reported at zero voltage
     // and excluded from the NR solve by modelling them as a fixed
     // (Slack-like) bus at V=0").
-    let mut energized = vec![false; buses.len()];
+    // A dataset without an SV has no islands at all: nothing says a node is
+    // dead, so every one is energized, and the solve finds what isn't.
+    let islands = !by_type(ds, "TopologicalIsland").is_empty();
+    let mut energized = vec![!islands; buses.len()];
     for mrid in by_type(ds, "TopologicalIsland") {
         let ti = own(ds, mrid, "TopologicalIsland")?;
         for tn in ti.get_refs("TopologicalIsland.TopologicalNodes") {
@@ -2753,6 +2758,29 @@ fn convert_equipment(
                 slack_angle_ref_mrid.push(tn_ref.to_string());
             }
         }
+    }
+    // Without an SV, no island names a reference: SSH's own choice stands in,
+    // the in-service machine of the highest `referencePriority` (1 the
+    // highest, 0 "don't care"). A model straight from a planning tool or a
+    // converter has no SV yet, and is no less solvable for it. Islands other
+    // than this machine's get no reference here, as islands an SV leaves out
+    // don't.
+    if slack_indices.is_empty()
+        && let Some(idx) = reference_by_priority(ds, &terms)
+    {
+        before_reference.insert(
+            idx,
+            ReferenceBus {
+                bus_type: buses[idx].bus_type,
+                voltage_mag: buses[idx].voltage_mag,
+                voltage_ang: buses[idx].voltage_ang,
+                island_size: by_type(ds, "TopologicalNode").len(),
+            },
+        );
+        buses[idx].bus_type = BusType::Slack;
+        slack_indices.push(idx);
+        // No SV to take the angle from: the loop below finds nothing for it.
+        slack_angle_ref_mrid.push(String::new());
     }
     if slack_indices.is_empty() {
         return Err(CgmesError::NoAngleReference);
@@ -3540,16 +3568,14 @@ fn build_two_winding(
         (None, None) => (Complex::new(1.0, 0.0), None),
     };
 
-    // z_base is anchored to end1's own nameplate `ratedU` (where the r/x/g/b
-    // ohms/siemens values were actually measured) — NOT bus1's system rated
-    // voltage. The two can genuinely differ by a few percent in real CGMES
-    // data (e.g. a 220 kV nameplate end sitting on a 225 kV system-nominal
-    // bus — confirmed against real fixture data, and against pypowsybl's own
-    // CGMES import, which keeps such a nameplate end as its own distinct
-    // voltage level rather than silently merging it into the bus's system
-    // level). That mismatch is a genuine additional structural (non-tap-
-    // changer) ideal-transformer ratio, folded into `tap` below — not
-    // something to paper over by just picking a different z_base.
+    // End 1's r, x, g and b are ohms and siemens of its winding, which sits
+    // on bus 1: the per-unit base is bus 1's, not end 1's `ratedU`. Where the
+    // nameplate differs from the bus's system voltage (a 400 kV winding on a
+    // 380 kV bus, a 220 kV one on 225), that is an off-nominal turns ratio,
+    // which `structural` below folds into `tap`, and it doesn't rescale the
+    // impedance. Basing the impedance on `ratedU` instead scaled it by
+    // `(base1 / ratedU1)²`: 10% on a 400 kV winding at 380, against the UCTE
+    // reader and PowSyBl alike (cimoxide's UCTE converter's cross-check).
     let r1 = end1.get_f64("PowerTransformerEnd.r").unwrap_or(0.0);
     let x1 = x_override.unwrap_or_else(|| end1.get_f64("PowerTransformerEnd.x").unwrap_or(0.0));
     if r1 == 0.0 && x1 == 0.0 {
@@ -3565,7 +3591,7 @@ fn build_two_winding(
         .get_f64("PowerTransformerEnd.ratedU")
         .ok_or_else(|| missing("PowerTransformerEnd", end1.mrid(), "ratedU"))?
         * 1e3;
-    let z_base = u1 * u1 / s_base_va;
+    let z_base = buses[bus1].u_rated * buses[bus1].u_rated / s_base_va;
     // Structural ratio: each end's own nameplate `ratedU` against the system
     // base voltage of the bus it actually sits on. Both ends contribute, and
     // for the same reason — a nameplate that differs from its bus's system
@@ -3677,9 +3703,9 @@ fn build_star_leg(
         None => (Complex::new(1.0, 0.0), None),
     };
 
-    // z_base anchored to this leg's own end's nameplate `ratedU`; any
-    // mismatch against this leg's own bus's system rated voltage is folded
-    // into `tap` as a structural ratio — same reasoning as `build_two_winding`.
+    // The leg's ohms are its winding's, on its own bus: per unit on that bus's
+    // system voltage, with a nameplate that differs folded into `tap` as a
+    // structural ratio — same reasoning as `build_two_winding`.
     let r = end.get_f64("PowerTransformerEnd.r").unwrap_or(0.0);
     let x = x_override.unwrap_or_else(|| end.get_f64("PowerTransformerEnd.x").unwrap_or(0.0));
     let g = end.get_f64("PowerTransformerEnd.g").unwrap_or(0.0);
@@ -3688,7 +3714,7 @@ fn build_star_leg(
         .get_f64("PowerTransformerEnd.ratedU")
         .ok_or_else(|| missing("PowerTransformerEnd", end.mrid(), "ratedU"))?
         * 1e3;
-    let z_base = u * u / s_base_va;
+    let z_base = buses[bus].u_rated * buses[bus].u_rated / s_base_va;
     let structural = u / buses[bus].u_rated;
     let tap = tap / structural;
 
@@ -4393,6 +4419,28 @@ pub fn out_of_service(element: &Element) -> Element {
         cimmodel::base::FieldValue::Text("false".to_string()),
     );
     Element::with_fields(element.class(), element.mrid().to_string(), fields)
+}
+
+/// The bus of the in-service machine whose `referencePriority` is the highest
+/// (the smallest above 0), ties to the first by mRID: a `SynchronousMachine`
+/// or an `ExternalNetworkInjection`, which both carry one.
+fn reference_by_priority(ds: &CimDataset, terms: &TerminalIndex) -> Option<usize> {
+    ["SynchronousMachine", "ExternalNetworkInjection"]
+        .iter()
+        .flat_map(|class| {
+            sorted_mrids(ds, class).into_iter().filter_map(move |mrid| {
+                let e = ds.entries.get(&mrid)?;
+                let priority = e.get_i64(&format!("{class}.referencePriority"))?;
+                let in_service = e.get_str("Equipment.inService") != Some("false");
+                (priority > 0 && in_service).then_some((priority, mrid))
+            })
+        })
+        .filter_map(|(priority, mrid)| {
+            let bus = terms.bus(&mrid, 0)?;
+            Some((priority, mrid, bus))
+        })
+        .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+        .map(|(_, _, bus)| bus)
 }
 
 /// A reference bus as it was before it became one.

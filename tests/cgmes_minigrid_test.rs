@@ -31,10 +31,9 @@ use gridoxide::run_power_flow_analysis_from_ybus;
 /// makes this fixture's worst deviation *worse* than not modeling
 /// `AsynchronousMachine` at all, 5.05% vs 4.52%).
 ///
-/// Tolerance matches MicroGrid-BE-MAS's own (boundary-truncated, simple
-/// fixed-injection equivalents standing in for the rest of the
-/// interconnected system — same root cause, not a correctness bug, see that
-/// test's own doc comment).
+/// It now matches its own SV to 5e-7 pu and 1e-9 rad. The last gap, 5e-4,
+/// was its transformers' ohms per-unitised on their nameplate `ratedU`
+/// rather than on their buses' voltage; the tolerance holds that fix.
 #[test]
 fn test_cgmes_minigrid() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -76,5 +75,5 @@ fn test_cgmes_minigrid() {
     let result = run_power_flow_analysis_from_ybus(buses, ybus).buses;
 
     let bus_index = cgmes_topological_node_bus_index(&ds).expect("bus index lookup failed");
-    cgmes_common::assert_matches_sv(&result, &bus_index, &expected, 5e-2);
+    cgmes_common::assert_matches_sv(&result, &bus_index, &expected, 1e-5);
 }
