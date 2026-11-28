@@ -1213,6 +1213,8 @@ pub struct NetworkMut<'a> {
     /// Per-bus generation; see [`Network::generation`].
     pub generation: &'a [f64],
     pub tap_changers: &'a [Option<crate::types::TapChanger>],
+    /// Switches among the branches; see [`Network::switches`].
+    pub switches: &'a [usize],
     pub base_mva: f64,
 }
 
@@ -1229,6 +1231,7 @@ impl NetworkMut<'_> {
             bus_countries: self.bus_countries,
             shunts: self.shunts,
             tap_changers: self.tap_changers,
+            switches: self.switches,
             base_mva: self.base_mva,
         }
     }
@@ -2911,6 +2914,17 @@ fn perimeter_flows(
 /// Base-case DC flows, exposed for callers that want the operating point
 /// without going through a full evaluation.
 pub fn base_flows(network: &Network<'_>) -> Vec<f64> {
+    if !network.switches.is_empty() {
+        let m = crate::switch_branches::merge_switch_branches(
+            network.buses,
+            network.lines,
+            network.transformers,
+            network.switches,
+            network.initially_open,
+        );
+        let mut buses = m.buses.clone();
+        return dc_power_flow(&mut buses, &m.lines, &m.transformers, DcOptions::default()).branch_p;
+    }
     let mut buses = network.buses.to_vec();
     dc_power_flow(
         &mut buses,

@@ -98,13 +98,25 @@ reading, and `out_of_service` names every branch left out:
 
 ```text
 note: 8 X-node(s) kept as ordinary buses; boundary-line semantics are not modelled
-note: 2 closed busbar coupler(s) imported as near-zero-impedance branches
+note: 2 busbar coupler(s) kept as switches: a solve merges a closed one's nodes
 note: 3 branch(es) omitted as out of operation
 note: no `U and theta constant` node in file; slack chosen as `BBE2AA1 ` (largest generation)
 ```
 
 A silently dropped element is how an importer produces a plausible wrong answer,
 so nothing is dropped silently.
+
+## Busbar couplers are switches
+
+A coupler (status 2, or 7 when open) keeps its slot among `lines`, because a
+CRAC names it and a remedial action switches it like a line, and
+`UcteImport::switches` lists those slots. It is not solved as a branch:
+`UcteImport::merged` gives the network with every closed coupler's two nodes
+merged into one bus, exactly, as PowSyBl and a CGMES model's TP merge a closed
+switch, and the RAO evaluations do the same for whatever state the actions
+leave the couplers in (`rao::Network::switches`). The stiff entry in `lines` is
+what remains for a caller that solves `lines` directly. An impedance a file
+gives a coupler has no place on a switch and is noted.
 
 ## How far it agrees with pypowsybl
 

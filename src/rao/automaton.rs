@@ -539,6 +539,7 @@ fn shift_until_secure(
             bus_countries: network.bus_countries,
             shunts: network.shunts,
             tap_changers: network.tap_changers,
+            switches: network.switches,
             base_mva: network.base_mva,
         };
         let assessment = measure(crac, &view, resolution, &result.open_branches, model);
@@ -718,6 +719,7 @@ fn smallest_securing(
             bus_countries: network.bus_countries,
             shunts: network.shunts,
             tap_changers: network.tap_changers,
+            switches: network.switches,
             base_mva: network.base_mva,
         };
         let secure = measure(crac, &view, resolution, &result.open_branches, model)
@@ -857,6 +859,7 @@ fn violated(
         bus_countries: network.bus_countries,
         shunts: network.shunts,
         tap_changers: network.tap_changers,
+        switches: network.switches,
         base_mva: network.base_mva,
     };
     // The countries each violated branch touches, so a rule scoped to one can
@@ -915,6 +918,7 @@ fn margin(
         bus_countries: network.bus_countries,
         shunts: network.shunts,
         tap_changers: network.tap_changers,
+        switches: network.switches,
         base_mva: network.base_mva,
     };
     measure(crac, &view, resolution, open, model)

@@ -886,6 +886,7 @@ fn scenarios_after(
                 bus_countries: network.bus_countries,
                 shunts: network.shunts,
                 tap_changers: network.tap_changers,
+                switches: network.switches,
                 base_mva: network.base_mva,
             };
             simulate(
@@ -934,6 +935,7 @@ fn scenarios_after(
                 bus_countries: network.bus_countries,
                 shunts: network.shunts,
                 tap_changers: network.tap_changers,
+                switches: network.switches,
                 base_mva: network.base_mva,
             };
             let mut result = curative_search(

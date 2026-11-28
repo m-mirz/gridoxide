@@ -290,20 +290,42 @@ pub fn load(path: &str) -> Result<Network, String> {
     #[cfg(feature = "ucte")]
     if lower.ends_with(".uct") || lower.ends_with(".ucte") {
         let n = crate::ucte::read(path).map_err(|e| e.to_string())?;
-        let areas = n.country_areas();
+        // As the file switches it: branches out of operation open, closed
+        // couplers' nodes one bus. A bus several nodes make up is labelled by
+        // all of them and identified by its first.
+        let m = n.merged();
+        let (of_bus, area_names) = n.country_areas();
+        let areas = (m.first(&of_bus), area_names);
+        let labels: Vec<String> = m
+            .members
+            .iter()
+            .map(|nodes| {
+                nodes
+                    .iter()
+                    .map(|&i| n.node_codes[i].trim_end())
+                    .collect::<Vec<_>>()
+                    .join("+")
+            })
+            .collect();
+        let mut regulation = n.regulation;
+        for r in &mut regulation {
+            r.controlled_bus = m.bus_of[r.controlled_bus];
+        }
+        let shunts = m.shunts(&n.shunts);
+        let bus_ids = m.first(&n.node_codes);
         return Ok(Network {
-            buses: n.buses,
-            lines: n.lines,
-            transformers: n.transformers,
-            shunts: n.shunts,
+            buses: m.buses,
+            lines: m.lines,
+            transformers: m.transformers,
+            shunts,
             tap_changers: n.tap_changers,
-            regulation: n.regulation,
+            regulation,
             areas,
             // UCTE states no scheduled net position anywhere; `##Z<cc>` gives
             // the membership and nothing else.
             area_targets: Vec::new(),
-            bus_ids: n.node_codes.clone(),
-            labels: n.node_codes,
+            bus_ids,
+            labels,
             branch_labels: n.branch_ids.clone(),
             branch_ids: n.branch_ids,
             format: Format::Ucte,

@@ -64,6 +64,7 @@ impl Case {
             bus_countries: &[],
             shunts: &[],
             tap_changers: &[],
+            switches: &[],
             base_mva: self.net.base_mva,
         }
     }
@@ -211,6 +212,7 @@ fn the_reported_margin_matches_an_independent_evaluation_of_the_winning_network(
         bus_countries: &[],
         shunts: &[],
         tap_changers: &[],
+        switches: &[],
         base_mva: c.net.base_mva,
     };
     let independent = evaluate_with(&c.crac, &network, &c.resolution(), &result.open_branches);
@@ -599,6 +601,7 @@ fn an_action_conditional_on_a_healthy_cnec_is_never_offered() {
         bus_countries: &net.bus_countries,
         shunts: &net.shunts,
         tap_changers: &net.tap_changers,
+        switches: &net.switches,
         base_mva: net.base_mva,
     };
 

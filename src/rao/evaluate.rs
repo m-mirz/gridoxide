@@ -427,6 +427,13 @@ pub struct Network<'a> {
     /// repeat it. Without this, such an action has no positions to choose
     /// between and is silently skipped.
     pub tap_changers: &'a [Option<crate::types::TapChanger>],
+    /// Flat branch indices that are switches rather than branches: UCTE's
+    /// busbar couplers. A CRAC names and a remedial action switches them like
+    /// any branch, so they keep their slots, but the evaluations solve them as
+    /// switches: a closed one's two buses merged into one, exactly, through
+    /// [`merge_switch_branches`](crate::switch_branches::merge_switch_branches).
+    /// Empty for an importer that has none.
+    pub switches: &'a [usize],
     pub base_mva: f64,
 }
 
@@ -846,6 +853,11 @@ pub fn evaluate_with(
     resolution: &Resolution,
     open: &[usize],
 ) -> SecurityResult {
+    if !network.switches.is_empty() {
+        return with_switches_merged(network, open, |merged| {
+            evaluate_with(crac, merged, resolution, open)
+        });
+    }
     let s_base_va = network.base_mva * 1e6;
     let options = DcOptions::default();
     let dc = dc_branches(network.lines, network.transformers, options);
@@ -995,6 +1007,49 @@ pub fn evaluate_with(
     }
 }
 
+/// `evaluate` on `network` with its closed switches merged, for the switch
+/// state `open` sets.
+///
+/// Every result is by flat branch index, which the merge keeps, so it comes
+/// back as it is. A switch itself is reported carrying nothing: no CRAC
+/// monitors a coupler, and a merged one has no flow of its own to report.
+fn with_switches_merged<R>(
+    network: &Network<'_>,
+    open: &[usize],
+    evaluate: impl FnOnce(&Network<'_>) -> R,
+) -> R {
+    let m = crate::switch_branches::merge_switch_branches(
+        network.buses,
+        network.lines,
+        network.transformers,
+        network.switches,
+        open,
+    );
+    with_merge(network, &m, evaluate)
+}
+
+fn with_merge<R>(
+    network: &Network<'_>,
+    m: &crate::switch_branches::SwitchMerge,
+    evaluate: impl FnOnce(&Network<'_>) -> R,
+) -> R {
+    let shunts = m.shunts(network.shunts);
+    let generation = m.sum(network.generation);
+    let bus_ids = m.first(network.bus_ids);
+    let bus_countries = m.first(network.bus_countries);
+    evaluate(&Network {
+        buses: &m.buses,
+        lines: &m.lines,
+        transformers: &m.transformers,
+        shunts: &shunts,
+        generation: &generation,
+        bus_ids: &bus_ids,
+        bus_countries: &bus_countries,
+        switches: &[],
+        ..*network
+    })
+}
+
 /// The AC settings every RAO layer measures with.
 ///
 /// One builder rather than five literals, because the settings are not a
@@ -1132,6 +1187,26 @@ pub fn evaluate_ac(
     open: &[usize],
     ac: &AcOptions<'_>,
 ) -> SecurityResult {
+    if !network.switches.is_empty() {
+        let m = crate::switch_branches::merge_switch_branches(
+            network.buses,
+            network.lines,
+            network.transformers,
+            network.switches,
+            open,
+        );
+        // The options' own shunts and weights, which may be other than the
+        // network's, onto the merged buses too.
+        let (shunts, weights) = (m.shunts(ac.shunts), m.sum(ac.slack_weights));
+        let ac = AcOptions {
+            shunts: &shunts,
+            slack_weights: &weights,
+            ..*ac
+        };
+        return with_merge(network, &m, |merged| {
+            evaluate_ac(crac, merged, resolution, open, &ac)
+        });
+    }
     let s_base_va = network.base_mva * 1e6;
     let dc = dc_branches(network.lines, network.transformers, DcOptions::default());
 

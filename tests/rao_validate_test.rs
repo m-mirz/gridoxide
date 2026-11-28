@@ -53,6 +53,7 @@ impl Case {
             bus_countries: &[],
             shunts: &[],
             tap_changers: &[],
+            switches: &[],
             base_mva: self.net.base_mva,
         }
     }

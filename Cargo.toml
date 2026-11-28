@@ -319,11 +319,11 @@ gpu = ["dep:gridoxide-gpu", "gridoxide-gpu/cuda"]
 capi = ["dep:cbindgen"]
 
 [dev-dependencies]
-# The MATPOWER → CGMES converter, for tests/matpower_via_cgmes_test.rs. Not
-# published yet, so a git pin, at cimoxide #35 on main; the patch below gives
-# it the published cimoxide-model, since the repository doesn't hold the
-# generated classes.
-cimimport = { package = "cimoxide-import", git = "https://github.com/m-mirz/cimoxide", rev = "937d68d067e06f05b8610fb8d854cd1b593fa4f9" }
+# The MATPOWER and UCTE → CGMES converters, for tests/matpower_via_cgmes_test.rs
+# and tests/ucte_via_cgmes_test.rs. Not published yet, so a git pin, at
+# cimoxide #43 on main; the patch below gives it the published
+# cimoxide-model, since the repository doesn't hold the generated classes.
+cimimport = { package = "cimoxide-import", git = "https://github.com/m-mirz/cimoxide", rev = "cea0ec95be7ff90241b0460eb630f9839cdff61d" }
 
 [[test]]
 name = "all"

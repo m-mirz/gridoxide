@@ -49,5 +49,6 @@ mod python;
 pub mod rao;
 #[cfg(feature = "cgmes")]
 pub mod security_analysis;
+pub mod switch_branches;
 #[cfg(feature = "ucte")]
 pub mod ucte;
