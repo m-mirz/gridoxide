@@ -300,3 +300,6 @@ mod tap_control_test;
 #[cfg(feature = "ucte")]
 #[path = "ucte_test.rs"]
 mod ucte_test;
+#[cfg(all(feature = "cgmes", feature = "ucte"))]
+#[path = "ucte_via_cgmes_test.rs"]
+mod ucte_via_cgmes_test;
