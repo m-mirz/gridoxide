@@ -3568,16 +3568,14 @@ fn build_two_winding(
         (None, None) => (Complex::new(1.0, 0.0), None),
     };
 
-    // z_base is anchored to end1's own nameplate `ratedU` (where the r/x/g/b
-    // ohms/siemens values were actually measured) — NOT bus1's system rated
-    // voltage. The two can genuinely differ by a few percent in real CGMES
-    // data (e.g. a 220 kV nameplate end sitting on a 225 kV system-nominal
-    // bus — confirmed against real fixture data, and against pypowsybl's own
-    // CGMES import, which keeps such a nameplate end as its own distinct
-    // voltage level rather than silently merging it into the bus's system
-    // level). That mismatch is a genuine additional structural (non-tap-
-    // changer) ideal-transformer ratio, folded into `tap` below — not
-    // something to paper over by just picking a different z_base.
+    // End 1's r, x, g and b are ohms and siemens of its winding, which sits
+    // on bus 1: the per-unit base is bus 1's, not end 1's `ratedU`. Where the
+    // nameplate differs from the bus's system voltage (a 400 kV winding on a
+    // 380 kV bus, a 220 kV one on 225), that is an off-nominal turns ratio,
+    // which `structural` below folds into `tap`, and it doesn't rescale the
+    // impedance. Basing the impedance on `ratedU` instead scaled it by
+    // `(base1 / ratedU1)²`: 10% on a 400 kV winding at 380, against the UCTE
+    // reader and PowSyBl alike (cimoxide's UCTE converter's cross-check).
     let r1 = end1.get_f64("PowerTransformerEnd.r").unwrap_or(0.0);
     let x1 = x_override.unwrap_or_else(|| end1.get_f64("PowerTransformerEnd.x").unwrap_or(0.0));
     if r1 == 0.0 && x1 == 0.0 {
@@ -3593,7 +3591,7 @@ fn build_two_winding(
         .get_f64("PowerTransformerEnd.ratedU")
         .ok_or_else(|| missing("PowerTransformerEnd", end1.mrid(), "ratedU"))?
         * 1e3;
-    let z_base = u1 * u1 / s_base_va;
+    let z_base = buses[bus1].u_rated * buses[bus1].u_rated / s_base_va;
     // Structural ratio: each end's own nameplate `ratedU` against the system
     // base voltage of the bus it actually sits on. Both ends contribute, and
     // for the same reason — a nameplate that differs from its bus's system
@@ -3705,9 +3703,9 @@ fn build_star_leg(
         None => (Complex::new(1.0, 0.0), None),
     };
 
-    // z_base anchored to this leg's own end's nameplate `ratedU`; any
-    // mismatch against this leg's own bus's system rated voltage is folded
-    // into `tap` as a structural ratio — same reasoning as `build_two_winding`.
+    // The leg's ohms are its winding's, on its own bus: per unit on that bus's
+    // system voltage, with a nameplate that differs folded into `tap` as a
+    // structural ratio — same reasoning as `build_two_winding`.
     let r = end.get_f64("PowerTransformerEnd.r").unwrap_or(0.0);
     let x = x_override.unwrap_or_else(|| end.get_f64("PowerTransformerEnd.x").unwrap_or(0.0));
     let g = end.get_f64("PowerTransformerEnd.g").unwrap_or(0.0);
@@ -3716,7 +3714,7 @@ fn build_star_leg(
         .get_f64("PowerTransformerEnd.ratedU")
         .ok_or_else(|| missing("PowerTransformerEnd", end.mrid(), "ratedU"))?
         * 1e3;
-    let z_base = u * u / s_base_va;
+    let z_base = buses[bus].u_rated * buses[bus].u_rated / s_base_va;
     let structural = u / buses[bus].u_rated;
     let tap = tap / structural;
 
