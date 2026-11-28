@@ -904,6 +904,7 @@ fn leaf(
         bus_countries: network.bus_countries,
         shunts: network.shunts,
         tap_changers: network.tap_changers,
+        switches: network.switches,
         base_mva: network.base_mva,
     };
     let (objective, margin_mw, setpoints, held_setpoints) = optimize_with_open(
@@ -1057,6 +1058,7 @@ fn optimize_with_open(
         bus_countries: network.bus_countries,
         shunts: network.shunts,
         tap_changers: network.tap_changers,
+        switches: network.switches,
         base_mva: network.base_mva,
     };
     let result = optimize(crac, &mut inner, resolution, perimeter, solver, options);

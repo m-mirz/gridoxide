@@ -341,6 +341,7 @@ fn a_phase_shifter_range_action_works_on_a_cgmes_network() {
         bus_countries: &[],
         shunts: &net.shunts,
         tap_changers: &net.tap_changers,
+        switches: &[],
         base_mva: 100.0,
     };
     let crac = Crac {

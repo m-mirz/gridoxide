@@ -2,9 +2,10 @@
 //! UCTE → CGMES converter (`cimimport`).
 //!
 //! Every UCTE file in `tests/data/benchmark-grids/powsybl-open-rao` (OpenRAO's)
-//! is solved twice: as `ucte::read` gives it, and converted to CGMES (EQ, SSH
-//! and TP, no SV: UCTE holds no state) and read by `cgmes_to_network_with` in
-//! both topology modes. Both start flat. They agree to [`AGREE`] at every node
+//! is solved twice: as `ucte::read` gives it, through `UcteImport::merged`
+//! (closed couplers' nodes one bus), and converted to CGMES (EQ, SSH and TP, no
+//! SV: UCTE holds no state) and read by `cgmes_to_network_with` in both
+//! topology modes. Both start flat. They agree to [`AGREE`] at every node
 //! the slack reaches, or by what [`KNOWN`] says and why.
 //!
 //! The converter is checked against pypowsybl's own conversions in cimoxide;
@@ -21,12 +22,6 @@ use gridoxide::{PowerFlowInit, PowerFlowOptions, TapData, ucte};
 
 /// Per-unit magnitude and radians.
 const AGREE: f64 = 1e-9;
-
-/// A closed busbar coupler is a switch in CGMES, which the TP path merges; the
-/// UCTE reader keeps it as a branch, so that a remedial action can open it,
-/// of the impedance the file gives (0.005 Ω in the 16-node files) or a
-/// near-zero one. Files with one agree to this instead.
-const COUPLED: f64 = 1e-4;
 
 /// Files the two readers part on, with why.
 const KNOWN: &[(&str, &str)] = &[
@@ -138,15 +133,17 @@ fn check(root: &Path, path: &Path) -> Result<Option<f64>, String> {
         Err(e) => return Err(format!("{name}: conversion: {e}")),
     };
     let direct = ucte::read(path).map_err(|e| format!("{name}: ucte::read: {e}"))?;
-    let (lines, transformers) = direct.as_switched();
+    // As the file switches it, closed couplers merged as CGMES's TP has them.
+    let merged = direct.merged();
     let solved = gridoxide::run_power_flow(
-        direct.buses.clone(),
-        &lines,
-        &transformers,
-        &direct.shunts,
+        merged.buses.clone(),
+        &merged.lines,
+        &merged.transformers,
+        &merged.shunts(&direct.shunts),
         TapData::none(),
         options(),
     );
+    let solved_buses = merged.unmerge(&direct.buses, &solved.buses);
 
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("ucte-via-cgmes")
@@ -171,9 +168,15 @@ fn check(root: &Path, path: &Path) -> Result<Option<f64>, String> {
             Some((code.to_string(), id.clone()))
         })
         .collect();
-    let reach = reached(direct.buses.len(), &lines, &transformers, direct.slack);
-    let coupled = direct.notes.iter().any(|n| n.contains("busbar coupler"));
-    let bound = if coupled { COUPLED } else { AGREE };
+    let reach = {
+        let on_bus = reached(
+            merged.buses.len(),
+            &merged.lines,
+            &merged.transformers,
+            merged.bus_of[direct.slack],
+        );
+        merged.bus_of.iter().map(|&b| on_bus[b]).collect::<Vec<_>>()
+    };
 
     let mut worst = 0.0f64;
     let mut failed = Vec::new();
@@ -215,10 +218,10 @@ fn check(root: &Path, path: &Path) -> Result<Option<f64>, String> {
             .filter_map(|(k, code)| Some((k, bus_of(code)?)))
             .collect();
         let slack = bus_of(&direct.node_codes[direct.slack]).expect("the slack's node");
-        let d = difference(&solved.buses, &through.buses, &pairs, (direct.slack, slack));
+        let d = difference(&solved_buses, &through.buses, &pairs, (direct.slack, slack));
         worst = worst.max(d);
-        if d >= bound {
-            failed.push(format!("{mode:?}: differs by {d:.2e} (bound {bound:.0e})"));
+        if d >= AGREE {
+            failed.push(format!("{mode:?}: differs by {d:.2e}"));
         }
     }
     match (failed.is_empty(), known) {

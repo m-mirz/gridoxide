@@ -2266,6 +2266,7 @@ fn run_security(a: &args::SecurityArgs) -> Result<bool, String> {
         bus_countries: &network.bus_countries,
         shunts: &network.shunts,
         tap_changers: &network.tap_changers,
+        switches: &network.switches,
         base_mva: network.base_mva,
     };
     let result = evaluate(&crac, &view, &resolution);
@@ -2358,6 +2359,8 @@ struct SecurityNetwork {
     bus_countries: Vec<Option<String>>,
     /// Tap changers, so a CRAC that omits its own tap table still works.
     tap_changers: Vec<Option<gridoxide::types::TapChanger>>,
+    /// Branches that are switches; only UCTE's couplers so far.
+    switches: Vec<usize>,
     /// Shunt admittances. Only the AC re-validation stage reads them; the DC
     /// search has no use for them.
     shunts: Vec<gridoxide::network::ShuntAdm>,
@@ -2404,6 +2407,7 @@ fn load_network_for_security(path: &str) -> Result<SecurityNetwork, String> {
             // the filter that reads this stays off for IIDM networks.
             bus_countries: Vec::new(),
             tap_changers: n.tap_changers,
+            switches: Vec::new(),
             shunts: n.shunts,
             base_mva: n.base_mva,
             notes: n.notes,
@@ -2423,6 +2427,7 @@ fn load_network_for_security(path: &str) -> Result<SecurityNetwork, String> {
             initially_open: n.initially_open,
             bus_countries: n.bus_countries,
             tap_changers: n.tap_changers,
+            switches: n.switches,
             shunts: n.shunts,
             generation: n.generation,
             base_mva: n.base_mva,
@@ -2505,6 +2510,7 @@ fn load_cgmes_for_security(path: &str) -> Result<SecurityNetwork, String> {
         // does not resolve onto buses, so the filter that reads this stays off.
         bus_countries: Vec::new(),
         tap_changers: n.tap_changers,
+        switches: Vec::new(),
         shunts: n.shunts,
         generation: n.generation,
         base_mva: s_base_va / 1e6,
@@ -2634,6 +2640,7 @@ fn run_rao(a: &args::RaoArgs) -> Result<bool, String> {
         bus_countries: &network.bus_countries,
         shunts: &network.shunts,
         tap_changers: &network.tap_changers,
+        switches: &network.switches,
         base_mva: network.base_mva,
     };
     // The reference states a run's configuration as a `RaoParameters` document,

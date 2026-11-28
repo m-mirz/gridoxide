@@ -58,6 +58,7 @@ impl Case {
             bus_countries: &[],
             shunts: &[],
             tap_changers: &[],
+            switches: &[],
             base_mva: self.net.base_mva,
         }
     }
@@ -847,6 +848,7 @@ fn an_ampere_margin_is_measured_in_amperes() {
         bus_countries: &net.bus_countries,
         shunts: &net.shunts,
         tap_changers: &net.tap_changers,
+        switches: &net.switches,
         base_mva: net.base_mva,
     };
     let ac = gridoxide::rao::AcOptions {
@@ -943,6 +945,7 @@ fn the_slack_is_shared_out_in_proportion_to_generation() {
         shunts: &net.shunts,
         generation: &net.generation,
         tap_changers: &net.tap_changers,
+        switches: &net.switches,
         base_mva: net.base_mva,
     };
 

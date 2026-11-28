@@ -811,6 +811,7 @@ fn setpoint_of(
         bus_countries: &net.bus_countries,
         shunts: &net.shunts,
         tap_changers: &net.tap_changers,
+        switches: &net.switches,
         base_mva: net.base_mva,
     };
     gridoxide::rao::injection_setpoint(crac, &view, &resolution, index)
@@ -987,6 +988,7 @@ fn check(scenario: &Scenario) -> Outcome {
         bus_countries: &net.bus_countries,
         shunts: &net.shunts,
         tap_changers: &net.tap_changers,
+        switches: &net.switches,
         base_mva: net.base_mva,
     };
     // The same settings the optimizer measures with, from the same builder: a
@@ -1077,6 +1079,7 @@ fn check(scenario: &Scenario) -> Outcome {
                 bus_countries: &net.bus_countries,
                 shunts: &net.shunts,
                 tap_changers: &net.tap_changers,
+                switches: &net.switches,
                 base_mva: net.base_mva,
             };
             for perimeter in
@@ -1109,6 +1112,7 @@ fn check(scenario: &Scenario) -> Outcome {
         bus_countries: &net.bus_countries,
         shunts: &net.shunts,
         tap_changers: &net.tap_changers,
+        switches: &net.switches,
         base_mva: net.base_mva,
     };
     let evaluated = evaluate_model(

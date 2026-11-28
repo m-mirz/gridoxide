@@ -251,6 +251,16 @@ pub struct UcteImport {
     pub initially_open: Vec<usize>,
     /// Element ids of those branches, parallel to `initially_open`.
     pub out_of_service: Vec<String>,
+    /// Flat branch indices of the busbar couplers (status 2, and 7 open),
+    /// which are switches rather than branches.
+    ///
+    /// Each keeps a slot among [`lines`](Self::lines), as UCTE and a CRAC
+    /// name it like a line and a remedial action switches it like one; its
+    /// entry there is a stiff stand-in for zero impedance. What solves it is
+    /// [`merged`](Self::merged), and the RAO evaluations through
+    /// `rao::Network::switches`: a closed coupler's two nodes become one bus,
+    /// exactly, as PowSyBl and a CGMES model's TP merge a closed switch.
+    pub switches: Vec<usize>,
 }
 
 impl UcteImport {
@@ -284,6 +294,24 @@ impl UcteImport {
             }
         }
         (lines, transformers)
+    }
+    /// The network as the file switches it, ready to solve: branches out of
+    /// operation open, as [`as_switched`](Self::as_switched) has them, and
+    /// every closed coupler's two nodes merged into one bus.
+    ///
+    /// [`SwitchMerge::bus_of`](crate::switch_branches::SwitchMerge::bus_of)
+    /// says which bus each of [`node_codes`](Self::node_codes) is on, and
+    /// [`SwitchMerge::shunts`](crate::switch_branches::SwitchMerge::shunts)
+    /// moves [`shunts`](Self::shunts) onto them.
+    pub fn merged(&self) -> crate::switch_branches::SwitchMerge {
+        let (lines, transformers) = self.as_switched();
+        crate::switch_branches::merge_switch_branches(
+            &self.buses,
+            &lines,
+            &transformers,
+            &self.switches,
+            &self.initially_open,
+        )
     }
 
     pub fn s_base_va(&self) -> f64 {
@@ -924,6 +952,8 @@ fn convert(
     let mut initially_open: Vec<usize> = Vec::new();
     let mut initially_open_transformers: Vec<usize> = Vec::new();
     let mut couplers = 0usize;
+    let mut switches: Vec<usize> = Vec::new();
+    let mut coupler_impedance = 0usize;
 
     for branch in &branches {
         let node1 = *node_index
@@ -956,8 +986,12 @@ fn convert(
         if !in_service {
             out_of_service.push(branch.id.clone());
         }
-        if status_is_coupler(branch.status) {
+        if status_is_coupler(branch.status) && branch.transformer.is_none() {
             couplers += 1;
+            switches.push(lines.len());
+            if branch.r != 0.0 || branch.x != 0.0 || branch.b != 0.0 {
+                coupler_impedance += 1;
+            }
         }
 
         let limits = match branch.current_limit {
@@ -1058,9 +1092,15 @@ fn convert(
 
     if couplers > 0 {
         notes.push(format!(
-            "{couplers} closed busbar coupler(s) imported as near-zero-impedance branches"
+            "{couplers} busbar coupler(s) kept as switches: a solve merges a closed one's nodes"
         ));
     }
+    if coupler_impedance > 0 {
+        notes.push(format!(
+            "{coupler_impedance} coupler(s) state an impedance, which a switch has no place for"
+        ));
+    }
+
     for i in initially_open_transformers {
         initially_open.push(lines.len() + i);
     }
@@ -1128,6 +1168,7 @@ fn convert(
         notes,
         initially_open,
         out_of_service,
+        switches,
     })
 }
 

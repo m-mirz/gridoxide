@@ -57,6 +57,7 @@ impl Case {
             bus_countries: &[],
             shunts: &[],
             tap_changers: &[],
+            switches: &[],
             base_mva: self.net.base_mva,
         }
     }
@@ -580,6 +581,7 @@ fn a_curative_perimeter_may_not_exceed_the_crac_s_usage_limits() {
         bus_countries: &net.bus_countries,
         shunts: &net.shunts,
         tap_changers: &net.tap_changers,
+        switches: &net.switches,
         base_mva: net.base_mva,
     };
     let mut solver = IpmSolver::new();
@@ -672,6 +674,7 @@ fn a_curative_perimeter_stops_once_it_is_better_than_preventive() {
         bus_countries: &net.bus_countries,
         shunts: &net.shunts,
         tap_changers: &net.tap_changers,
+        switches: &net.switches,
         base_mva: net.base_mva,
     };
     let plan_with = |improvement: f64| {
@@ -745,6 +748,7 @@ fn automatons_are_simulated_rather_than_chosen() {
         bus_countries: &[],
         shunts: &[],
         tap_changers: &net.tap_changers,
+        switches: &net.switches,
         base_mva: net.base_mva,
     };
     let mut solver = IpmSolver::new();
@@ -835,6 +839,7 @@ fn curative_perimeters_start_from_what_the_automatons_left() {
         bus_countries: &[],
         shunts: &[],
         tap_changers: &net.tap_changers,
+        switches: &net.switches,
         base_mva: net.base_mva,
     };
     let mut solver = IpmSolver::new();
@@ -918,6 +923,7 @@ fn a_curative_action_can_close_an_out_of_service_branch() {
         bus_countries: &net.bus_countries,
         shunts: &[],
         tap_changers: &net.tap_changers,
+        switches: &net.switches,
         base_mva: net.base_mva,
     };
     let mut solver = IpmSolver::new();
@@ -1051,6 +1057,7 @@ fn a_relative_curative_range_is_anchored_on_the_preventive_result() {
         bus_countries: &net.bus_countries,
         shunts: &[],
         tap_changers: &net.tap_changers,
+        switches: &net.switches,
         base_mva: net.base_mva,
     };
     let mut solver = IpmSolver::new();
@@ -1127,6 +1134,7 @@ fn the_range_kinds_intersect_rather_than_the_last_one_winning() {
         bus_countries: &net.bus_countries,
         shunts: &[],
         tap_changers: &net.tap_changers,
+        switches: &net.switches,
         base_mva: net.base_mva,
     };
     let mut solver = IpmSolver::new();
@@ -1268,6 +1276,7 @@ fn ac_plan(net: &ucte::UcteImport, crac: &Crac) -> gridoxide::rao::Plan {
         bus_countries: &net.bus_countries,
         shunts: &net.shunts,
         tap_changers: &net.tap_changers,
+        switches: &net.switches,
         base_mva: net.base_mva,
     };
     // `RaoUtil.getFlowUnit`: an AC load flow means an ampere objective, and the
@@ -1494,6 +1503,7 @@ fn the_second_preventive_pass_does_not_inherit_a_curative_set_point() {
         bus_countries: &net.bus_countries,
         shunts: &net.shunts,
         tap_changers: &net.tap_changers,
+        switches: &net.switches,
         base_mva: net.base_mva,
     };
     // `RaoParameters_maxMargin_ampere_2p_if_cost_increase.json`, in the fields
@@ -1575,6 +1585,7 @@ fn the_second_preventive_pass_holds_a_curative_close() {
         bus_countries: &net.bus_countries,
         shunts: &net.shunts,
         tap_changers: &net.tap_changers,
+        switches: &net.switches,
         base_mva: net.base_mva,
     };
     // `RaoParameters_maxMargin_ampere_second_preventive.json`, in the fields
@@ -1648,6 +1659,7 @@ fn the_second_preventive_pass_measures_each_state_in_its_own_network() {
         bus_countries: &net.bus_countries,
         shunts: &net.shunts,
         tap_changers: &net.tap_changers,
+        switches: &net.switches,
         base_mva: net.base_mva,
     };
     let mut options = SearchOptions::default();
@@ -1710,6 +1722,7 @@ fn a_curative_shifter_gets_its_own_column_in_the_second_preventive_problem() {
         bus_countries: &net.bus_countries,
         shunts: &net.shunts,
         tap_changers: &net.tap_changers,
+        switches: &net.switches,
         base_mva: net.base_mva,
     };
     let mut options = SearchOptions::default();
@@ -1801,6 +1814,7 @@ fn a_chained_curative_range_governs_the_preventive_tap() {
         bus_countries: &net.bus_countries,
         shunts: &net.shunts,
         tap_changers: &net.tap_changers,
+        switches: &net.switches,
         base_mva: net.base_mva,
     };
     let mut options = SearchOptions::default();
