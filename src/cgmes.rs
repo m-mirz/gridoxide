@@ -733,6 +733,19 @@ struct TapEffect {
     x_override: Option<f64>,
 }
 
+/// A ratio and a phase tap changer on one end act together: CGMES allows both,
+/// and a UCTE transformer regulating ratio and angle is converted to exactly
+/// that. Their ratios multiply; a reactance the phase changer sets wins.
+fn combine(ratio: Option<TapEffect>, phase: Option<TapEffect>) -> Option<TapEffect> {
+    match (ratio, phase) {
+        (Some(r), Some(p)) => Some(TapEffect {
+            tap: r.tap * p.tap,
+            x_override: p.x_override.or(r.x_override),
+        }),
+        (r, p) => r.or(p),
+    }
+}
+
 /// Every position of one tap changer, before the owning transformer folds in
 /// its structural ratio and its side convention.
 ///
@@ -849,6 +862,18 @@ impl TapChangerIndex {
         end_mrid: &str,
         xtx: f64,
     ) -> Result<Option<TapEffect>, CgmesError> {
+        let ratio = self.ratio_effect(ds, end_mrid, xtx)?;
+        let phase = self.phase_effect(ds, end_mrid, xtx)?;
+        Ok(combine(ratio, phase))
+    }
+
+    /// The `RatioTapChanger` on this end at its step, if there is one.
+    fn ratio_effect(
+        &self,
+        ds: &CimDataset,
+        end_mrid: &str,
+        xtx: f64,
+    ) -> Result<Option<TapEffect>, CgmesError> {
         if let Some(mrid) = self.ratio.get(end_mrid) {
             let rtc = own(ds, mrid, "RatioTapChanger")?;
             let step = rtc
@@ -869,6 +894,17 @@ impl TapChangerIndex {
                 x_override: None,
             }));
         }
+        Ok(None)
+    }
+
+    /// The phase tap changer on this end at its step, whichever subtype, if
+    /// there is one.
+    fn phase_effect(
+        &self,
+        ds: &CimDataset,
+        end_mrid: &str,
+        xtx: f64,
+    ) -> Result<Option<TapEffect>, CgmesError> {
         if let Some(mrid) = self.phase_asym.get(end_mrid) {
             let ptc = own(ds, mrid, "PhaseTapChangerAsymmetrical")?;
             let theta_deg = ptc
@@ -998,6 +1034,49 @@ impl TapChangerIndex {
                 })
             };
 
+        // A phase changer owns the table where an end has both, the ratio
+        // held at its own step: the table is one-dimensional, and moving the
+        // angle is what a phase shifter's remedial action does. gridoxide's
+        // UCTE reader and PowSyBl build it the same way.
+        let phase = (|| -> Result<Option<RawTapTable>, CgmesError> {
+            if let Some(mrid) = self.phase_asym.get(end_mrid) {
+                let ptc = own(ds, mrid, "PhaseTapChangerAsymmetrical")?;
+                let Some(theta_deg) =
+                    ptc.get_f64("PhaseTapChangerAsymmetrical.windingConnectionAngle")
+                else {
+                    return Ok(None);
+                };
+                let eval = |s: f64| phase_tap_asymmetrical(ptc, mrid, theta_deg, xtx, Some(s)).ok();
+                return Ok(build(ptc, &eval));
+            }
+            if let Some(mrid) = self.phase_sym.get(end_mrid) {
+                let ptc = own(ds, mrid, "PhaseTapChangerSymmetrical")?;
+                let eval = |s: f64| phase_tap_symmetrical(ptc, mrid, xtx, Some(s)).ok();
+                return Ok(build(ptc, &eval));
+            }
+            if let Some(mrid) = self.phase_linear.get(end_mrid) {
+                let ptc = own(ds, mrid, "PhaseTapChangerLinear")?;
+                let eval = |s: f64| phase_tap_linear(ptc, mrid, xtx, Some(s)).ok();
+                return Ok(build(ptc, &eval));
+            }
+            if let Some((ptc_mrid, table_mrid)) = self.phase_tabular.get(end_mrid) {
+                let ptc = own(ds, ptc_mrid, "PhaseTapChangerTabular")?;
+                let eval = |s: f64| {
+                    phase_tap_tabular(ds, ptc_mrid, table_mrid, s.round() as i64, xtx).ok()
+                };
+                return Ok(build(ptc, &eval));
+            }
+            Ok(None)
+        })()?;
+        if let Some(mut table) = phase {
+            if let Some(held) = self.ratio_effect(ds, end_mrid, xtx)? {
+                for effect in &mut table.effects {
+                    effect.tap *= held.tap;
+                    effect.x_override = effect.x_override.or(held.x_override);
+                }
+            }
+            return Ok(Some(table));
+        }
         if let Some(mrid) = self.ratio.get(end_mrid) {
             let rtc = own(ds, mrid, "RatioTapChanger")?;
             let table = rtc
@@ -1019,31 +1098,6 @@ impl TapChangerIndex {
                 })
             };
             return Ok(build(rtc, &eval));
-        }
-        if let Some(mrid) = self.phase_asym.get(end_mrid) {
-            let ptc = own(ds, mrid, "PhaseTapChangerAsymmetrical")?;
-            let Some(theta_deg) = ptc.get_f64("PhaseTapChangerAsymmetrical.windingConnectionAngle")
-            else {
-                return Ok(None);
-            };
-            let eval = |s: f64| phase_tap_asymmetrical(ptc, mrid, theta_deg, xtx, Some(s)).ok();
-            return Ok(build(ptc, &eval));
-        }
-        if let Some(mrid) = self.phase_sym.get(end_mrid) {
-            let ptc = own(ds, mrid, "PhaseTapChangerSymmetrical")?;
-            let eval = |s: f64| phase_tap_symmetrical(ptc, mrid, xtx, Some(s)).ok();
-            return Ok(build(ptc, &eval));
-        }
-        if let Some(mrid) = self.phase_linear.get(end_mrid) {
-            let ptc = own(ds, mrid, "PhaseTapChangerLinear")?;
-            let eval = |s: f64| phase_tap_linear(ptc, mrid, xtx, Some(s)).ok();
-            return Ok(build(ptc, &eval));
-        }
-        if let Some((ptc_mrid, table_mrid)) = self.phase_tabular.get(end_mrid) {
-            let ptc = own(ds, ptc_mrid, "PhaseTapChangerTabular")?;
-            let eval =
-                |s: f64| phase_tap_tabular(ds, ptc_mrid, table_mrid, s.round() as i64, xtx).ok();
-            return Ok(build(ptc, &eval));
         }
         Ok(None)
     }
