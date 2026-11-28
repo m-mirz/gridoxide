@@ -50,8 +50,9 @@ pub enum CgmesError {
     },
     /// No `TopologicalNode` entries at all — the TP profile wasn't loaded.
     NoTopologicalNodes,
-    /// No `TopologicalIsland.AngleRefTopologicalNode` found — the SV profile
-    /// wasn't loaded, or the dataset genuinely has no angle reference.
+    /// No `TopologicalIsland.AngleRefTopologicalNode` found, and no
+    /// in-service machine with a `referencePriority` above 0 to stand in: the
+    /// dataset names no angle reference.
     NoAngleReference,
     /// A `PowerTransformer` with a winding count this converter doesn't
     /// handle (only 2- and 3-winding are supported), or another shape this
@@ -98,7 +99,8 @@ impl std::fmt::Display for CgmesError {
             CgmesError::NoAngleReference => {
                 write!(
                     f,
-                    "no TopologicalIsland.AngleRefTopologicalNode found (is the SV profile loaded?)"
+                    "no TopologicalIsland.AngleRefTopologicalNode, and no machine with a \
+                     referencePriority above 0, to take the angle reference from"
                 )
             }
             CgmesError::UnsupportedTransformer { mrid, reason } => {
@@ -2377,7 +2379,10 @@ fn convert_equipment(
     // ("Nodes with no path to any active source... reported at zero voltage
     // and excluded from the NR solve by modelling them as a fixed
     // (Slack-like) bus at V=0").
-    let mut energized = vec![false; buses.len()];
+    // A dataset without an SV has no islands at all: nothing says a node is
+    // dead, so every one is energized, and the solve finds what isn't.
+    let islands = !by_type(ds, "TopologicalIsland").is_empty();
+    let mut energized = vec![!islands; buses.len()];
     for mrid in by_type(ds, "TopologicalIsland") {
         let ti = own(ds, mrid, "TopologicalIsland")?;
         for tn in ti.get_refs("TopologicalIsland.TopologicalNodes") {
@@ -2753,6 +2758,29 @@ fn convert_equipment(
                 slack_angle_ref_mrid.push(tn_ref.to_string());
             }
         }
+    }
+    // Without an SV, no island names a reference: SSH's own choice stands in,
+    // the in-service machine of the highest `referencePriority` (1 the
+    // highest, 0 "don't care"). A model straight from a planning tool or a
+    // converter has no SV yet, and is no less solvable for it. Islands other
+    // than this machine's get no reference here, as islands an SV leaves out
+    // don't.
+    if slack_indices.is_empty()
+        && let Some(idx) = reference_by_priority(ds, &terms)
+    {
+        before_reference.insert(
+            idx,
+            ReferenceBus {
+                bus_type: buses[idx].bus_type,
+                voltage_mag: buses[idx].voltage_mag,
+                voltage_ang: buses[idx].voltage_ang,
+                island_size: by_type(ds, "TopologicalNode").len(),
+            },
+        );
+        buses[idx].bus_type = BusType::Slack;
+        slack_indices.push(idx);
+        // No SV to take the angle from: the loop below finds nothing for it.
+        slack_angle_ref_mrid.push(String::new());
     }
     if slack_indices.is_empty() {
         return Err(CgmesError::NoAngleReference);
@@ -4393,6 +4421,28 @@ pub fn out_of_service(element: &Element) -> Element {
         cimmodel::base::FieldValue::Text("false".to_string()),
     );
     Element::with_fields(element.class(), element.mrid().to_string(), fields)
+}
+
+/// The bus of the in-service machine whose `referencePriority` is the highest
+/// (the smallest above 0), ties to the first by mRID: a `SynchronousMachine`
+/// or an `ExternalNetworkInjection`, which both carry one.
+fn reference_by_priority(ds: &CimDataset, terms: &TerminalIndex) -> Option<usize> {
+    ["SynchronousMachine", "ExternalNetworkInjection"]
+        .iter()
+        .flat_map(|class| {
+            sorted_mrids(ds, class).into_iter().filter_map(move |mrid| {
+                let e = ds.entries.get(&mrid)?;
+                let priority = e.get_i64(&format!("{class}.referencePriority"))?;
+                let in_service = e.get_str("Equipment.inService") != Some("false");
+                (priority > 0 && in_service).then_some((priority, mrid))
+            })
+        })
+        .filter_map(|(priority, mrid)| {
+            let bus = terms.bus(&mrid, 0)?;
+            Some((priority, mrid, bus))
+        })
+        .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+        .map(|(_, _, bus)| bus)
 }
 
 /// A reference bus as it was before it became one.
