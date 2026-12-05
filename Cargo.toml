@@ -107,7 +107,7 @@ serde_json = "1.0"
 # decoder as `cimoxide-model`, whose library is named `cimmodel`; `package =`
 # makes the dependency's name match. It replaced 0.3's `cimoxide-decoder` and
 # `cimoxide-structs` — see docs/src/reference/provenance.md.
-cimmodel = { package = "cimoxide-model", version = "0.7.0", optional = true }
+cimmodel = { package = "cimoxide-model", version = "0.8.0", optional = true }
 
 [build-dependencies]
 bindgen = { version = "0.72", optional = true }
@@ -320,10 +320,8 @@ capi = ["dep:cbindgen"]
 
 [dev-dependencies]
 # The MATPOWER and UCTE → CGMES converters, for tests/matpower_via_cgmes_test.rs
-# and tests/ucte_via_cgmes_test.rs. Not published yet, so a git pin, at
-# cimoxide #43 on main; the patch below gives it the published
-# cimoxide-model, since the repository doesn't hold the generated classes.
-cimimport = { package = "cimoxide-import", git = "https://github.com/m-mirz/cimoxide", rev = "cea0ec95be7ff90241b0460eb630f9839cdff61d" }
+# and tests/ucte_via_cgmes_test.rs.
+cimimport = { package = "cimoxide-import", version = "0.8.0" }
 
 [[test]]
 name = "all"
@@ -455,8 +453,3 @@ name = "gpu_probe_dump"
 path = "examples/gpu_probe_dump.rs"
 required-features = ["matpower"]
 
-# cimoxide's repository doesn't hold cimoxide-model's generated class tables,
-# so the git pin above takes the published crate instead: the same release,
-# and the one gridoxide itself uses.
-[patch."https://github.com/m-mirz/cimoxide"]
-cimoxide-model = { version = "0.7.2" }
