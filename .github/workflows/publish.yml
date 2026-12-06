@@ -22,10 +22,15 @@ jobs:
     # the crate. Nothing here depends on that workflow, though: a PyPI failure
     # shouldn't hold back the crate or vice versa.
     #
-    # Holds the CARGO_REGISTRY_TOKEN secret, which is the point of the
-    # environment — scoping the token to this one job, and letting a required
-    # reviewer be added later without touching this file.
+    # Trusted publishing: crates.io's policy for each workspace crate names
+    # this repository, this workflow and this environment, and the job's OIDC
+    # token is exchanged for a crates.io token below. No token is stored. The
+    # environment also lets a required reviewer be added without touching
+    # this file.
     environment: crate-release
+    permissions:
+      contents: read
+      id-token: write   # trusted publishing: OIDC token exchanged for a crates.io token
     steps:
       # No `submodules:` — the two git submodules under tests/data/ hold only
       # test fixtures, and Cargo.toml's `exclude` keeps that whole directory
@@ -104,8 +109,16 @@ jobs:
       # very same .crates; re-verifying would just compile faer twice.
       # `--workspace` publishes in dependency order, gridoxide-sparse first
       # and gridoxide last.
+      #
+      # Trusted publishing: a token valid for 30 minutes, revoked when the job
+      # ends. The dry run needs none.
+      - name: Authenticate with crates.io
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry_run }}
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+
       - name: Publish
         if: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry_run }}
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: cargo publish --workspace --no-verify
