@@ -212,11 +212,16 @@ def test_espheims_contingencies():
 
 
 def test_espheims_contingencies_with_the_voltage_its_sv_holds(tmp_path):
-    """With 231 kV its base solves with limits, and 172 contingencies with it."""
+    """With 231 kV its base solves with limits, and 149 contingencies with it.
+
+    172 until a generator's reactive limits bounded its own output rather than
+    the net injection at its bus: where a load shares the bus, the generator
+    saturates sooner, and more of the outages stall on this stressed base.
+    """
     held = espheim_at_the_voltage_its_sv_holds()
     model = gridoxide.PowerFlowModel.from_cgmes(with_targets(case_files("Espheim"), held, tmp_path))
     limited, stalled_limited, _ = run(model, of_file("Espheim"), enforce_q_limits=True)
-    assert limited == 172
+    assert limited == 149
     unlimited, stalled, _ = run(model, of_file("Espheim"))
     assert unlimited == 191 and set(STALLED) - set(stalled) == {"CO133_69_70", "CO51_24_70", "CO85_43_44"}
 

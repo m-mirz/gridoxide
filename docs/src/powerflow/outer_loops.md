@@ -136,8 +136,9 @@ suite checks precisely that: pinning the controller by hand at the setpoint the 
 no loop running, reproduces the same state.
 
 It also inherits the reactive limits properly. The controller bus is a `PV` bus carrying the
-machine's own capability, so [reactive limits](./q_limits.md) clamp the machine rather than a bus it
-is not connected to — the more correct bound as well as the easier one.
+machine's own capability, shifted by whatever else injects there into a bound on the bus's net
+injection, so [reactive limits](./q_limits.md) clamp the machine rather than a bus it is not connected
+to — the more correct bound as well as the easier one.
 
 The step is `Δ|V|_controller = gain · (target − |V|_controlled)`, with `gain` starting at 1.0 and
 refined by secant from the response observed. The 1.0 is not arbitrary: a machine holding the far

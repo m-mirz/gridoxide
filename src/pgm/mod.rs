@@ -296,12 +296,10 @@ pub struct PgmSymGen {
 ///
 /// `q_min`/`q_max` (VAr, PGM's own field names, optional — `NaN` if
 /// omitted, matching PGM's own "unset" convention for this component) bound
-/// the *bus's net* reactive injection, not any one generator's own gross
-/// terminal output, since `Bus` (like PGM's own aggregated `q_specified`)
-/// only tracks one netted P/Q per node — a real simplification versus a
-/// bus with a PV generator *and* a significant co-located load, but exactly
-/// consistent with how this parser already aggregates every other P/Q
-/// quantity per bus. See [`outerloop::ReactiveLimits`](crate::outerloop::ReactiveLimits)
+/// the regulated generator's own reactive output. `Bus` tracks one netted
+/// P/Q per node, so the parser shifts them by everything else at the node —
+/// loads, other generators — into a bound on the net injection
+/// ([`Bus::limit_net_of`]). See [`outerloop::ReactiveLimits`](crate::outerloop::ReactiveLimits)
 /// for where these get enforced (PV→PQ switching); plain `newton_raphson`
 /// ignores them entirely, same as before.
 #[derive(Clone, Deserialize)]
@@ -1419,15 +1417,16 @@ pub fn pgm_to_network_with(
 
     // PV buses: an active `voltage_regulator` pins its regulated `sym_gen`'s
     // bus voltage magnitude to `u_ref`, letting Q float (see `PgmVoltageRegulator`).
-    let sym_gen_node: HashMap<u64, u64> =
-        input.data.sym_gen.iter().map(|g| (g.id, g.node)).collect();
+    let sym_gen_of: HashMap<u64, &PgmSymGen> =
+        input.data.sym_gen.iter().map(|g| (g.id, g)).collect();
     for vr in &input.data.voltage_regulator {
         if vr.status == 0 {
             continue;
         }
-        let Some(&node) = sym_gen_node.get(&vr.regulated_object) else {
+        let Some(&machine) = sym_gen_of.get(&vr.regulated_object) else {
             continue;
         };
+        let node = machine.node;
         let idx = id_to_idx[&node];
         if buses[idx].bus_type == BusType::PQ {
             buses[idx].bus_type = BusType::PV;
@@ -1442,6 +1441,18 @@ pub fn pgm_to_network_with(
             } else {
                 vr.q_max / s_base_va
             };
+            // Those bound the generator's own output; the node's net
+            // injection, which the bound is on, holds everything else at the
+            // node too (`Bus::limit_net_of`).
+            let own =
+                if machine.status != 0 && machine.load_type == 0 && machine.q_specified.is_finite()
+                {
+                    machine.q_specified / s_base_va
+                } else {
+                    0.0
+                };
+            let other = buses[idx].q_spec - own;
+            buses[idx].limit_net_of(other);
         }
     }
 

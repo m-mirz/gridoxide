@@ -63,17 +63,16 @@ def test_shares_are_proportional_to_capability(solved):
         assert m["share"] == pytest.approx(r / total)
 
 
-def test_unattributed_power_is_surfaced_not_hidden(solved):
-    """A bus whose own machines cannot produce what the solve put there.
+def test_no_reactive_power_is_left_unattributed(solved):
+    """Every regulated bus's machines account for what the solve put there.
 
-    Not an allocation failure — it measures the bus model bounding the *net*
-    injection with limits that describe the machines' own capability.
+    RealGrid used to leave some unattributed where a load shared the bus: the
+    clamp bounded the *net* injection by the machines' own capability. The
+    importer now shifts the bound by the load.
     """
     split = solved.machine_dispatch()
-    short = [b for b in split if abs(b["unattributed"]) > 1e-6]
-    assert short, "RealGrid has buses where a co-located load saturates the machine"
-    for bus in short:
-        assert all(m["at_limit"] for m in bus["machines"])
+    short = [(b["bus"], b["unattributed"]) for b in split if abs(b["unattributed"]) > 1e-6]
+    assert short == []
 
 
 def test_a_model_without_machines_returns_nothing():

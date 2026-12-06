@@ -1250,6 +1250,9 @@ fn convert(c: &mut Collected, options: &IidmOptions) -> Result<IidmImport, IidmE
     // Injections.
     let mut generation = vec![0.0f64; n_buses];
     let mut regulating = vec![false; n_buses];
+    // Per bus, the reactive output its voltage-holding injections scheduled:
+    // the rest of `q_spec` is what their bound is shifted by.
+    let mut held_q = vec![0.0f64; n_buses];
     let mut injections = Vec::with_capacity(c.injections.len());
     for inj in &c.injections {
         let Some(b) = bus_of(&inj.at) else { continue };
@@ -1269,6 +1272,7 @@ fn convert(c: &mut Collected, options: &IidmOptions) -> Result<IidmImport, IidmE
                 buses[b].bus_type = BusType::PV;
                 buses[b].voltage_mag = target_kv * 1000.0 / buses[b].u_rated;
                 regulating[b] = true;
+                held_q[b] += q_pu;
             }
         }
         if inj.q_min.is_finite() {
@@ -1276,6 +1280,14 @@ fn convert(c: &mut Collected, options: &IidmOptions) -> Result<IidmImport, IidmE
         }
         if inj.q_max.is_finite() {
             buses[b].q_max = inj.q_max * 1e6 / s_base_va;
+        }
+    }
+    // The limits bound the machines' own output; a voltage-holding bus's bound
+    // is on its net injection (`Bus::limit_net_of`).
+    for (b, bus) in buses.iter_mut().enumerate() {
+        if regulating[b] {
+            let other = bus.q_spec - held_q[b];
+            bus.limit_net_of(other);
         }
     }
 

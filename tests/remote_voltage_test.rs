@@ -317,6 +317,45 @@ fn a_saturating_machine_is_clamped_at_its_own_limit() {
     );
 }
 
+/// A load beside the machine is the machine's to cover: it saturates at its own
+/// limit, the bus's net injection at that limit less the load.
+#[test]
+fn a_machine_beside_a_load_is_clamped_at_its_own_limit() {
+    use gridoxide::network::{build_ybus, power_injections};
+
+    let (mut buses, lines, transformers) = network(1.05);
+    let load = 0.1;
+    buses[2].q_spec = -load;
+    let ybus = build_ybus(buses.len(), &lines, &transformers).finish();
+
+    let free = solve(
+        buses.clone(),
+        &lines,
+        &transformers,
+        &[machine(2, 1, 1.05, -9.0, 9.0)],
+        true,
+    );
+    let (_, q_free) = power_injections(&free.buses, &ybus);
+    let needed = q_free[2] + load;
+
+    let cap = needed / 2.0;
+    let report = solve(
+        buses,
+        &lines,
+        &transformers,
+        &[machine(2, 1, 1.05, -cap, cap)],
+        true,
+    );
+    assert_eq!(report.stats.status, SolveStatus::Converged);
+    assert_eq!(report.buses[2].bus_type, BusType::PQ);
+    let (_, q) = power_injections(&report.buses, &ybus);
+    assert!(
+        (q[2] + load - cap).abs() < 1e-8,
+        "the machine gives {}, not its own q_max ({cap})",
+        q[2] + load
+    );
+}
+
 /// With no machines, or with the option off, nothing happens at all.
 #[test]
 fn the_option_is_inert_without_data() {

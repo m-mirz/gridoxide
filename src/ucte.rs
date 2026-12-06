@@ -891,6 +891,14 @@ fn convert(
             (Some(lo), Some(hi)) => (-lo * 1e6 / s_base_va, -hi * 1e6 / s_base_va),
             _ => (f64::NEG_INFINITY, f64::INFINITY),
         };
+        // Those bound the node's generation; its load is the rest of the net
+        // injection a voltage-holding node's bound is on (`Bus::limit_net_of`).
+        let (q_min, q_max) = if bus_type == BusType::PQ {
+            (q_min, q_max)
+        } else {
+            let load = node.reactive_load.unwrap_or(0.0) * 1e6 / s_base_va;
+            (q_min - load, q_max - load)
+        };
 
         buses.push(Bus {
             idx,

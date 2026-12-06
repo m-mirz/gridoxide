@@ -48,6 +48,13 @@ pub struct Bus {
     pub q_spec: f64,      // Q specified (generation - load) in p.u., constant-power part
     /// PV bus reactive limits, enforced only by `outerloop::ReactiveLimits`.
     ///
+    /// They bound the bus's **net** reactive injection, the quantity the solve
+    /// computes and `q_spec` states — not the gross output of the machines
+    /// holding the bus. A source document states the machines' own
+    /// capability; an importer turns it into this with
+    /// [`Bus::limit_net_of`], so that a load sharing the bus is covered by the
+    /// machine and the clamp fires when the *machine* saturates.
+    ///
     /// Unbounded is `±∞`, and JSON has no infinity — `serde_json` writes any
     /// non-finite `f64` as `null` and then refuses to read it back, so a
     /// document this crate wrote could not be reopened. Absence is the natural
@@ -64,6 +71,22 @@ pub struct Bus {
     /// summed on top of `p_spec`/`q_spec` at the current voltage estimate.
     #[serde(default)]
     pub zip_terms: Vec<ZipTerm>,
+}
+
+impl Bus {
+    /// Re-expresses the capability of the machines holding this bus as a bound
+    /// on its net injection: `other` is the reactive injection here that is
+    /// not theirs to set — loads, and machines that hold no voltage — in
+    /// per-unit, positive for generation. The net injection reaches a bound
+    /// exactly when the machines reach theirs. An unbounded side stays
+    /// unbounded.
+    ///
+    /// Voltage-dependent terms (`zip_terms`) are not in `other`: they move with
+    /// the voltage the bus is held at, so their share is only exact at that.
+    pub fn limit_net_of(&mut self, other: f64) {
+        self.q_min += other;
+        self.q_max += other;
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

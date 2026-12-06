@@ -2931,7 +2931,7 @@ fn convert_equipment(
         *g = g.max(0.0);
     }
 
-    let voltage_control = voltage_control.finish(&buses);
+    let voltage_control = voltage_control.finish(&mut buses);
     // `idx_of` maps a `TopologicalNode` mRID to a bus index, and it is **not**
     // injective: the skeleton merges galvanically-joined nodes, so several
     // mRIDs can name one bus. Inverting it therefore has to choose, and the
@@ -3365,7 +3365,18 @@ impl VoltageControl {
         }
     }
 
-    fn finish(self, buses: &[Bus]) -> VoltageControlReport {
+    /// Closes the import once every injection is on its bus: the machines'
+    /// summed capability becomes a bound on each held bus's net injection,
+    /// shifted by what else injects there (see [`Bus::limit_net_of`]), and the
+    /// report is written.
+    fn finish(self, buses: &mut [Bus]) -> VoltageControlReport {
+        let other = |b: &Bus| b.q_spec - self.scheduled_q.get(b.idx).copied().unwrap_or(0.0);
+        for (i, seen) in self.seen.iter().enumerate() {
+            if *seen {
+                let o = other(&buses[i]);
+                buses[i].limit_net_of(o);
+            }
+        }
         VoltageControlReport {
             regulated_buses: self.controllers.iter().filter(|c| **c > 0).count(),
             shared_buses: self.controllers.iter().filter(|c| **c > 1).count(),
@@ -3384,10 +3395,7 @@ impl VoltageControl {
             // bus list is longer than the one that existed at `new`. Those buses
             // are internal and carry no machine, hence no scheduled reactive
             // power to subtract.
-            nonregulating_q: buses
-                .iter()
-                .map(|b| b.q_spec - self.scheduled_q.get(b.idx).copied().unwrap_or(0.0))
-                .collect(),
+            nonregulating_q: buses.iter().map(other).collect(),
             machines: self.machines,
         }
     }
@@ -5441,7 +5449,7 @@ mod voltage_control_tests {
             "the second adds"
         );
 
-        let report = vc.finish(&buses);
+        let report = vc.finish(&mut buses);
         assert_eq!(report.regulated_buses, 1);
         assert_eq!(report.shared_buses, 1);
         assert!(report.target_conflicts.is_empty());
@@ -5471,7 +5479,7 @@ mod voltage_control_tests {
         vc.regulate(&mut buses, reg(0, 1.05, -1.0, 1.0, "only"));
         assert_eq!((buses[0].q_min, buses[0].q_max), (-1.0, 1.0));
         assert_eq!(buses[0].voltage_mag, 1.05);
-        let report = vc.finish(&buses);
+        let report = vc.finish(&mut buses);
         assert_eq!(report.shared_buses, 0);
     }
 
@@ -5488,7 +5496,7 @@ mod voltage_control_tests {
         vc.regulate(&mut buses, reg(0, 1.06, -1.0, 1.0, "second"));
 
         assert_eq!(buses[0].voltage_mag, 1.06, "last writer still wins");
-        let report = vc.finish(&buses);
+        let report = vc.finish(&mut buses);
         assert_eq!(report.target_conflicts.len(), 1);
         let c = &report.target_conflicts[0];
         assert_eq!(
@@ -5500,6 +5508,30 @@ mod voltage_control_tests {
         assert_eq!((buses[0].q_min, buses[0].q_max), (-2.0, 2.0));
     }
 
+    /// A load beside the machine is the machine's to cover: the bus's net
+    /// injection is bounded by the machine's capability less the load, so the
+    /// clamp fires when the machine saturates. The machine's own scheduled
+    /// output is not "other" — it is what the solve replaces.
+    #[test]
+    fn a_load_beside_the_machine_shifts_the_bound_on_the_bus() {
+        let mut buses = vec![bus(0)];
+        let mut vc = VoltageControl::new(1);
+        // A 0.3 p.u. reactive load, and the machine's scheduled 0.1 p.u., as
+        // the import puts them in `q_spec`.
+        buses[0].q_spec = -0.3 + 0.1;
+        vc.regulate(
+            &mut buses,
+            Regulation {
+                q_scheduled: 0.1,
+                ..reg(0, 1.02, -1.0, 2.0, "m")
+            },
+        );
+        let report = vc.finish(&mut buses);
+        assert!((buses[0].q_min - (-1.3)).abs() < 1e-12);
+        assert!((buses[0].q_max - 1.7).abs() < 1e-12);
+        assert!((report.nonregulating_q[0] - (-0.3)).abs() < 1e-12);
+    }
+
     /// Agreement within floating-point noise is agreement. Two exports of one
     /// set-point routinely differ in the last digit.
     #[test]
@@ -5508,6 +5540,6 @@ mod voltage_control_tests {
         let mut vc = VoltageControl::new(1);
         vc.regulate(&mut buses, reg(0, 1.02, -1.0, 1.0, "first"));
         vc.regulate(&mut buses, reg(0, 1.02 + 1e-12, -1.0, 1.0, "second"));
-        assert!(vc.finish(&buses).target_conflicts.is_empty());
+        assert!(vc.finish(&mut buses).target_conflicts.is_empty());
     }
 }

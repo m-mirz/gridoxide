@@ -164,60 +164,31 @@ fn the_split_is_exact_and_accounts_for_everything() {
     }
 }
 
-/// Unattributable reactive power is not noise — it is a measurement of a
-/// documented simplification, and it should stay confined to the buses that
-/// simplification affects.
+/// Unattributable reactive power is not noise: it would mean the solve put a
+/// bus outside its machines' joint capability.
 ///
-/// `ReactiveLimits` bounds the bus's *net* injection with limits the importer
-/// filled from the machines' *own* capability. Where nothing else sits at the
-/// bus the two coincide and every bus is fully attributable. Where a reactive
-/// load shares the bus, the machine must cover it too, so it saturates before
-/// the net injection reaches the bound and the clamp fires late.
+/// It used to appear wherever a reactive load shared a regulated bus — six
+/// buses on RealGrid, 0.0436 p.u. in total — because `ReactiveLimits` bounded
+/// the bus's net injection by the machines' own capability, so the clamp fired
+/// late. The importer now shifts the bound by the load (`Bus::limit_net_of`),
+/// and none is left.
 #[test]
-fn unattributed_power_appears_only_where_a_load_shares_the_bus() {
+fn no_reactive_power_is_left_unattributed() {
     let Some(s) = solve() else { return };
 
     // A physical threshold, not a floating-point one: 1e-6 p.u. is 0.1 kVAr on
     // a 100 MVA base. Below it the residue is accumulation noise across a
-    // 6252-bus network — one bus sits at 2e-8 — and calling that a shortfall
-    // would be reading arithmetic as physics.
+    // 6252-bus network.
     const NEGLIGIBLE: f64 = 1e-6;
-    let mut unattributable = 0;
-    for bd in &s.dispatch {
-        if bd.unattributed.abs() <= NEGLIGIBLE {
-            continue;
-        }
-        unattributable += 1;
-        assert!(
-            s.nonregulating_q[bd.bus].abs() > 1e-9,
-            "bus {} cannot account for {} but has nothing else injecting there — \
-             that would be an allocation bug, not the bus-model simplification",
-            bd.bus,
-            bd.unattributed
-        );
-        assert!(
-            bd.machines.iter().all(|m| m.at_limit),
-            "bus {} left {} unattributed while a machine still had headroom",
-            bd.bus,
-            bd.unattributed
-        );
-    }
-
-    let total: f64 = s
+    let unattributable: Vec<(usize, f64)> = s
         .dispatch
         .iter()
-        .map(|b| b.unattributed.abs())
-        .filter(|u| *u > NEGLIGIBLE)
-        .sum();
-    // Recorded, not targeted. If either moves, the bus model changed and the
-    // reason is worth knowing before this number is updated.
-    assert_eq!(
-        unattributable, 6,
-        "buses whose machines cannot account for their own injection"
-    );
+        .filter(|bd| bd.unattributed.abs() > NEGLIGIBLE)
+        .map(|bd| (bd.bus, bd.unattributed))
+        .collect();
     assert!(
-        (total - 0.0436).abs() < 5e-4,
-        "total unattributed {total:.4} pu against the recorded 0.0436"
+        unattributable.is_empty(),
+        "buses whose machines cannot account for their own injection: {unattributable:?}"
     );
 }
 
