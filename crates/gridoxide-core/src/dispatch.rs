@@ -46,20 +46,13 @@ pub struct BusDispatch {
     /// the reactive power the solve put there — they are all at their limits
     /// and it is still not enough. That is not an arithmetic failure here; it
     /// means the **solve** placed the bus outside its machines' joint
-    /// capability, which happens because gridoxide bounds the wrong quantity.
+    /// capability.
     ///
-    /// [`ReactiveLimits`](crate::outerloop::ReactiveLimits) compares
-    /// `Bus::q_min`/`q_max` against the bus's *net* injection, while the CGMES
-    /// importer fills those fields from the machines' *own* capability. Where a
-    /// reactive load shares the bus, the machine has to cover it too, so the
-    /// machine saturates before the net injection reaches the bound and the
-    /// clamp fires late. `pgm::PgmVoltageRegulator`'s doc comment already names
-    /// this as a deliberate simplification of the bus model; this field is the
-    /// first thing that measures it.
-    ///
-    /// Measured on RealGrid: of 416 regulated buses, 50 share their bus with
-    /// another reactive injection and 6 come out unattributable, 0.044 p.u. in
-    /// total. Small, real, and previously invisible.
+    /// It used to appear wherever a reactive load shared the bus: the clamp
+    /// bounded the net injection by the machines' own capability, so it fired
+    /// late. The importers now shift the bound by the load
+    /// ([`Bus::limit_net_of`](crate::types::Bus::limit_net_of)), and on
+    /// RealGrid none is left.
     pub unattributed: f64,
     /// What the shares were derived from.
     pub basis: KeyBasis,

@@ -1171,3 +1171,65 @@ fn the_two_formats_agree_about_everything_a_solve_does_not_read() {
         }
     }
 }
+
+/// A generator's `minMaxReactiveLimits` bound its own output; a load on its
+/// bus takes from that, so the bus's net injection ranges lower by the load.
+#[test]
+fn a_load_beside_a_generator_shifts_its_bus_s_reactive_bound() {
+    let doc = regulating_transformer("", "").replace(
+        "      </iidm:generator>",
+        "      </iidm:generator>\n      <iidm:load id=\"L1\" p0=\"5.0\" q0=\"30.0\" bus=\"B1\" connectableBus=\"B1\"/>",
+    );
+    let net = iidm::parse(&doc).expect("import");
+    let b = net
+        .bus_labels
+        .iter()
+        .position(|l| l.contains("B1"))
+        .expect("B1");
+    let base = net.s_base_va() / 1e6;
+    let bus = &net.buses[b];
+    assert!(
+        (bus.q_min - (-100.0 - 30.0) / base).abs() < 1e-12,
+        "q_min {}",
+        bus.q_min
+    );
+    assert!(
+        (bus.q_max - (100.0 - 30.0) / base).abs() < 1e-12,
+        "q_max {}",
+        bus.q_max
+    );
+}
+
+/// Two generators holding one bus offer their capability together; one holding
+/// no voltage there offers none the clamp could use.
+#[test]
+fn the_generators_holding_a_bus_sum_their_reactive_limits() {
+    let extra = r#"      </iidm:generator>
+      <iidm:generator id="G2" energySource="OTHER" minP="0" maxP="50" voltageRegulatorOn="true"
+                      targetP="5" targetV="400" targetQ="0" bus="B1" connectableBus="B1">
+        <iidm:minMaxReactiveLimits minQ="-50" maxQ="60"/>
+      </iidm:generator>
+      <iidm:generator id="G3" energySource="OTHER" minP="0" maxP="50" voltageRegulatorOn="false"
+                      targetP="5" targetQ="0" bus="B1" connectableBus="B1">
+        <iidm:minMaxReactiveLimits minQ="-7" maxQ="7"/>
+      </iidm:generator>"#;
+    let doc = regulating_transformer("", "").replacen("      </iidm:generator>", extra, 1);
+    let net = iidm::parse(&doc).expect("import");
+    let b = net
+        .bus_labels
+        .iter()
+        .position(|l| l.contains("B1"))
+        .expect("B1");
+    let base = net.s_base_va() / 1e6;
+    let bus = &net.buses[b];
+    assert!(
+        (bus.q_min - (-100.0 - 50.0) / base).abs() < 1e-12,
+        "q_min {}",
+        bus.q_min
+    );
+    assert!(
+        (bus.q_max - (100.0 + 60.0) / base).abs() < 1e-12,
+        "q_max {}",
+        bus.q_max
+    );
+}

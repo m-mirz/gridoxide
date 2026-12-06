@@ -35,12 +35,17 @@ fn fixture(
     pgm_to_buses_and_branches(input, 100e6, 50.0)
 }
 
+/// The base case at `lambda`, as an importer would read it with that much more
+/// load: the reactive limits, bounds on the net injection, shift with the load
+/// beside the machine (`Bus::limit_net_of`).
 fn scaled(start: &[Bus], dir: &LoadingDirection, lambda: f64) -> Vec<Bus> {
     start
         .iter()
         .map(|b| Bus {
             p_spec: b.p_spec + lambda * dir.d_p[b.idx],
             q_spec: b.q_spec + lambda * dir.d_q[b.idx],
+            q_min: b.q_min + lambda * dir.d_q[b.idx],
+            q_max: b.q_max + lambda * dir.d_q[b.idx],
             ..b.clone()
         })
         .collect()
@@ -150,10 +155,13 @@ fn located_events_match_a_brute_force_bisection() {
 /// trace.
 ///
 /// The second half is the one that bites. A clamped bus has its `q_spec`
-/// rewritten to the limit by `ReactiveLimits`; if the loading direction is not
-/// frozen there too, every later step ramps it straight back off the limit. The
-/// curve still converges at every step, so nothing looks wrong — the reactive
-/// limit is simply not enforced any more.
+/// rewritten to the limit by `ReactiveLimits`; if the loading direction does
+/// not keep it there, every later step ramps it straight back off the limit.
+/// The curve still converges at every step, so nothing looks wrong — the
+/// reactive limit is simply not enforced any more.
+///
+/// The limits bound the net injection, so they move with the load beside the
+/// machine: at λ they are the base's shifted by `λ·Δq`.
 #[test]
 fn no_point_on_the_curve_violates_a_reactive_limit() {
     for name in [
@@ -165,6 +173,7 @@ fn no_point_on_the_curve_violates_a_reactive_limit() {
         let direction = LoadingDirection::scale_loads(&start);
         let ybus = build_ybus(start.len(), &lines, &transformers).finish();
 
+        let d_q = direction.d_q.clone();
         let curve = run_continuation(
             start.clone(),
             &lines,
@@ -182,6 +191,8 @@ fn no_point_on_the_curve_violates_a_reactive_limit() {
                     bus_type: point.bus_type[i],
                     voltage_mag: point.voltage_mag[i],
                     voltage_ang: point.voltage_ang[i],
+                    q_min: start[i].q_min + point.lambda * d_q[i],
+                    q_max: start[i].q_max + point.lambda * d_q[i],
                     ..start[i].clone()
                 })
                 .collect();

@@ -190,8 +190,26 @@ fn merge_buses<'a>(idx: usize, members: impl Iterator<Item = &'a Bus>) -> Bus {
     bus.p_spec = members.iter().map(|b| b.p_spec).sum();
     bus.q_spec = members.iter().map(|b| b.q_spec).sum();
     if members.len() > 1 && lead.bus_type != BusType::PQ {
-        bus.q_min = members.iter().filter(|b| holding(b)).map(|b| b.q_min).sum();
-        bus.q_max = members.iter().filter(|b| holding(b)).map(|b| b.q_max).sum();
+        // Each holding member's bound is on its own net injection already
+        // (`Bus::limit_net_of`); the rest add their fixed injection to the
+        // merged bus's net, so to its bound.
+        let fixed: f64 = members
+            .iter()
+            .filter(|b| !holding(b))
+            .map(|b| b.q_spec)
+            .sum();
+        bus.q_min = members
+            .iter()
+            .filter(|b| holding(b))
+            .map(|b| b.q_min)
+            .sum::<f64>()
+            + fixed;
+        bus.q_max = members
+            .iter()
+            .filter(|b| holding(b))
+            .map(|b| b.q_max)
+            .sum::<f64>()
+            + fixed;
     }
     bus.zip_terms = members
         .iter()
@@ -229,6 +247,23 @@ mod tests {
             b_shunt: 0.0,
             g_shunt: 0.0,
         }
+    }
+
+    /// A load on the other side of a closed switch joins the bus the machine
+    /// holds, and the machine has to cover it: the merged bound shifts by it.
+    #[test]
+    fn a_load_merged_in_shifts_the_bound() {
+        let mut buses = vec![
+            bus(0, BusType::Slack, 0.0),
+            bus(1, BusType::PQ, -1.0),
+            bus(2, BusType::PV, 2.0),
+        ];
+        buses[1].q_spec = -0.25;
+        let lines = vec![line(0, 1, 0.1), line(1, 2, 1e-6)];
+        let m = merge_switch_branches(&buses, &lines, &[], &[1], &[]);
+        let b = &m.buses[1];
+        assert_eq!(b.bus_type, BusType::PV);
+        assert_eq!((b.q_min, b.q_max), (-1.25, 0.75));
     }
 
     #[test]

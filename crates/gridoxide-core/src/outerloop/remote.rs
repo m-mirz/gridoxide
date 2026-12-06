@@ -258,16 +258,20 @@ impl OuterLoop for RemoteVoltageControl {
         // clamped against a limit belonging to a bus it is not connected to —
         // which for a bus with nothing else holding it means no limit at all.
         // Summed over everything regulating *at* each bus, because a controller
-        // bus may host locally-regulating machines as well.
-        let capability = |bus: usize, machines: &[RegulatingMachine]| {
+        // bus may host locally-regulating machines as well. As a bound on the
+        // bus's net injection, as the importer writes it (`Bus::limit_net_of`):
+        // shifted by what else injects there, the bus's `q_spec` less the
+        // machines' own schedule.
+        let capability = |bus: usize, machines: &[RegulatingMachine], q_spec: f64| {
             let here: Vec<&RegulatingMachine> =
                 machines.iter().filter(|m| m.at_bus == bus).collect();
             if here.is_empty() {
                 return None;
             }
+            let other = q_spec - here.iter().map(|m| m.q_scheduled).sum::<f64>();
             Some((
-                here.iter().map(|m| m.q_min).sum::<f64>(),
-                here.iter().map(|m| m.q_max).sum::<f64>(),
+                here.iter().map(|m| m.q_min).sum::<f64>() + other,
+                here.iter().map(|m| m.q_max).sum::<f64>() + other,
             ))
         };
 
@@ -278,7 +282,8 @@ impl OuterLoop for RemoteVoltageControl {
                 // Whatever still regulates *at* this bus keeps its own
                 // capability; a bus left with nothing holding it is unlimited,
                 // which is "no constraint", not "no capability".
-                let (lo, hi) = capability(c.controlled_bus, &self.machines)
+                let q_spec = buses[c.controlled_bus].q_spec;
+                let (lo, hi) = capability(c.controlled_bus, &self.machines, q_spec)
                     .unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
                 buses[c.controlled_bus].q_min = lo;
                 buses[c.controlled_bus].q_max = hi;
@@ -297,7 +302,8 @@ impl OuterLoop for RemoteVoltageControl {
                 // move; its target is simply unreachable through this machine.
                 continue;
             }
-            if let Some((lo, hi)) = capability(c.controller_bus, &self.machines) {
+            let q_spec = buses[c.controller_bus].q_spec;
+            if let Some((lo, hi)) = capability(c.controller_bus, &self.machines, q_spec) {
                 buses[c.controller_bus].q_min = lo;
                 buses[c.controller_bus].q_max = hi;
             }

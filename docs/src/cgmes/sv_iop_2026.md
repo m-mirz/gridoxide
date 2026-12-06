@@ -62,7 +62,7 @@ cargo test --release --features cgmes relicapgrid
 | Power flow | 17 cases (report Annex 2) | 13 solve with reactive limits, 6 IGMs agreeing with their SV; 4 stall on their data and converge without limits | `test_power_flow` |
 | Boundary | 8 IGMs | merging the boundary changes no voltage | `test_the_boundary_changes_nothing` |
 | Contingencies | 325, from 7 CO files | 312 solve on the CGM without limits, the reference taking the imbalance; 13 of Espheim's stall, unexplained | `test_every_contingency_runs_on_the_cgm` |
-| Security analysis | the CGM, 325 contingencies | 304 solve, the machines sharing the imbalance; 13 base-case and 4,003 post-contingency violations | `test_the_counts` |
+| Security analysis | the CGM, 325 contingencies | 303 solve, the machines sharing the imbalance; 13 base-case and 3,984 post-contingency violations | `test_the_counts` |
 | SAR | 1 dataset, 4,071 results | cimoxide reports nothing on its results, and nothing on its header the supplied SAR's does not have | `test_cimoxide_finds_nothing_on_the_results_or_new_on_the_header` |
 
 ---
@@ -94,18 +94,23 @@ problem's cause in `KNOWN`; `test_stalled_cases_converge_without_reactive_limits
 | DC-Espheim-Svedala | agrees | 4e-10 | 0.06%, 0.12° | |
 | Galia | agrees | 2e-10 | 0.08%, 0.27° | |
 | Nordheim | agrees | 0 | none | one bus, the angle reference: nothing to solve |
-| Svedala | agrees | 2e-9 | 0.68%, 0.25° | |
+| Svedala | solves, differs | 2e-10 | 2.7%, 1° | NORRSELE_G1 at its minQ, below |
 | DC-Nordheim-Galia | solves, differs | 6e-12 | 0.10%, 7° | data: converter signs, below |
-| Portheim | solves, out of range | 6e-12 | none, at 1.75 p.u. | data: the SV has 700 kV on a 400 kV base |
+| Portheim | solves, differs | 1e-11 | 44%, 1° | data: the SV is 1.75 times G2's target |
 | Espheim | stalls | | | data: below; converges without limits (2e-7) |
 | Nordheim + DC-Nordheim-Galia | solves | 6e-12 | | |
 | Svedala + DC-Espheim-Svedala | solves | 1e-7 | | |
 | Combination 1 (Belgovia + Svedala) | solves | 1e-12 | | |
 | Combination 2 (+ Galia) | solves | 1e-12 | | |
-| All except Espheim | solves, out of range | 1e-7 | | Portheim, as alone |
+| All except Espheim | solves | 3e-7 | | |
 | Espheim + DC-Espheim-Svedala | stalls | | | as Espheim; converges without limits (2e-7) |
 | Combination 3 (+ Espheim + Britheim) | stalls | | | as Espheim; converges without limits (6e-7) |
 | Jotunheim (CGM) | stalls | | | data: below; converges without limits (3e-7) |
+
+Svedala's SV holds 20 machines off their targets. gridoxide clamps 19 of them at the same limits, to within 1.3%. The
+twentieth, NORRSELE_G1, holds its 18.7 kV in the SV. In gridoxide, clamping the others pushes it just past its minQ
+(−55.8 against −50 MVAr), and since a machine is switched one way only, it stays there at 18.2 kV. The SV's tool switched
+in another order. Both are states of the same limits; neither is the only one.
 
 Scaling the load in an SSH is noticed (`test_notices_a_broken_hypothesis`), and files exported by cimoxide solve the
 same (`test_exported_files_solve_the_same`).
@@ -176,11 +181,12 @@ contingency's equipment, all `outOfService`, and leaves the base model as it was
 
 | Network | Reactive limits | Solve | Stall | Test |
 |---|---|---|---|---|
-| Belgovia, Britheim, DC-Espheim-Svedala, Svedala (108) | yes | all | | `test_every_contingency_of_an_igm_solves` |
+| Belgovia, Britheim, DC-Espheim-Svedala (20) | yes | all | | `test_every_contingency_of_an_igm_solves` |
+| Svedala (88) | yes | 87 | `CO19_CL13`, which solves without limits | as above |
 | Galia (12) | yes | 11 | | as above; `CO_HVDC`'s equipment is another IGM's |
 | Belgovia + Svedala, for `Svedala-Belgovia_CO.xml` (4) | yes | all | | `test_the_contingencies_between_two_igms_solve_on_both` |
-| Espheim (201) | no, as its base stalls with them | 188 | 13 | `test_espheims_contingencies` |
-| Espheim at the 231 kV its SV holds (201) | yes | 172 | 29 | `test_espheims_contingencies_with_the_voltage_its_sv_holds` |
+| Espheim (201) | no, as its base stalls with them | 187 | 14 | `test_espheims_contingencies` |
+| Espheim at the 231 kV its SV holds (201) | yes | 149 | 52 | `test_espheims_contingencies_with_the_voltage_its_sv_holds` |
 | Espheim at the 231 kV its SV holds (201) | no | 191 | 10 | as above |
 | The CGM (325), the reference taking the imbalance | no, as its base stalls with them | 312 | 13, Espheim's | `test_every_contingency_runs_on_the_cgm` |
 
@@ -211,20 +217,20 @@ and the base case of each terminal a contingency violates. See [Security Analysi
 
 | | Results |
 |---|---|
-| Contingencies solved / not converging | 304 / 21, Espheim's; the profile has no place for these, so they are not in the SAR |
+| Contingencies solved / not converging | 303 / 22, Espheim's; the profile has no place for these, so they are not in the SAR |
 | Base-case violations of PATL | 13 |
-| Contingency results | 4,003, on 303 contingencies |
-| Of those, on a limit the base case does not violate | 214, on 81 contingencies and 55 terminals |
-| Base cases of other terminals, given for comparison | 55, for 4,071 results in the dataset |
+| Contingency results | 3,984, on 302 contingencies |
+| Of those, on a limit the base case does not violate | 208, on 81 contingencies and 52 terminals |
+| Base cases of other terminals, given for comparison | 52, for 4,049 results in the dataset |
 | Machines shared past their limits | none, in the base case or any contingency solved |
 
-The largest of the 214 are `68-81` at 192% and `65-68` at 178% after `CO190_Aaa_1_`, `CT11_T401` at 167% after
+The largest of the 208 are `68-81` at 192% and `65-68` at 178% after `CO190_Aaa_1_`, `CT11_T401` at 167% after
 `CO31_CT112_T401`, and `GA-TR2_1` at 162% after `CO3`.
 
 **How far the numbers can be taken.**
 
-- *The flows.* `test_flows_agree_with_the_published_flows` compares them with SvPowerFlow on the four IGMs that agree with
-  their SV: a median of at most 0.5 MVA, at most 12 MVA. On the CGM they are up to 746 MVA off its SV, which is no solution
+- *The flows.* `test_flows_agree_with_the_published_flows` compares them with SvPowerFlow on the three IGMs that agree with
+  their SV: a median of at most 0.5 MVA, at most 7 MVA. On the CGM they are up to 746 MVA off its SV, which is no solution
   of its SSH_2.
 - *The state.* The CGM's base is what its SSH_2 gives without reactive limits, as low as 0.75 p.u.
 - *The imbalance.* `SSH_2` schedules some 530 to 650 MW more than the CGM takes, and who takes that changes the answer
@@ -232,9 +238,9 @@ The largest of the 214 are `68-81` at 192% and `65-68` at 178% after `CO190_Aaa_
 
   | `sharing` | Solved / stalled | Base-case violations | `BO-TR2_3`, behind the reference: contingencies, worst |
   |---|---|---|---|
-  | `capability`, by `maxOperatingP` (default) | 304 / 21 | 13 | 303, 127% |
-  | `reference`, the CGM's one reference | 312 / 13 | 17 | 311, 596% |
-  | `equal`, the same for every generator bus | 287 / 38 | 21 | 286, 127% |
+  | `capability`, by `maxOperatingP` (default) | 303 / 22 | 13 | 302, 126% |
+  | `reference`, the CGM's one reference | 312 / 13 | 17 | 311, 597% |
+  | `equal`, the same for every generator bus | 287 / 38 | 21 | 286, 126% |
 
   None is a dispatch. `reference` is how the CGM's SV was made, which therefore fits it best, and cannot validate the
   others: there only two machines leave their schedule, and BO-G1, scheduled at 52.8 MW, runs at -481.8 MW
@@ -278,7 +284,7 @@ The rest of the report's Annex 1 is [cimoxide's](https://github.com/m-mirz/cimox
 | ReliCapGrid data | Jotunheim's SV holds 38 of its 72 voltage controls off their SSH_2 targets, up to 1.32 times. |
 | ReliCapGrid data | The CGM's `SSH_2` schedules some 530 to 650 MW too much; its SV leaves that on one machine, BO-G1 at -481.8 MW. |
 | ReliCapGrid data | A DC-Nordheim-Galia converter's `targetPpcc` and `ACDCConverter.p` have opposite signs; Britheim's have one. |
-| ReliCapGrid data | Portheim's SV has every node at 700 kV on a 400 kV base (1.75 p.u.). |
+| ReliCapGrid data | Portheim's SV has every node at 700 kV on a 400 kV base (1.75 p.u.), 1.75 times G2's target. |
 | ReliCapGrid data | All 578 TATLs are 500 A and none is above its PATL; 558 are below it. |
 | ReliCapGrid data | `GeneratingUnit.normalPF` is scaled per IGM (100 for most, 200 for Espheim, 1 for Britheim), so it cannot share across a CGM. |
 

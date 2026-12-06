@@ -26,10 +26,17 @@ use crate::types::{Bus, BusType};
 ///   place when it clamps a generator, so re-deriving the base later would fold
 ///   a machine's reactive limit into the *load* direction and quietly
 ///   un-enforce it on the next step.
+///
+/// The reactive limits are captured too. They bound a voltage-holding bus's
+/// net injection, the machines' capability shifted by what else injects there
+/// ([`Bus::limit_net_of`]); as the direction moves that, the bound moves with
+/// it, so a machine beside a growing load saturates when *it* runs out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BaseSpec {
     pub p: Vec<f64>,
     pub q: Vec<f64>,
+    pub q_min: Vec<f64>,
+    pub q_max: Vec<f64>,
 }
 
 impl BaseSpec {
@@ -37,6 +44,8 @@ impl BaseSpec {
         Self {
             p: buses.iter().map(|b| b.p_spec).collect(),
             q: buses.iter().map(|b| b.q_spec).collect(),
+            q_min: buses.iter().map(|b| b.q_min).collect(),
+            q_max: buses.iter().map(|b| b.q_max).collect(),
         }
     }
 }
@@ -172,31 +181,50 @@ impl LoadingDirection {
         self.d_p.iter().chain(&self.d_q).all(|v| *v == 0.0)
     }
 
-    /// Stop moving this bus's reactive injection.
+    /// Pin this bus's reactive injection to the limit it was just clamped at.
     ///
     /// Called when [`ReactiveLimits`](crate::outerloop::ReactiveLimits) clamps a
-    /// generator: it has just written `q_spec = q_min|q_max`, and the next
-    /// `q_spec ← q_base + λ·Δq` write would overwrite that clamp and silently
-    /// un-enforce the limit. Zeroing `Δq` and re-basing `q_base` on the clamped
-    /// value is what makes the limit stick for the rest of the trace.
+    /// generator at `lambda`: it has just written `q_spec = q_min|q_max`, the
+    /// bound on the bus's net injection there. That bound moves with `λ·Δq`
+    /// ([`apply`](Self::apply)), because what beside the machine `Δq` changes
+    /// is the machine's to cover, and the machine stays at its own limit. So
+    /// the base is re-set to put `q_spec` on the bound at `lambda`, and `Δq` is
+    /// kept: every later write lands on the bound again rather than ramping the
+    /// machine past it.
     ///
     /// `Δp` is deliberately untouched: under `scale_loads` a generator's `Δp` is
     /// already zero, and under a pickup direction it is that machine's active
     /// share, which a *reactive* limit says nothing about.
-    pub(crate) fn freeze_reactive(&mut self, bus: usize, base: &mut BaseSpec, clamped_q: f64) {
-        self.d_q[bus] = 0.0;
-        base.q[bus] = clamped_q;
+    pub(crate) fn freeze_reactive(
+        &mut self,
+        bus: usize,
+        base: &mut BaseSpec,
+        clamped_q: f64,
+        lambda: f64,
+    ) {
+        base.q[bus] = clamped_q - lambda * self.d_q[bus];
     }
 
-    /// Writes `s_spec(λ) = s_base + λ·Δs` into `buses`.
+    /// Writes `s_spec(λ) = s_base + λ·Δs` into `buses`, and moves the reactive
+    /// limits by the same `λ·Δq`.
+    ///
+    /// At a voltage-holding bus `Δq` changes what injects beside its machines,
+    /// so the bound on the net injection shifts by it ([`BaseSpec`]). The
+    /// direction is read as that change: an importer that keeps the machines'
+    /// scheduled output in `q_spec` (CGMES, MATPOWER) has it scaled by
+    /// [`scale_loads`](Self::scale_loads) as though it were load, where the
+    /// machine is a net consumer; PGM keeps only the load there.
     ///
     /// Applied against the saved base rather than multiplicatively against the
     /// current value, so stepping back and forth along the curve — which the
     /// event locator does on every bisection trial — cannot accumulate drift.
     pub(crate) fn apply(&self, base: &BaseSpec, lambda: f64, buses: &mut [Bus]) {
         for b in buses.iter_mut() {
-            b.p_spec = base.p[b.idx] + lambda * self.d_p[b.idx];
-            b.q_spec = base.q[b.idx] + lambda * self.d_q[b.idx];
+            let i = b.idx;
+            b.p_spec = base.p[i] + lambda * self.d_p[i];
+            b.q_spec = base.q[i] + lambda * self.d_q[i];
+            b.q_min = base.q_min[i] + lambda * self.d_q[i];
+            b.q_max = base.q_max[i] + lambda * self.d_q[i];
         }
     }
 }

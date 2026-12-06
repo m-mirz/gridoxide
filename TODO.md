@@ -96,6 +96,29 @@ flows and the AC-OPF. Everything else is CPU only. `GpuBatchSolver` and
   counterpart; every scenario starts from the last `solve()`. A DC solve per
   scenario on the device would give it one.
 
+# Reactive limits
+
+Not the GPU's: left open by #47, which bounds a generator's own reactive
+output, sums IIDM's limits and moves them with the load in continuation.
+
+- [ ] **Switching back.** `ReactiveLimits` never returns a clamped machine to
+  holding its voltage, even when its voltage ends up on the wrong side of its
+  target. That is how ReliCapGrid's Svedala keeps NORRSELE_G1 at its minQ, at
+  18.2 kV, where the published SV holds its 18.7 kV target: clamping the
+  others pushes it just past -50 MVAr (-55.8), and it stays. Switching every
+  such machine back at once made them flip back and forth until each ran out
+  of switches; one switch per pass, worst first, diverged on a plain Newton
+  solve. It wants a design of its own, as powsybl's capped switching.
+  pandapower and MATPOWER switch one way only, so eurigrid would then differ
+  from pandapower at its four machines in that state.
+- [ ] **The machines' schedule in the loading direction.** Continuation's
+  `scale_loads` reads Δq from a bus's `q_spec`, and moves the bound on a
+  voltage-holding bus by it. CGMES and MATPOWER keep the machines' scheduled
+  output in that `q_spec`, so where a voltage-holding bus is a net consumer,
+  that output is scaled as though it were load; PGM keeps only the load
+  there. Leaving it out of `q_spec` would fix it, but the CGMES dispatch
+  split, the Python bus table and cimlens all read that value.
+
 # Settled
 
 Measured, and not to be tried again without a reason:

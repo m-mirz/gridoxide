@@ -84,19 +84,16 @@ fn fullgrids_nine_machine_bus_holds_what_its_machines_jointly_hold() {
         eprintln!("skipping: FullGrid fixture not checked out");
         return;
     };
+    // The band is shifted by whatever else injects at the bus, into a bound on
+    // its net injection (`Bus::limit_net_of`); its width is the machines' alone.
     let joint = net
         .buses
         .iter()
-        .find(|b| b.bus_type == BusType::PV && (b.q_max - 12.0).abs() < 1e-9)
-        .expect("the six-machine bus should hold ±12 pu");
-    assert!(
-        (joint.q_min - -12.0).abs() < 1e-9,
-        "q_min {} is not six machines' worth",
-        joint.q_min
-    );
+        .find(|b| b.bus_type == BusType::PV && (b.q_max - b.q_min - 24.0).abs() < 1e-9)
+        .expect("the six-machine bus should hold a band of 24 pu, ±12");
     // And not one machine's worth, which is what it used to be.
     assert!(
-        (joint.q_max - 2.0).abs() > 1.0,
+        (joint.q_max - joint.q_min - 4.0).abs() > 1.0,
         "this looks like a single machine's nameplate again"
     );
 }

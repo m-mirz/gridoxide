@@ -194,11 +194,13 @@ STALLED = sorted(["CO154_8_5", "CO48_23_24", "CO51_24_70", "CO54_26_30", "CO63_3
     ("Britheim", 2, []),
     ("DC-Espheim-Svedala", 2, []),
     ("Galia", 11, ["CO_HVDC"]),   # its equipment is DC-Nordheim-Galia's
-    ("Svedala", 88, []),
+    ("Svedala", 87, []),
 ])
 def test_every_contingency_of_an_igm_solves(area, solved, absent):
-    """With reactive limits, on the IGM whose CO file names them."""
-    assert run(area, of_file(area), enforce_q_limits=True) == (solved, [], absent)
+    """With reactive limits, on the IGM whose CO file names them. One of Svedala's stalls with them, and solves
+    without: its machines switch one way only, as NORRSELE_G1 does in the base (test_relicapgrid_power_flow)."""
+    stalled = ["CO19_CL13"] if area == "Svedala" else []
+    assert run(area, of_file(area), enforce_q_limits=True) == (solved, stalled, absent)
 
 
 def test_the_contingencies_between_two_igms_solve_on_both():
@@ -207,16 +209,22 @@ def test_the_contingencies_between_two_igms_solve_on_both():
 
 
 def test_espheims_contingencies():
-    """Without limits, as its base stalls with them (test_power_flow.KNOWN)."""
-    assert run("Espheim", of_file("Espheim")) == (188, STALLED, [])
+    """Without limits, as its base stalls with them (test_power_flow.KNOWN). CO190_Aaa_1_ stalls too on the
+    IGM, though not on the CGM nor at the voltage its SV holds."""
+    assert run("Espheim", of_file("Espheim")) == (187, sorted([*STALLED, "CO190_Aaa_1_"]), [])
 
 
 def test_espheims_contingencies_with_the_voltage_its_sv_holds(tmp_path):
-    """With 231 kV its base solves with limits, and 172 contingencies with it."""
+    """With 231 kV its base solves with limits, and 149 contingencies with it.
+
+    172 until a generator's reactive limits bounded its own output rather than
+    the net injection at its bus: where a load shares the bus, the generator
+    saturates sooner, and more of the outages stall on this stressed base.
+    """
     held = espheim_at_the_voltage_its_sv_holds()
     model = gridoxide.PowerFlowModel.from_cgmes(with_targets(case_files("Espheim"), held, tmp_path))
     limited, stalled_limited, _ = run(model, of_file("Espheim"), enforce_q_limits=True)
-    assert limited == 172
+    assert limited == 149
     unlimited, stalled, _ = run(model, of_file("Espheim"))
     assert unlimited == 191 and set(STALLED) - set(stalled) == {"CO133_69_70", "CO51_24_70", "CO85_43_44"}
 

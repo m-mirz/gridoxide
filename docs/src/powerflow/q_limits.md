@@ -111,14 +111,21 @@ passes** rather than resetting to a flat start. Since only one bus's type change
 pass's converged state is normally very close to the next equilibrium, so re-solving after a switch
 typically takes only a few extra Newton iterations, not a full fresh solve.
 
-### Scope: net injection, not per-device limits
+### Scope: the machines' limits, as a bound on the net injection
 
-`Bus::q_min`/`q_max` bound the bus's *net* reactive injection — the same aggregate quantity `q_spec`
-already represents when multiple loads/generators share a node (see `pgm::PgmVoltageRegulator`'s own
-`q_min`/`q_max` parsing, which sums each active generator's limits at a bus exactly the way `p_spec` is
-already summed). Pinning `q_spec` to a violated limit only achieves that limit exactly if the bus carries
-no voltage-dependent ZIP-model load terms (`Bus::zip_terms`) — true for the common case of a bus that's
-purely a PV/generator connection, not true in general if a voltage-dependent load is co-located there.
+`Bus::q_min`/`q_max` bound the bus's *net* reactive injection, the quantity the solve computes and
+`q_spec` states. A source document states the *machines'* own capability, and a reactive load on the
+same bus is the machine's to cover. So every importer shifts the machines' summed limits by the rest of
+the bus's reactive injection (`Bus::limit_net_of`): loads, and machines that hold no voltage. The net
+injection then reaches a bound exactly when the machines reach theirs, which is how MATPOWER's and
+pandapower's `enforce_q_lims` compare each generator's own output with its `QMAX`/`QMIN`.
+Remote voltage control (see [outer loops](./outer_loops.md)) shifts the capability it moves to the machine's own bus
+the same way, and buses merged across a closed switch add the fixed injection of their members that
+hold no voltage.
+
+Pinning `q_spec` to a violated bound then puts the machines exactly at their limit, unless the bus
+carries voltage-dependent ZIP-model load terms (`Bus::zip_terms`): those move with the voltage, so
+their share is only exact at the voltage the bus was held at.
 
 ### Validated against real data
 
@@ -173,13 +180,10 @@ Newton system, and is not built, because no fixture exercises it.
 It is worth reading `unattributed` on the result. A non-zero value means the machines at that bus
 are all at their limits and *still* cannot account for the reactive power the solve put there.
 
-That is not an arithmetic failure. It happens because the clamp above compares `q_min`/`q_max`
-against the bus's **net** injection, while the CGMES importer fills those fields from the machines'
-**own** capability. Where a reactive load shares the bus, the machine must cover it too — so the
-machine saturates before the net injection reaches the bound, and the clamp fires late. On RealGrid,
-50 of 416 regulated buses share their bus with another reactive injection and 6 come out
-unattributable, 4.4 MVAr in total.
+That used to happen wherever a reactive load shared a regulated bus: the clamp bounded the net
+injection by the machines' own capability, so a machine had to cover the load beyond its limit before
+the clamp fired. On RealGrid 6 of 416 regulated buses came out unattributable, 4.4 MVAr in total; on a
+6,834-bus European case solved against pandapower, 80 of 1,181 voltage-holding buses were switched wrongly and
+voltages were off by up to 0.044 p.u. The importers now shift the bound by the load (above): read from
+MATPOWER or from CGMES, the two solvers agree to 6e-7 p.u. and switch the same 221 buses.
 
-The simplification was already documented (`pgm::PgmVoltageRegulator`'s doc comment names it);
-nothing had measured it before. Correcting it means bounding the machine part rather than the net,
-which changes power-flow answers and so is deliberately not folded into an attribution pass.

@@ -454,7 +454,7 @@ pub fn to_network(case: &MatpowerCase) -> Result<MatpowerNetwork, MatpowerError>
             ((gen_p[i] - b[PD]) / base, (gen_q[i] - b[QD]) / base)
         };
         generation[i] = gen_p[i].max(0.0) / base;
-        buses.push(Bus {
+        let mut bus = Bus {
             idx: i,
             bus_type,
             voltage_mag: if regulated { vg[i].unwrap_or(1.0) } else { 1.0 },
@@ -477,7 +477,14 @@ pub fn to_network(case: &MatpowerCase) -> Result<MatpowerNetwork, MatpowerError>
             },
             u_rated: b[BASE_KV] * 1e3,
             zip_terms: Vec::new(),
-        });
+        };
+        // `QMAX`/`QMIN` bound each generator's own output, as MATPOWER's
+        // `enforce_q_lims` reads them; the bus's demand is the rest of its net
+        // injection.
+        if regulated && !isolated[i] {
+            bus.limit_net_of(-b[QD] / base);
+        }
+        buses.push(bus);
         if !isolated[i] && (b[GS] != 0.0 || b[BS] != 0.0) {
             shunts.push(ShuntAdm {
                 at: i,
@@ -1132,6 +1139,10 @@ mpc.branch = [
         assert_eq!(b2.voltage_ang, 0.0);
         // The offline generator at bus 2 adds nothing.
         assert!((b2.p_spec - (40.0 - 20.0) / 100.0).abs() < 1e-15);
+        // Its generator's limits bound its own output: the bus's net
+        // injection, demand included, ranges 10 Mvar lower.
+        assert!((b2.q_max - (100.0 - 10.0) / 100.0).abs() < 1e-15);
+        assert!((b2.q_min - (-50.0 - 10.0) / 100.0).abs() < 1e-15);
 
         // A generator on a PQ bus is a fixed injection, Q included.
         assert_eq!(b3.bus_type, BusType::PQ);

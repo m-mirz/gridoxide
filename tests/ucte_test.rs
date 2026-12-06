@@ -769,3 +769,21 @@ fn ucte_supplies_membership_but_never_a_schedule() {
     let areas = gridoxide::outerloop::AreaDefinition::uniform(&net.buses, of_bus, names.len());
     assert_eq!(areas.targets, vec![0.0; 4]);
 }
+
+#[test]
+fn a_node_s_reactive_limits_bound_its_generation_with_its_load_beside_it() {
+    // `BBE1AA1` holds its voltage with ±9000 Mvar of generation; given a
+    // 300 Mvar load, its net injection ranges 300 Mvar lower.
+    let text = std::fs::read_to_string(fixture("TestCase12Nodes.uct")).expect("fixture");
+    let line = "BBE1AA1  BE1          0 2 400.00 2500.00 0.00000 -1500.0";
+    assert!(text.contains(line));
+    let text = text.replace(
+        line,
+        "BBE1AA1  BE1          0 2 400.00 2500.00 300.000 -1500.0",
+    );
+    let net = ucte::parse(text.as_bytes()).expect("import");
+    let b = &net.buses[net.node_index["BBE1AA1 "]];
+    assert_eq!(b.bus_type, BusType::PV);
+    assert!((b.q_min - (-93.0)).abs() < 1e-9, "q_min {}", b.q_min);
+    assert!((b.q_max - 87.0).abs() < 1e-9, "q_max {}", b.q_max);
+}
