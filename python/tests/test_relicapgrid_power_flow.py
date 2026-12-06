@@ -136,7 +136,10 @@ ESPHEIM_WHY = ("Espheim's SSH has TannrsCk SM and the two ExternalNetworkInjecti
                "(test_espheim_solves_with_the_target_its_sv_holds). The report: only VeraGrid solves Espheim.")
 OPPOSITE_SIGNS = ["BP HVDC GA-NH NH side: angle 2 degrees off the published angles",
                   "TAC Ap: angle 7 degrees off the published angles"]
-PORTHEIM = ["2 buses out of range, 1.75 p.u. of nominal"]
+PORTHEIM = ["Portheim BB10.5: angle 1 degrees off the published angles",
+            "R3: solved 394.5 kV, published 700.0 kV"]
+NORRSELE = ["NORRSELE_G1_CNODE: angle 1 degrees off the published angles",
+            "NORRSELE_G1_CNODE: solved 18.2 kV, published 18.7 kV"]
 
 # Problems by case: (why, problems). All of these are in the data as supplied.
 KNOWN = {
@@ -145,11 +148,14 @@ KNOWN = {
                           "two IGMs disagree on the convention (the report's §4.1 HVDC power convention).",
                           OPPOSITE_SIGNS),
     "Espheim": (ESPHEIM_WHY, [STALLED]),
-    "Portheim": ("The case's own SV has every node at 700 kV on a 400 kV base; gridoxide's two buses (eight "
-                 "TopologicalNodes joined by closed switches) reproduce it from the angle reference. The report "
-                 "notes too much imbalance on Portheim.", PORTHEIM),
+    "Portheim": ("The case's own SV has every node at 700 kV on a 400 kV base, and BB10.5 at 18.4 kV where G2's "
+                 "RegulatingControl holds it at 10.5: 1.75 times its target, so the SV is no solution of the SSH. "
+                 "gridoxide holds the target. The report notes too much imbalance on Portheim.", PORTHEIM),
+    "Svedala": ("19 of the 20 machines its SV holds off their targets are as gridoxide clamps them, at their limits. "
+                "NORRSELE_G1 is not: switching the others pushes it just past its minQ (-55.8 against -50 MVAr) and, "
+                "switched one way only, it stays there at 18.2 kV, below its 18.7 kV target. The SV's tool switched "
+                "in another order.", NORRSELE),
     "Espheim + DC-Espheim-Svedala": (ESPHEIM_WHY, [STALLED]),
-    "All except Espheim": ("Portheim, as alone.", PORTHEIM),
     "Combination 3": (ESPHEIM_WHY, [STALLED]),
     CGM: ("Jotunheim's SV holds 38 of its 72 voltage controls off their SSH_2 targets, up to 1.32 times (ERIKSHAMN_G1: "
           "20.9 kV, 27.7 in the SV), so it is no solution of that SSH_2. With those targets the reactive limits "

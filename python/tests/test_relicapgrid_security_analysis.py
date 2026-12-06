@@ -60,9 +60,10 @@ def name_of(terminal):
 # --- the flows ---------------------------------------------------------------
 
 @pytest.mark.parametrize("case, median, largest", [
-    ("Belgovia", 0.01, 5), ("Britheim", 0.5, 1.5), ("Galia", 0.02, 7), ("Svedala", 0.1, 12)])
+    ("Belgovia", 0.01, 5), ("Britheim", 0.5, 1.5), ("Galia", 0.02, 7)])
 def test_flows_agree_with_the_published_flows(case, median, largest):
-    """MVA between terminal_flows and SvPowerFlow, on IGMs that agree with their SV."""
+    """MVA between terminal_flows and SvPowerFlow, on IGMs that agree with their SV: not Svedala, whose
+    NORRSELE_G1 gridoxide holds at a reactive limit (test_relicapgrid_power_flow.KNOWN)."""
     solution = solve(grid_files(case))
     assert not solution.problems
     objects = objects_of(tuple(grid_files(case)))
@@ -122,13 +123,13 @@ def test_a_result_is_its_limit_and_current():
 
 def test_the_counts():
     a = analysis()
-    assert (a.solved, len(a.stalled), a.absent) == (304, 21, [])
+    assert (a.solved, len(a.stalled), a.absent) == (303, 22, [])
     base = [v for v in violations() if not v["contingency"]]
     after = [v for v in violations() if v["contingency"]]
     violated = {v["limit"] for v in base}
     new = [v for v in after if v["limit"] not in violated]
-    assert (len(base), len(after)) == (13, 4003)
-    assert (len(new), len({v["contingency"] for v in new}), len({v["terminal"] for v in new})) == (214, 81, 55)
+    assert (len(base), len(after)) == (13, 3984)
+    assert (len(new), len({v["contingency"] for v in new}), len({v["terminal"] for v in new})) == (208, 81, 52)
 
 
 def test_all_that_stall_are_espheims():
@@ -136,9 +137,9 @@ def test_all_that_stall_are_espheims():
 
 
 @pytest.mark.parametrize("sharing, solved, stalled, base, behind_reference", [
-    ("capability", 304, 21, 13, (303, 127)),
-    ("reference", 312, 13, 17, (311, 596)),
-    ("equal", 287, 38, 21, (286, 127)),
+    ("capability", 303, 22, 13, (302, 126)),
+    ("reference", 312, 13, 17, (311, 597)),
+    ("equal", 287, 38, 21, (286, 126)),
 ])
 def test_the_answer_depends_on_who_takes_the_imbalance(sharing, solved, stalled, base, behind_reference):
     """With BO-TR2_3, behind the CGM's one reference: the contingencies violating it, the worst."""
@@ -229,7 +230,7 @@ def test_every_violation_is_in_the_dataset_as_computed():
 
 
 def test_the_datasets_results():
-    assert (len(results("ContingencyPowerFlowResult")), len(results("BaseCasePowerFlowResult"))) == (4003, 68)
+    assert (len(results("ContingencyPowerFlowResult")), len(results("BaseCasePowerFlowResult"))) == (3984, 65)
     assert sum(v["PowerFlowResult.isViolation"] == "true" for v in results("BaseCasePowerFlowResult")) == 13
 
 
