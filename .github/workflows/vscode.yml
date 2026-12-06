@@ -1,9 +1,10 @@
 name: VS Code extension
 
 # One VSIX per platform, each bundling its own `gridmcp`, published to the
-# Visual Studio Marketplace and Open VSX. Needs VSCE_PAT (Azure DevOps token with
-# Marketplace › Manage) and OVSXAT (open-vsx.org access token) in the `vscode-release`
-# environment. --skip-duplicate lets a run that failed half-way be re-run as-is.
+# Visual Studio Marketplace and Open VSX, both through trusted publishing: the job's OIDC
+# token is exchanged for a short-lived credential, per each registry's policy naming this
+# workflow and the `vscode-release` environment. No tokens are stored. --skip-duplicate
+# lets a run that failed half-way be re-run as-is.
 
 on:
   push:
@@ -106,6 +107,9 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/') || inputs.publish
     runs-on: ubuntu-latest
     environment: vscode-release
+    permissions:
+      contents: read
+      id-token: write   # trusted publishing on both registries
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -114,14 +118,10 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Publish to the Visual Studio Marketplace
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: npx --yes @vscode/vsce@3 publish --skip-duplicate --packagePath *.vsix
+        run: npx --yes @vscode/vsce@4 publish --oidc --skip-duplicate --packagePath *.vsix
 
       - name: Publish to Open VSX
-        env:
-          OVSX_PAT: ${{ secrets.OVSXAT }}
-        run: npx --yes ovsx@0 publish --skip-duplicate --packagePath *.vsix
+        run: npx --yes ovsx@1 publish --trusted-publishing --skip-duplicate --packagePath *.vsix
