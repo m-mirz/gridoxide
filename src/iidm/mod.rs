@@ -1271,15 +1271,30 @@ fn convert(c: &mut Collected, options: &IidmOptions) -> Result<IidmImport, IidmE
             if target_kv > 0.0 && buses[b].u_rated > 0.0 {
                 buses[b].bus_type = BusType::PV;
                 buses[b].voltage_mag = target_kv * 1000.0 / buses[b].u_rated;
-                regulating[b] = true;
                 held_q[b] += q_pu;
+                // Each voltage-holding injection's capability, summed over the
+                // bus as CGMES's are: an unstated side is unbounded, and one
+                // unbounded machine leaves the bus unbounded on that side. An
+                // injection holding no voltage has a capability no clamp reads.
+                let lo = if inj.q_min.is_finite() {
+                    inj.q_min * 1e6 / s_base_va
+                } else {
+                    f64::NEG_INFINITY
+                };
+                let hi = if inj.q_max.is_finite() {
+                    inj.q_max * 1e6 / s_base_va
+                } else {
+                    f64::INFINITY
+                };
+                if regulating[b] {
+                    buses[b].q_min += lo;
+                    buses[b].q_max += hi;
+                } else {
+                    buses[b].q_min = lo;
+                    buses[b].q_max = hi;
+                }
+                regulating[b] = true;
             }
-        }
-        if inj.q_min.is_finite() {
-            buses[b].q_min = inj.q_min * 1e6 / s_base_va;
-        }
-        if inj.q_max.is_finite() {
-            buses[b].q_max = inj.q_max * 1e6 / s_base_va;
         }
     }
     // The limits bound the machines' own output; a voltage-holding bus's bound

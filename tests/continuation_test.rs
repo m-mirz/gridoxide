@@ -698,9 +698,10 @@ fn ieee_fixtures_have_a_recorded_nose() {
 
     for (name, expected_free, expected_limited) in [
         // 0.6018 and 0.4664 until the generators' reactive limits bounded their
-        // own output: where load sits beside a generator, it saturates sooner.
-        ("pglib_opf_case14_ieee", 2.5361, 0.5129),
-        ("pglib_opf_case30_ieee", 1.6945, 0.3511),
+        // own output, and moved with the load beside them along the curve:
+        // where load sits beside a generator, it saturates sooner.
+        ("pglib_opf_case14_ieee", 2.5361, 0.4771),
+        ("pglib_opf_case30_ieee", 1.6945, 0.3168),
     ] {
         let raw = pglib::read(name, ".json");
 

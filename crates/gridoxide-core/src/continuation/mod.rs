@@ -806,8 +806,8 @@ fn trace(
             dir.d_q[b.idx] = 0.0;
         }
     }
-    // A machine the *base* solve clamped needs its reactive direction frozen
-    // exactly as one clamped mid-walk does. Missing this is silent and severe:
+    // A machine the *base* solve clamped needs pinning to its limit exactly as
+    // one clamped mid-walk does. Missing this is silent and severe:
     // `ReactiveLimits` pinned `q_spec` at the limit, and every subsequent
     // `q_spec ← q_base + λ·Δq` write would then ramp it straight back off the
     // limit — a reactive limit that is enforced at λ = 0 and quietly
@@ -816,7 +816,7 @@ fn trace(
     // machine actually saturates catches it.
     for &b in base_switches.iter() {
         let clamped = buses[b].q_spec;
-        dir.freeze_reactive(b, &mut base, clamped);
+        dir.freeze_reactive(b, &mut base, clamped, 0.0);
     }
 
     let p_load_base_pu: f64 = buses
@@ -998,7 +998,7 @@ fn trace(
                 } else {
                     QLimitKind::Min
                 };
-                dir.freeze_reactive(b, &mut base, clamped);
+                dir.freeze_reactive(b, &mut base, clamped, lambda);
                 events.push(ContinuationEvent::QLimit {
                     bus: b,
                     limit,

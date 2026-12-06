@@ -191,10 +191,19 @@ different buses get different noses and neither is wrong, so the direction is an
 It is captured **once**, after the base solve, and never regenerated. Both halves matter. A
 sourceless island has already been zeroed by `mark_unreferenced_islands`, so it gets a zero direction
 for free. And a machine that `ReactiveLimits` clamped has had its `q_spec` overwritten with the limit
-— if the direction is not frozen there too, every later step ramps it straight back off the limit.
+— if the direction does not keep it there, every later step ramps it straight back off the limit.
 The curve still converges at every step, so nothing looks wrong; the reactive limit is simply not
 enforced any more. That failure is invisible to any check except an independent one of where each
 machine actually saturates.
+
+The limits themselves move along the curve. They bound a voltage-holding bus's net injection: the
+machines' capability, shifted by what else injects there (see [reactive limits](./q_limits.md)). So
+as the direction grows the load beside a machine, its bound shifts by the same `λ·Δq`, and a clamped
+machine stays on it: its `q_spec` is re-based to land on the bound at every later λ. The machine
+covers the growing load until it runs out. The direction is read as that change in load. PGM keeps
+only the load in a voltage-holding bus's `q_spec`. CGMES and MATPOWER keep the machines' scheduled
+output there too, which `scale_loads` then scales as though it were load wherever the machine is a
+net consumer.
 
 ### ZIP loads are refused
 
