@@ -42,6 +42,7 @@ use super::jacobian::{Row, StateLayout};
 ///
 /// Built once per topology: which buses are constrained never changes during an
 /// estimate, so neither does the augmented system's sparsity pattern.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Constraints {
     /// Constrained buses, ascending. Each contributes two rows, `P` then `Q`.
     pub buses: Vec<usize>,

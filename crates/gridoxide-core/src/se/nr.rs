@@ -348,18 +348,56 @@ fn estimate_with(
             };
         };
 
-        for bus in 0..layout.n_buses {
-            if let Some(col) = layout.theta(bus) {
-                buses[bus].voltage_ang += dx[col];
+        // A long step is checked before it is taken: Gauss-Newton's full step
+        // overshoots where the measurements determine a direction only weakly,
+        // as on an observable part of a scarcely measured case300, which
+        // from the start every full set converges from runs off to |V| in the
+        // tens of thousands. The step is halved while the merit, the objective
+        // plus the constraints' violation, grows. Short steps, the whole of a
+        // well-measured run's quadratic phase, are taken unchecked.
+        let full = dx[..n].iter().fold(0.0f64, |a, &b| a.max(b.abs()));
+        let alpha = if full > LONG_STEP {
+            let merit_now = merit(measurements, &residuals, &c_values);
+            let start: Vec<(f64, f64)> = buses
+                .iter()
+                .map(|b| (b.voltage_ang, b.voltage_mag))
+                .collect();
+            let mut alpha = 1.0;
+            let mut accepted = None;
+            for _ in 0..=HALVINGS {
+                step(buses, &start, layout, &dx, alpha);
+                let h = measurement_functions_with(measurements, buses, model);
+                let r: Vec<f64> = measurements
+                    .iter()
+                    .zip(&h)
+                    .map(|(m, &hi)| m.value - hi)
+                    .collect();
+                let (c, _) = constraints.evaluate(buses, net, layout);
+                if merit(measurements, &r, &c) < merit_now {
+                    accepted = Some(alpha);
+                    break;
+                }
+                alpha /= 2.0;
             }
-            buses[bus].voltage_mag += dx[layout.vmag(bus)];
-        }
+            // No shorter step helps: the full one, as without the check.
+            let alpha = accepted.unwrap_or(1.0);
+            step(buses, &start, layout, &dx, alpha);
+            alpha
+        } else {
+            for bus in 0..layout.n_buses {
+                if let Some(col) = layout.theta(bus) {
+                    buses[bus].voltage_ang += dx[col];
+                }
+                buses[bus].voltage_mag += dx[layout.vmag(bus)];
+            }
+            1.0
+        };
 
         last_unconstrained = unconstrained.clone();
         // Only the leading `n` entries are the state step; the tail holds the
         // Lagrange multipliers, which say how hard each constraint is pulling
         // and must not be mistaken for a lack of convergence.
-        last_step = dx[..n].iter().fold(0.0f64, |a, &b| a.max(b.abs()));
+        last_step = alpha * full;
         if last_step < options.tol {
             // Recompute residuals at the state actually returned, so the
             // reported objective describes the answer rather than the
@@ -389,6 +427,35 @@ fn estimate_with(
         residuals,
         unconstrained: last_unconstrained,
     }
+}
+
+/// The largest state change, per unit or radian, taken without checking that
+/// it helps: about 3°, or 5 % of a magnitude.
+const LONG_STEP: f64 = 0.05;
+
+/// How many times a long step may be halved.
+const HALVINGS: usize = 10;
+
+/// Weight of a constraint's violation in the merit, as if it were measured to
+/// within 1e-4 per unit.
+const CONSTRAINT_WEIGHT: f64 = 1e8;
+
+/// `x = x₀ + α·Δx`, from the state `start` (angle, magnitude per bus).
+fn step(buses: &mut [Bus], start: &[(f64, f64)], layout: &StateLayout, dx: &[f64], alpha: f64) {
+    for bus in 0..layout.n_buses {
+        let (angle, magnitude) = start[bus];
+        buses[bus].voltage_ang = match layout.theta(bus) {
+            Some(col) => angle + alpha * dx[col],
+            None => angle,
+        };
+        buses[bus].voltage_mag = magnitude + alpha * dx[layout.vmag(bus)];
+    }
+}
+
+/// The objective plus the constraints' violation: what a step has to reduce.
+fn merit(measurements: &[Measurement], residuals: &[f64], constraints: &[f64]) -> f64 {
+    objective(measurements, residuals)
+        + CONSTRAINT_WEIGHT * constraints.iter().map(|c| c * c).sum::<f64>()
 }
 
 /// `J(x) = ½·rᵀWr`, skipping zero-weight (infinite-sigma) rows.
