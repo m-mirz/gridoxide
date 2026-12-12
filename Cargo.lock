@@ -690,7 +690,7 @@ checksum = "0cc23270f6e1808e30a928bdc84dea0b9b4136a8bc82338574f23baf47bbd280"
 
 [[package]]
 name = "gridoxide"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bindgen",
  "cbindgen",
@@ -710,7 +710,7 @@ dependencies = [
 
 [[package]]
 name = "gridoxide-cli"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "clap",
  "gridoxide",
@@ -720,7 +720,7 @@ dependencies = [
 
 [[package]]
 name = "gridoxide-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "faer",
  "gridoxide-sparse",
@@ -732,7 +732,7 @@ dependencies = [
 
 [[package]]
 name = "gridoxide-gpu"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bindgen",
  "cc",
@@ -745,7 +745,7 @@ dependencies = [
 
 [[package]]
 name = "gridoxide-mcp"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "gridoxide",
  "num-complex",
@@ -754,7 +754,7 @@ dependencies = [
 
 [[package]]
 name = "gridoxide-sparse"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bindgen",
  "cc",
