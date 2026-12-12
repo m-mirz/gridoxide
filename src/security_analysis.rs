@@ -20,8 +20,8 @@ use cimmodel::convert::{dataset_to_json, dataset_to_xml_for_profile};
 
 use crate::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
 use crate::cgmes::{
-    CgmesTopologyMode, CimDataset, cgmes_resolve_dc_converters_with, cgmes_to_network_with,
-    out_of_service,
+    CgmesNetwork, CgmesTopologyMode, CimDataset, cgmes_resolve_dc_converters_with,
+    cgmes_to_network_with, out_of_service,
 };
 use crate::outerloop::SlackDistribution;
 use crate::solver::{IslandReport, IslandStatus};
@@ -551,24 +551,44 @@ impl State {
 
 /// Solves `ds` as it stands: its base case, as [`run`] solves it. See [`State`].
 pub fn solve(ds: &CimDataset, options: &SecurityOptions) -> Result<State, String> {
-    solve_with(ds, &machines(ds), &HashSet::new(), None, options)
+    solve_with(ds, &machines(ds), &HashSet::new(), None, options, false).map(|(state, _)| state)
 }
 
-/// One state of `ds`, with `out` the equipment a contingency takes out.
+/// [`solve`], and the network it solved, as [`cgmes_to_network_with`] converts `ds` with
+/// `options`' base and topology: its buses as converted, before HVDC converters are resolved
+/// and the state solved. What else reads the same network, such as a state estimate
+/// ([`crate::cgmes::se::se_case`]) of the state solved, then need not convert `ds` again,
+/// which on a large model costs about half as long as the power flow.
+pub fn solve_with_network(
+    ds: &CimDataset,
+    options: &SecurityOptions,
+) -> Result<(State, CgmesNetwork), String> {
+    let (state, net) = solve_with(ds, &machines(ds), &HashSet::new(), None, options, true)?;
+    Ok((state, net.expect("kept")))
+}
+
+/// One state of `ds`, with `out` the equipment a contingency takes out; with `keep`, the network
+/// too, whole.
 fn solve_with(
     ds: &CimDataset,
     fleet: &[Machine],
     out: &HashSet<&str>,
     contingency: Option<&str>,
     options: &SecurityOptions,
-) -> Result<State, String> {
-    let net = cgmes_to_network_with(ds, options.s_base_va, options.topology)
+    keep: bool,
+) -> Result<(State, Option<CgmesNetwork>), String> {
+    let mut net = cgmes_to_network_with(ds, options.s_base_va, options.topology)
         .map_err(|e| e.to_string())?;
-    let mut buses = net.buses;
+    // Moved out where the network is not kept, as a contingency's solve does not.
+    let mut buses = if keep {
+        net.buses.clone()
+    } else {
+        std::mem::take(&mut net.buses)
+    };
     cgmes_resolve_dc_converters_with(ds, &mut buses, options.s_base_va, options.topology)
         .map_err(|e| e.to_string())?;
     // Machines by their terminals, which a bus split by an open switch keeps apart.
-    let bus_index = net.terminal_bus;
+    let bus_index = std::mem::take(&mut net.terminal_bus);
     let weights = capability_weights(fleet, &bus_index, buses.len(), out);
     let distribute_slack = match options.sharing {
         ImbalanceSharing::Capability => Some(SlackDistribution::from_weights(weights.clone())),
@@ -619,7 +639,7 @@ fn solve_with(
         }),
         buses: report.buses,
         islands: report.islands,
-        bus_of: net.node_bus,
+        bus_of: std::mem::take(&mut net.node_bus),
         bus_of_terminal: bus_index,
     };
     if state.converged() {
@@ -631,7 +651,12 @@ fn solve_with(
             options.s_base_va,
         );
     }
-    Ok(state)
+    let net = keep.then(|| {
+        net.node_bus = state.bus_of.clone();
+        net.terminal_bus = state.bus_of_terminal.clone();
+        net
+    });
+    Ok((state, net))
 }
 
 /// One state of `ds`, or `None` if a component did not converge.
@@ -642,7 +667,7 @@ fn solve_state(
     contingency: Option<&str>,
     options: &SecurityOptions,
 ) -> Result<Option<State>, String> {
-    let state = solve_with(ds, fleet, out, contingency, options)?;
+    let (state, _) = solve_with(ds, fleet, out, contingency, options, false)?;
     Ok(state.converged().then_some(state))
 }
 

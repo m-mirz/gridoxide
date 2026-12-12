@@ -418,3 +418,44 @@ fn a_matpower_case_refuses_what_is_not_its_own() {
     };
     assert!(one(Kind::PFrom, past).contains("mpc.branch has 20 rows"));
 }
+
+/// The power flow hands back the network it solved, as a conversion of its own gives it, so that
+/// a state estimate of the state solved need not convert the model again.
+#[test]
+fn the_power_flow_hands_back_the_network_it_solved() {
+    use gridoxide::security_analysis::{SecurityOptions, solve, solve_with_network};
+
+    let Some(c) = convert("case14") else {
+        return;
+    };
+    let options = SecurityOptions::default();
+    let (state, net) = solve_with_network(&c.ds, &options).unwrap();
+
+    let alone = solve(&c.ds, &options).unwrap();
+    assert_eq!(format!("{:?}", state.buses), format!("{:?}", alone.buses));
+    assert_eq!(state.bus_of, alone.bus_of);
+    assert_eq!(state.bus_of_terminal, alone.bus_of_terminal);
+    assert_eq!(state.flows, alone.flows);
+
+    // Its buses as converted, not as solved.
+    assert_eq!(format!("{:?}", net.buses), format!("{:?}", c.net.buses));
+    assert_eq!(format!("{:?}", net.lines), format!("{:?}", c.net.lines));
+    assert_eq!(
+        format!("{:?}", net.transformers),
+        format!("{:?}", c.net.transformers)
+    );
+    assert_eq!(format!("{:?}", net.shunts), format!("{:?}", c.net.shunts));
+    assert_eq!(net.bus_ids, c.net.bus_ids);
+    assert_eq!(net.node_bus, c.net.node_bus);
+    assert_eq!(net.terminal_bus, c.net.terminal_bus);
+    assert_eq!(net.terminal_branch, c.net.terminal_branch);
+    assert_eq!(net.zero_injection, c.net.zero_injection);
+    assert!(
+        state
+            .buses
+            .iter()
+            .zip(&net.buses)
+            .any(|(s, n)| s.voltage_ang != n.voltage_ang),
+        "the state is solved, the network's buses are not"
+    );
+}
