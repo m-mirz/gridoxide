@@ -1,0 +1,315 @@
+//! The measurement file state estimation reads: one JSON list of meters, each a quantity, where
+//! it sits, its value and its standard deviation.
+//!
+//! ```json
+//! {"measurements": [
+//!   {"kind": "vm",     "bus": 1,         "value": 1.06,   "sigma": 0.004},
+//!   {"kind": "p_from", "branch_row": 0,  "value": 156.88, "sigma": 1.5},
+//!   {"kind": "v_kv",   "node": "_3f1c…", "value": 145.2,  "sigma": 0.6},
+//!   {"kind": "p_flow", "terminal": "_8a27…", "value": 156.88, "sigma": 1.5}
+//! ]}
+//! ```
+//!
+//! A bare list is read as well. A meter sits in one of two ways, never both:
+//!
+//! - **On a MATPOWER case**, by its own numbers: `bus` is a bus number (`BUS_I`), `branch_row`
+//!   a 0-based row of `mpc.branch`, with `from_bus` and `to_bus` optionally saying which branch
+//!   the row is meant to be, so a shifted row is refused rather than read. `vm`, `p_inj`, `q_inj`
+//!   on a bus; `p_from`, `q_from`, `p_to`, `q_to` at one end of a branch.
+//! - **On a CGMES model**, by mRID: `node` is a `TopologicalNode`, `terminal` a `Terminal`. `vm`
+//!   (per unit), `v_kv`, `p_inj`, `q_inj` at a node; `p_flow`, `q_flow` at a terminal, which
+//!   already says which end of its branch it is.
+//!
+//! Units are MATPOWER's and CGMES's: powers in MW and MVAr, an injection positive into the
+//! network, a flow positive from the meter's bus into its branch; `vm` per unit; `sigma` in the
+//! value's own unit. An injection is what the bus's loads, machines and sources put in, as
+//! MATPOWER's `Sbus`: not its shunts, which are part of the network the estimate is fitted on. This module reads the file and checks that each meter's kind fits where it
+//! sits; whether that place exists is the network's to say (`matpower::se_case`,
+//! `cgmes::se::se_case`).
+
+use serde_json::Value;
+
+/// What a meter reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// |V|, per unit.
+    Vm,
+    /// |V|, kV line to line. At a CGMES node only: a MATPOWER bus is per unit already.
+    VKv,
+    /// The net injection at a bus or node, MW.
+    PInj,
+    /// The net injection at a bus or node, MVAr.
+    QInj,
+    /// A MATPOWER branch's flow at its from end, MW.
+    PFrom,
+    /// A MATPOWER branch's flow at its from end, MVAr.
+    QFrom,
+    /// A MATPOWER branch's flow at its to end, MW.
+    PTo,
+    /// A MATPOWER branch's flow at its to end, MVAr.
+    QTo,
+    /// The flow at a CGMES terminal into its equipment, MW.
+    PFlow,
+    /// The flow at a CGMES terminal into its equipment, MVAr.
+    QFlow,
+}
+
+impl Kind {
+    /// The file's spellings, in the order errors list them.
+    pub const NAMES: [(&'static str, Kind); 10] = [
+        ("vm", Kind::Vm),
+        ("v_kv", Kind::VKv),
+        ("p_inj", Kind::PInj),
+        ("q_inj", Kind::QInj),
+        ("p_from", Kind::PFrom),
+        ("q_from", Kind::QFrom),
+        ("p_to", Kind::PTo),
+        ("q_to", Kind::QTo),
+        ("p_flow", Kind::PFlow),
+        ("q_flow", Kind::QFlow),
+    ];
+
+    /// The kind spelled `name` in a file.
+    pub fn from_name(name: &str) -> Option<Kind> {
+        Self::NAMES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, k)| *k)
+    }
+
+    /// How a file spells it.
+    pub fn name(self) -> &'static str {
+        Self::NAMES
+            .iter()
+            .find(|(_, k)| *k == self)
+            .map(|(n, _)| *n)
+            .unwrap_or("?")
+    }
+
+    /// The keys a meter of this kind may sit on.
+    fn places(self) -> &'static [&'static str] {
+        match self {
+            Kind::Vm | Kind::PInj | Kind::QInj => &["bus", "node"],
+            Kind::VKv => &["node"],
+            Kind::PFrom | Kind::QFrom | Kind::PTo | Kind::QTo => &["branch_row"],
+            Kind::PFlow | Kind::QFlow => &["terminal"],
+        }
+    }
+}
+
+/// Where a meter sits.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Place {
+    /// A MATPOWER bus number.
+    Bus(u64),
+    /// A 0-based row of `mpc.branch`, with the buses the file says it joins, if it says.
+    BranchRow {
+        row: u64,
+        from_bus: Option<u64>,
+        to_bus: Option<u64>,
+    },
+    /// A CGMES `TopologicalNode` mRID.
+    Node(String),
+    /// A CGMES `Terminal` mRID.
+    Terminal(String),
+}
+
+/// One meter as the file gives it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileMeasurement {
+    pub kind: Kind,
+    pub at: Place,
+    pub value: f64,
+    pub sigma: f64,
+}
+
+/// Why a measurement file could not be read. The message names the meter by its position.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MeasurementFileError(pub String);
+
+impl std::fmt::Display for MeasurementFileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for MeasurementFileError {}
+
+/// Reads a measurement file's text.
+///
+/// Refused: anything but a list or an object with a `measurements` list; an unknown kind; a
+/// meter on none or on two of `bus`, `branch_row`, `node`, `terminal`, or on one its kind does
+/// not sit on; a value that is not finite or a sigma that is not positive (a zero sigma would be
+/// an infinite weight).
+pub fn parse(text: &str) -> Result<Vec<FileMeasurement>, MeasurementFileError> {
+    let fail = |what: String| Err(MeasurementFileError(what));
+    let doc: Value = match serde_json::from_str(text) {
+        Ok(doc) => doc,
+        Err(e) => return fail(format!("not JSON: {e}")),
+    };
+    let list = match &doc {
+        Value::Array(list) => list,
+        Value::Object(map) => match map.get("measurements").and_then(Value::as_array) {
+            Some(list) => list,
+            None => return fail("no `measurements` list".into()),
+        },
+        _ => return fail("expected an object with a `measurements` list, or a list".into()),
+    };
+    list.iter()
+        .enumerate()
+        .map(|(k, m)| {
+            read_one(m).map_err(|what| MeasurementFileError(format!("measurement {k}: {what}")))
+        })
+        .collect()
+}
+
+fn read_one(m: &Value) -> Result<FileMeasurement, String> {
+    let name = m.get("kind").and_then(Value::as_str).ok_or("no `kind`")?;
+    let kind = Kind::from_name(name).ok_or_else(|| {
+        let known: Vec<&str> = Kind::NAMES.iter().map(|(n, _)| *n).collect();
+        format!(
+            "unknown kind {name:?}, expected one of {}",
+            known.join(", ")
+        )
+    })?;
+
+    let given: Vec<&str> = ["bus", "branch_row", "node", "terminal"]
+        .into_iter()
+        .filter(|key| m.get(*key).is_some())
+        .collect();
+    let key = match given.as_slice() {
+        [key] => *key,
+        [] => {
+            return Err(format!(
+                "a {name} meter needs one of {}",
+                kind.places().join(" or ")
+            ));
+        }
+        _ => return Err(format!("sits on {}: one place only", given.join(" and "))),
+    };
+    if !kind.places().contains(&key) {
+        return Err(format!(
+            "a {name} meter sits on {}, not on {key}",
+            kind.places().join(" or ")
+        ));
+    }
+    let number = |key: &str| {
+        m.get(key)
+            .and_then(Value::as_u64)
+            .ok_or_else(|| format!("`{key}` is not a whole number"))
+    };
+    let text = |key: &str| {
+        m.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| format!("`{key}` is not an mRID"))
+    };
+    let optional = |key: &str| match m.get(key) {
+        None => Ok(None),
+        Some(_) => number(key).map(Some),
+    };
+    let at = match key {
+        "bus" => Place::Bus(number("bus")?),
+        "branch_row" => Place::BranchRow {
+            row: number("branch_row")?,
+            from_bus: optional("from_bus")?,
+            to_bus: optional("to_bus")?,
+        },
+        "node" => Place::Node(text("node")?),
+        _ => Place::Terminal(text("terminal")?),
+    };
+
+    let value = m
+        .get("value")
+        .and_then(Value::as_f64)
+        .ok_or("no number `value`")?;
+    let sigma = m
+        .get("sigma")
+        .and_then(Value::as_f64)
+        .ok_or("no number `sigma`")?;
+    if !value.is_finite() {
+        return Err(format!("value {value} is not finite"));
+    }
+    if !(sigma.is_finite() && sigma > 0.0) {
+        return Err(format!("sigma {sigma} is not positive"));
+    }
+    Ok(FileMeasurement {
+        kind,
+        at,
+        value,
+        sigma,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_both_kinds_of_place() {
+        let list = parse(
+            r#"{"measurements": [
+                {"kind": "vm", "bus": 1, "value": 1.06, "sigma": 0.004},
+                {"kind": "p_from", "branch_row": 0, "from_bus": 1, "to_bus": 2,
+                 "value": 156.88, "sigma": 1.5},
+                {"kind": "v_kv", "node": "_n", "value": 145.2, "sigma": 0.6},
+                {"kind": "q_flow", "terminal": "_t", "value": -20.4, "sigma": 1.5}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(list[0].at, Place::Bus(1));
+        assert_eq!(
+            list[1].at,
+            Place::BranchRow {
+                row: 0,
+                from_bus: Some(1),
+                to_bus: Some(2)
+            }
+        );
+        assert_eq!(list[2].kind, Kind::VKv);
+        assert_eq!(list[3].at, Place::Terminal("_t".into()));
+    }
+
+    #[test]
+    fn a_bare_list_is_read() {
+        let list =
+            parse(r#"[{"kind": "p_inj", "node": "_n", "value": 0, "sigma": 0.01}]"#).unwrap();
+        assert_eq!(list.len(), 1);
+    }
+
+    #[test]
+    fn refuses_a_kind_on_the_wrong_place() {
+        let e = parse(r#"[{"kind": "p_flow", "bus": 1, "value": 1, "sigma": 1}]"#).unwrap_err();
+        assert_eq!(
+            e.0,
+            "measurement 0: a p_flow meter sits on terminal, not on bus"
+        );
+        let e = parse(r#"[{"kind": "v_kv", "bus": 1, "value": 1, "sigma": 1}]"#).unwrap_err();
+        assert!(e.0.contains("sits on node, not on bus"), "{e}");
+    }
+
+    #[test]
+    fn refuses_two_places_or_none() {
+        let e = parse(r#"[{"kind": "vm", "bus": 1, "node": "_n", "value": 1, "sigma": 1}]"#)
+            .unwrap_err();
+        assert!(e.0.contains("one place only"), "{e}");
+        let e = parse(r#"[{"kind": "vm", "value": 1, "sigma": 1}]"#).unwrap_err();
+        assert!(e.0.contains("needs one of bus or node"), "{e}");
+    }
+
+    #[test]
+    fn refuses_a_sigma_that_is_not_positive() {
+        let e = parse(r#"[{"kind": "vm", "bus": 1, "value": 1, "sigma": 0}]"#).unwrap_err();
+        assert!(e.0.contains("not positive"), "{e}");
+    }
+
+    #[test]
+    fn refuses_an_unknown_kind() {
+        let e = parse(r#"[{"kind": "i_mag", "bus": 1, "value": 1, "sigma": 1}]"#).unwrap_err();
+        assert!(
+            e.0.starts_with("measurement 0: unknown kind \"i_mag\""),
+            "{e}"
+        );
+    }
+}

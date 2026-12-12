@@ -25,6 +25,8 @@ use crate::dc::{DcBus, DcBusRole, DcLine, DcSolveStatus, injected_currents, solv
 use crate::network::ShuntAdm;
 use crate::types::{Bus, BusType, Line, RegulatingMachine, Transformer};
 
+pub mod se;
+
 /// Loads and merges a set of CGMES profile files (e.g. EQ, SSH, TP, SV) into
 /// one `CimDataset`, keyed by MRID across all of them.
 pub fn load_profiles(paths: &[&Path]) -> Result<CimDataset, Box<dyn std::error::Error>> {
@@ -68,6 +70,9 @@ pub enum CgmesError {
     /// `dc::solve_dc_network` didn't converge while resolving a converter's
     /// `pPcc`/`activePower` target through its loss curve.
     DcNetworkDidNotConverge,
+    /// A meter state estimation was given does not fit the network: an mRID it does not
+    /// have, a bus that is not energized, a branch end that carries no flow.
+    Measurement(String),
 }
 
 impl std::fmt::Display for CgmesError {
@@ -115,6 +120,7 @@ impl std::fmt::Display for CgmesError {
             CgmesError::DcNetworkDidNotConverge => {
                 write!(f, "DC network solve did not converge")
             }
+            CgmesError::Measurement(what) => f.write_str(what),
         }
     }
 }
@@ -1595,6 +1601,10 @@ pub struct CgmesNetwork {
     /// ([`CgmesTopologyMode::NodeBreakerFromEq`]) a node split by an open switch names one of
     /// its buses.
     pub node_bus: HashMap<String, usize>,
+    /// Per bus, whether no injecting equipment terminates on it: no load, machine, source,
+    /// shunt or compensator, connected or not. What state estimation holds at exactly zero
+    /// injection; read from the model's structure, never from a snapshot's zero `p` and `q`.
+    pub zero_injection: Vec<bool>,
 }
 
 /// [`cgmes_to_buses_and_branches`], keeping the tap tables.
@@ -1830,6 +1840,7 @@ fn convert_equipment(
     let (mut buses, idx_of, terms) = skeleton;
     let terminal_bus = terms.bus_of.clone();
     let node_bus = idx_of.clone();
+    let mut zero_injection = zero_injection_flags(ds, &terms, buses.len());
 
     // Before anything reads a base. Every conversion below — line impedance,
     // transformer ratio, voltage setpoint, SVC rating — is expressed in one, and
@@ -2963,7 +2974,12 @@ fn convert_equipment(
     // defines and every index in this crate follows.
     line_ids.resize(lines.len(), String::new());
     let branch_ids: Vec<String> = line_ids.into_iter().chain(transformer_ids).collect();
+    // Conversion appends buses of its own: a three-winding transformer's star point. Nothing
+    // terminates on those by construction, which is what `true` says: they are the textbook
+    // zero-injection bus.
+    zero_injection.resize(buses.len(), true);
     Ok(CgmesNetwork {
+        zero_injection,
         bus_ids,
         bus_aliases,
         branch_ids,
@@ -5137,7 +5153,6 @@ pub fn cgmes_node_breaker_to_buses_and_branches(
     treatment: crate::switches::SwitchTreatment,
 ) -> Result<crate::switches::NodeBreakerNetwork, CgmesError> {
     let (buses, idx_of, terms, nb, view) = build_node_breaker_skeleton(ds, policy)?;
-    let mut zero_injection = zero_injection_flags(ds, &terms, buses.len());
     let converted = convert_equipment(ds, s_base_va, (buses, idx_of, terms))?;
     // The node-breaker path appends one branch per retained switch after the
     // model's own transformers, so the tap tables — which are parallel to the
@@ -5148,12 +5163,9 @@ pub fn cgmes_node_breaker_to_buses_and_branches(
         lines,
         transformers,
         shunts,
+        zero_injection,
         ..
     } = converted;
-    // Conversion appends buses of its own — a three-winding transformer's star
-    // point, chiefly. Nothing terminates on those by construction, which is
-    // what `true` says: they are the textbook zero-injection bus.
-    zero_injection.resize(buses.len(), true);
 
     if treatment == crate::switches::SwitchTreatment::Merge && !view.retained().is_empty() {
         return Err(CgmesError::UnsupportedTransformer {

@@ -37,6 +37,7 @@ pub mod iidm;
 pub mod load;
 #[cfg(feature = "matpower")]
 pub mod matpower;
+pub mod measurement_file;
 #[cfg(feature = "opf")]
 pub mod opf;
 pub mod pgm;

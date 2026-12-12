@@ -167,6 +167,38 @@ model.solve()
 The case's reference bus is the angle reference; its magnitude is estimated like any other bus's. No
 bus is held at zero injection: a bus without load or generator injects what its measurements say.
 
+### From a CGMES model
+
+CGMES places meters (the OP profile's `Analog`s, on a `Terminal`) but carries no measured values, so
+they come from a measurement file, as for a MATPOWER case, with each meter placed by mRID: a voltage
+or an injection on a `TopologicalNode`, a flow on a `Terminal`, which already says which end of its
+branch it is.
+
+```json
+{"measurements": [
+  {"kind": "v_kv",   "node": "_14da33c2-…",     "value": 145.2,  "sigma": 0.6},
+  {"kind": "vm",     "node": "_d495168a-…",     "value": 1.045,  "sigma": 0.004},
+  {"kind": "p_inj",  "node": "_d495168a-…",     "value": 18.3,   "sigma": 1.0},
+  {"kind": "p_flow", "terminal": "_8a27…",      "value": 156.88, "sigma": 1.5},
+  {"kind": "q_flow", "terminal": "_8a27…",      "value": -20.4,  "sigma": 1.5}
+]}
+```
+
+```bash
+gridox estimate path/to/profiles/ --measurements meters.json
+```
+
+A flow is positive from the terminal's node into its equipment, as `SvPowerFlow`; an injection is
+what the node's loads, machines and sources put in, not its shunts, which are part of the network.
+The same file format reads a MATPOWER case's meters, placed by `bus` and `branch_row` instead
+(`gridox estimate case14.m --measurements meters.json`); one file places its meters one way.
+
+Unlike a MATPOWER case, a CGMES model says which nodes can inject nothing at all, with no load,
+machine, source or shunt on them, and those are held at exactly zero injection
+(`CgmesNetwork::zero_injection`; `--no-zero-injection` drops it). In Rust:
+`measurement_file::parse`, then `cgmes::se::measurements` and `cgmes::se::se_case` on the network
+`cgmes_to_network` read.
+
 ### Options on a PGM document
 
 - `zero_injection=False` drops the constraint that holds every node without a load or generator at
