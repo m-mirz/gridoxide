@@ -37,9 +37,8 @@
 //! certainty can raise the limit to `m`.
 
 use crate::measurement::Measurement;
-use crate::solver::LinearSolver;
 use crate::types::Bus;
-use gridoxide_sparse::sparse::RealSparseSystem;
+use gridoxide_sparse::sparse::RealFactorization;
 
 use super::SeNetwork;
 use super::constraints::{Constraints, augment};
@@ -252,29 +251,25 @@ pub fn analyze(
     });
     shortlist.truncate(candidates.limit);
 
-    let mut system = match RealSparseSystem::new(n_aug, &triplets) {
-        Some(s) => s,
+    // The augmented gain matrix is the same for every candidate, only the
+    // right-hand side moves: factorized once, each candidate is one pair of
+    // triangular solves. Refactorizing per candidate, as this once did, cost a
+    // full numeric factorization each, which on a few thousand buses was most
+    // of an estimate's time.
+    let Some(factors) = RealFactorization::new(n_aug, &triplets) else {
         // Without a factorizable system there is no residual covariance to
         // compute; the chi-squared half of the report still stands.
-        None => {
-            return BadDataReport {
-                chi_squared,
-                degrees_of_freedom,
-                p_value,
-                suspects: Vec::new(),
-            };
-        }
+        return BadDataReport {
+            chi_squared,
+            degrees_of_freedom,
+            p_value,
+            suspects: Vec::new(),
+        };
     };
-
-    // The backend caches its symbolic factorization but wants the values on
-    // every call, so they are hoisted out of the candidate loop. Each candidate
-    // still costs one numeric refactorization — the documented price of the
-    // exact residual covariance.
-    let values: Vec<f64> = triplets.iter().map(|&(_, _, v)| v).collect();
 
     let mut suspects = Vec::new();
     for (index, m, r) in shortlist {
-        let Some(omega) = residual_variance(&mut system, &values, &rows[index], m, n_aug) else {
+        let Some(omega) = residual_variance(&factors, &rows[index], m, n_aug) else {
             continue;
         };
         // A measurement whose residual has no variance is one the estimate is
@@ -332,9 +327,8 @@ pub fn analyze(
 /// over, which is not a diagnosis either.
 const MIN_REDUNDANCY: f64 = 1e-10;
 
-fn residual_variance<S: LinearSolver>(
-    system: &mut S,
-    values: &[f64],
+fn residual_variance(
+    factors: &RealFactorization,
     row: &Row,
     m: &Measurement,
     n_aug: usize,
@@ -343,7 +337,7 @@ fn residual_variance<S: LinearSolver>(
     for &(c, v) in row {
         rhs[c] += v;
     }
-    let y = system.factor_and_solve_values(values, &rhs)?;
+    let y = factors.solve(&rhs)?;
     let quadratic: f64 = row.iter().map(|&(c, v)| v * y[c]).sum();
     Some(m.sigma * m.sigma - quadratic)
 }
