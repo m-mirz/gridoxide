@@ -687,6 +687,78 @@ pub struct CaseMeasurement {
     pub sigma: f64,
 }
 
+/// A measurement file's meters ([`crate::measurement_file`]) as measurements on `case`.
+///
+/// Refused: a meter placed by CGMES `node` or `terminal`, which a MATPOWER case has none of; a
+/// `branch_row` past the end of `mpc.branch`; one whose `from_bus` or `to_bus` is not the row's.
+/// Whether a bus exists and is energized is [`se_case`]'s to check.
+pub fn case_measurements(
+    case: &MatpowerCase,
+    file: &[crate::measurement_file::FileMeasurement],
+) -> Result<Vec<CaseMeasurement>, MatpowerError> {
+    use crate::measurement_file::{Kind, Place};
+    use MeasuredQuantity as Q;
+
+    file.iter()
+        .enumerate()
+        .map(|(k, m)| {
+            let refuse =
+                |what: String| MatpowerError::Measurement(format!("measurement {k}: {what}"));
+            let quantity = match m.kind {
+                Kind::Vm => Q::VoltageMagnitude,
+                Kind::PInj => Q::ActiveInjection,
+                Kind::QInj => Q::ReactiveInjection,
+                Kind::PFrom => Q::ActiveFlowFrom,
+                Kind::QFrom => Q::ReactiveFlowFrom,
+                Kind::PTo => Q::ActiveFlowTo,
+                Kind::QTo => Q::ReactiveFlowTo,
+                Kind::VKv | Kind::PFlow | Kind::QFlow => {
+                    return Err(refuse(format!(
+                        "{} is a CGMES meter; a MATPOWER case has no nodes or terminals",
+                        m.kind.name()
+                    )));
+                }
+            };
+            let at = match &m.at {
+                Place::Bus(number) => *number,
+                Place::BranchRow {
+                    row,
+                    from_bus,
+                    to_bus,
+                } => {
+                    let columns = case.branch.get(*row as usize).ok_or_else(|| {
+                        refuse(format!(
+                            "branch row {row}, but mpc.branch has {} rows",
+                            case.branch.len()
+                        ))
+                    })?;
+                    for (end, said, column) in [("from_bus", from_bus, 0), ("to_bus", to_bus, 1)] {
+                        if let Some(bus) = said
+                            && columns.get(column).map(|b| *b as u64) != Some(*bus)
+                        {
+                            return Err(refuse(format!(
+                                "says branch row {row} has {end} {bus}, but the case's does not"
+                            )));
+                        }
+                    }
+                    *row
+                }
+                Place::Node(id) | Place::Terminal(id) => {
+                    return Err(refuse(format!(
+                        "placed on the CGMES mRID {id}; a MATPOWER case takes bus and branch_row"
+                    )));
+                }
+            };
+            Ok(CaseMeasurement {
+                quantity,
+                at,
+                value: m.value,
+                sigma: m.sigma,
+            })
+        })
+        .collect()
+}
+
 /// A state-estimation case on a MATPOWER network, read by [`read`]: the
 /// network exactly as `runpf` sees it, with no converter in between, and
 /// `measurements` placed on it.

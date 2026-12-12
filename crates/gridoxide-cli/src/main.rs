@@ -201,80 +201,53 @@ fn matpower_se_case(
     path: &str,
     measurements_path: &str,
 ) -> Result<gridoxide::se::case::SeCase, String> {
-    use gridoxide::matpower::{CaseMeasurement, MeasuredQuantity as Q};
-    use serde_json::Value;
-
     let text = fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?;
     let case = gridoxide::matpower::parse(&text).map_err(|e| format!("{path}: {e}"))?;
     let net = gridoxide::matpower::to_network(&case).map_err(|e| format!("{path}: {e}"))?;
-    let raw = fs::read_to_string(measurements_path)
-        .map_err(|e| format!("reading {measurements_path}: {e}"))?;
-    let doc: Value =
-        serde_json::from_str(&raw).map_err(|e| format!("parsing {measurements_path}: {e}"))?;
-    let list = match &doc {
-        Value::Array(list) => list,
-        Value::Object(map) => map
-            .get("measurements")
-            .and_then(Value::as_array)
-            .ok_or(format!("{measurements_path}: no `measurements` list"))?,
-        _ => return Err(format!("{measurements_path}: expected an object or a list")),
-    };
+    let file = read_measurement_file(measurements_path)?;
+    let measurements = gridoxide::matpower::case_measurements(&case, &file)
+        .map_err(|e| format!("{measurements_path}: {e}"))?;
+    gridoxide::matpower::se_case(&net, &measurements).map_err(|e| format!("{path}: {e}"))
+}
 
-    let mut out = Vec::with_capacity(list.len());
-    for (k, m) in list.iter().enumerate() {
-        let at = |what: &str| format!("{measurements_path}: measurement {k}: {what}");
-        let number = |key: &str| {
-            m.get(key)
-                .and_then(Value::as_f64)
-                .ok_or_else(|| at(&format!("no number `{key}`")))
-        };
-        let kind = m
-            .get("kind")
-            .and_then(Value::as_str)
-            .ok_or_else(|| at("no `kind`"))?;
-        let (quantity, on_branch) = match kind {
-            "vm" => (Q::VoltageMagnitude, false),
-            "p_inj" => (Q::ActiveInjection, false),
-            "q_inj" => (Q::ReactiveInjection, false),
-            "p_from" => (Q::ActiveFlowFrom, true),
-            "q_from" => (Q::ReactiveFlowFrom, true),
-            "p_to" => (Q::ActiveFlowTo, true),
-            "q_to" => (Q::ReactiveFlowTo, true),
-            other => {
-                return Err(at(&format!(
-                    "unknown kind {other:?}, expected vm, p_inj, q_inj, p_from, q_from, p_to \
-                     or q_to"
-                )));
-            }
-        };
-        let key = if on_branch { "branch_row" } else { "bus" };
-        let index = m
-            .get(key)
-            .and_then(Value::as_u64)
-            .ok_or_else(|| at(&format!("a {kind} measurement needs `{key}`")))?;
-        if on_branch {
-            let row = case
-                .branch
-                .get(index as usize)
-                .ok_or_else(|| at(&format!("branch row {index} is not in {path}")))?;
-            for (end, column) in [("from_bus", 0), ("to_bus", 1)] {
-                if let Some(bus) = m.get(end).and_then(Value::as_u64)
-                    && row.get(column).map(|b| *b as u64) != Some(bus)
-                {
-                    return Err(at(&format!(
-                        "says branch row {index} has {end} {bus}, but {path}'s does not"
-                    )));
-                }
-            }
-        }
-        out.push(CaseMeasurement {
-            quantity,
-            at: index,
-            value: number("value")?,
-            sigma: number("sigma")?,
-        });
-    }
-    gridoxide::matpower::se_case(&net, &out).map_err(|e| format!("{path}: {e}"))
+/// A measurement file ([`gridoxide::measurement_file`]), read.
+#[cfg(any(feature = "matpower", feature = "cgmes"))]
+fn read_measurement_file(
+    path: &str,
+) -> Result<Vec<gridoxide::measurement_file::FileMeasurement>, String> {
+    let raw = fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?;
+    gridoxide::measurement_file::parse(&raw).map_err(|e| format!("{path}: {e}"))
+}
+
+/// A CGMES model's state-estimation case: the measurements at `measurements_path`, placed by
+/// node and terminal mRID, on the profiles in the directory `path`, with each bus's name.
+#[cfg(feature = "cgmes")]
+fn cgmes_se_case(
+    path: &str,
+    measurements_path: &str,
+) -> Result<(gridoxide::se::case::SeCase, Vec<String>), String> {
+    use gridoxide::cgmes::{cgmes_to_network, load_profiles, se};
+
+    let mut profiles: Vec<std::path::PathBuf> = fs::read_dir(path)
+        .map_err(|e| format!("reading {path}: {e}"))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("xml")))
+        .collect();
+    profiles.sort();
+    let refs: Vec<&std::path::Path> = profiles.iter().map(std::path::PathBuf::as_path).collect();
+    let ds = load_profiles(&refs).map_err(|e| format!("decoding CGMES profiles: {e}"))?;
+    let s_base_va = 100e6;
+    let net = cgmes_to_network(&ds, s_base_va).map_err(|e| format!("{path}: {e}"))?;
+    let file = read_measurement_file(measurements_path)?;
+    let measurements = se::measurements(&file).map_err(|e| format!("{measurements_path}: {e}"))?;
+    let case = se::se_case(&net, s_base_va, &measurements)
+        .map_err(|e| format!("{measurements_path}: {e}"))?;
+    Ok((case, net.bus_ids))
+}
+
+#[cfg(not(feature = "cgmes"))]
+fn cgmes_se_case(_: &str, _: &str) -> Result<(gridoxide::se::case::SeCase, Vec<String>), String> {
+    Err("this build has no CGMES support; rebuild with `cargo build --features cgmes`".to_string())
 }
 
 #[cfg(not(feature = "matpower"))]
@@ -295,7 +268,24 @@ fn run_estimate(a: &args::EstimateArgs) -> Result<(), String> {
     };
     let phases = if a.asymmetric { 3 } else { 1 };
 
-    let mut case = if is_matpower(path) {
+    let is_cgmes = std::path::Path::new(path).is_dir();
+    // A CGMES bus has a name, its TopologicalNode's mRID; the others are numbered.
+    let mut names: Option<Vec<String>> = None;
+    let mut case = if is_cgmes {
+        if a.asymmetric || a.ideal_sources {
+            return Err(
+                "--asymmetric and --ideal-sources model power-grid-model's components; \
+                 a CGMES model is read symmetric, its sources as machines"
+                    .into(),
+            );
+        }
+        let measurements = a.measurements.as_deref().ok_or(
+            "a CGMES model carries no measured values; give them with --measurements <json>",
+        )?;
+        let (case, bus_ids) = cgmes_se_case(path, measurements)?;
+        names = Some(bus_ids);
+        case
+    } else if is_matpower(path) {
         if a.asymmetric || a.ideal_sources {
             return Err(
                 "--asymmetric and --ideal-sources model power-grid-model's components; \
@@ -310,7 +300,8 @@ fn run_estimate(a: &args::EstimateArgs) -> Result<(), String> {
     } else {
         if a.measurements.is_some() {
             return Err(format!(
-                "--measurements is for a MATPOWER case; {path} carries its own sensors"
+                "--measurements is for a MATPOWER case or a CGMES model; {path} carries its \
+                 own sensors"
             ));
         }
         pgm_se_case(path, phases, a.ideal_sources)?
@@ -382,6 +373,8 @@ fn run_estimate(a: &args::EstimateArgs) -> Result<(), String> {
             let bus = phases * idx + phase;
             let label = if phases == 3 {
                 format!("node {id} phase {}", PHASE_NAMES[phase])
+            } else if let Some(name) = names.as_ref().and_then(|n| n.get(*idx)) {
+                format!("node {name}")
             } else {
                 format!("node {id}")
             };
@@ -441,6 +434,8 @@ fn run_estimate(a: &args::EstimateArgs) -> Result<(), String> {
                 unknown.bus / 3,
                 PHASE_NAMES[unknown.bus % 3]
             )
+        } else if let Some(name) = names.as_ref().and_then(|n| n.get(unknown.bus)) {
+            format!("bus {} ({name})", unknown.bus)
         } else {
             format!("bus {}", unknown.bus)
         };

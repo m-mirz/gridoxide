@@ -96,6 +96,9 @@ mod cgmes_relicapgrid_test;
 #[cfg(feature = "cgmes")]
 #[path = "cgmes_remote_test.rs"]
 mod cgmes_remote_test;
+#[cfg(all(feature = "cgmes", feature = "matpower"))]
+#[path = "cgmes_se_test.rs"]
+mod cgmes_se_test;
 #[cfg(feature = "cgmes")]
 #[path = "cgmes_smallgrid_test.rs"]
 mod cgmes_smallgrid_test;

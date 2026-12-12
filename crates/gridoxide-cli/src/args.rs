@@ -96,17 +96,22 @@ pub struct SolveArgs {
 /// Run state estimation over a network and its measurements.
 ///
 /// A PGM JSON document carries its own voltage, power or current sensors. A
-/// MATPOWER case (.m) carries none, so its measurements come from
-/// --measurements. Newton-Raphson by default; --iterative-linear selects the
+/// MATPOWER case (.m) or a CGMES model (a directory of profiles) carries no
+/// measured values, so its measurements come from --measurements. Newton-Raphson by default; --iterative-linear selects the
 /// faster, less exact linearized method.
 #[derive(Args)]
 pub struct EstimateArgs {
-    /// A PGM JSON document with sensors, or a MATPOWER case (.m)
+    /// A PGM JSON document with sensors, a MATPOWER case (.m), or a directory
+    /// of CGMES profiles (EQ, SSH, TP)
     pub path: String,
-    /// A MATPOWER case's measurements, as JSON: `{"measurements": [{"kind":
-    /// "vm" | "p_inj" | "q_inj" | "p_from" | "q_from" | "p_to" | "q_to",
-    /// "bus": <BUS_I> or "branch_row": <0-based row>, "value", "sigma"}]}`,
-    /// |V| in p.u., powers in MW and MVAr as MATPOWER signs them
+    /// A MATPOWER case's or CGMES model's measurements, as JSON:
+    /// `{"measurements": [{"kind", <place>, "value", "sigma"}]}`. On a MATPOWER
+    /// case "vm" | "p_inj" | "q_inj" at "bus": <BUS_I>, "p_from" | "q_from" |
+    /// "p_to" | "q_to" at "branch_row": <0-based row>; on a CGMES model "vm" |
+    /// "v_kv" | "p_inj" | "q_inj" at "node": <TopologicalNode mRID>, "p_flow" |
+    /// "q_flow" at "terminal": <Terminal mRID>. |V| in p.u. (or kV), powers in
+    /// MW and MVAr, injections positive into the network, flows positive into
+    /// the branch
     #[arg(long, value_name = "JSON")]
     pub measurements: Option<String>,
     /// Use the linearized method instead of Newton-Raphson

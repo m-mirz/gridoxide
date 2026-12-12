@@ -17,7 +17,7 @@ use gridoxide::se::nr::{SeOptions, SeStatus, estimate, linear_start};
 use gridoxide::solver::SolveStatus;
 use gridoxide::{PowerFlowInit, PowerFlowOptions, TapData, run_power_flow};
 
-fn case_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn case_path(name: &str) -> Option<PathBuf> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/benchmark-grids/matpower")
         .join(format!("{name}.m"));
@@ -34,7 +34,7 @@ fn case_path(name: &str) -> Option<PathBuf> {
 
 /// |V| and the injection at every energized bus, and the flow at both ends of
 /// every branch in service, at the state `v` (one per row of `mpc.bus`).
-fn measurements_at(case: &MatpowerCase, v: &[Complex<f64>]) -> Vec<CaseMeasurement> {
+pub(crate) fn measurements_at(case: &MatpowerCase, v: &[Complex<f64>]) -> Vec<CaseMeasurement> {
     let base = case.base_mva;
     let index: HashMap<u64, usize> = case
         .bus
