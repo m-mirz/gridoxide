@@ -148,14 +148,6 @@ linear solve, the DC state (the schedule's angles at 1 p.u.) and the flat one, e
 without the measured magnitudes. `linear_start` takes the first; `estimate_from_starts` tries
 them in turn until one converges, as the best fit is not always one Gauss-Newton converges from.
 
-Compared with Sparlectra 1.4.1 on MATPOWER's case14, 118, 300, PEGASE 1354 and 9241, with the
-same meters (made from Sparlectra's power flow, its default sigmas, with and without noise; every
-meter, and a scarce set: |V| at the slack, every other injection, the from-end flow of every third
-branch): the same observable part and the same estimate, to the digits printed, everywhere
-Sparlectra estimates; its objective is twice gridoxide's, which halves `rᵀWr`. On 9241's scarce
-set Sparlectra finds none of its observable islands observable and refuses; gridoxide estimates
-4,112 buses, exactly at noise 0.
-
 ## Running it
 
 From the shell:

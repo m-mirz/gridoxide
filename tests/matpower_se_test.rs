@@ -359,7 +359,7 @@ fn another_start_converges_where_the_best_fit_stalls() {
         .map(|b| Complex::from_polar(b.voltage_mag, b.voltage_ang))
         .collect();
     let reference_number = case.bus.iter().find(|b| b[1] == 3.0).unwrap()[0] as u64;
-    // Sparlectra's sigmas (0.005 p.u., 1 MW or Mvar) and seeded noise of one sigma.
+    // Sigmas of 0.005 p.u. and of 1 MW or Mvar, and seeded noise of one sigma.
     let mut seed = 1u64;
     let mut normal = move || {
         let mut uniform = || {
