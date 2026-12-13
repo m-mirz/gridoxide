@@ -102,6 +102,21 @@ pub fn measurements(file: &[FileMeasurement]) -> Result<Vec<CgmesMeasurement>, C
         .collect()
 }
 
+/// The network an estimate on `net` is fitted on: which of its buses are energized, among
+/// others.
+pub fn se_network(net: &CgmesNetwork) -> SeNetwork {
+    let mut ybus = crate::network::build_ybus(net.buses.len(), &net.lines, &net.transformers);
+    crate::network::stamp_shunts(&mut ybus, &net.shunts);
+    SeNetwork::from_bus_network(
+        &net.buses,
+        ybus.finish(),
+        &net.lines,
+        &net.transformers,
+        &net.shunts,
+        net.zero_injection.clone(),
+    )
+}
+
 /// A state-estimation case on `net`, with `measurements` placed on it.
 ///
 /// `s_base_va` must be the base `net` was converted on: powers are per unit of it. Node ids of
@@ -119,16 +134,7 @@ pub fn se_case(
     use CgmesQuantity as Q;
 
     let n = net.buses.len();
-    let mut ybus = crate::network::build_ybus(n, &net.lines, &net.transformers);
-    crate::network::stamp_shunts(&mut ybus, &net.shunts);
-    let network = SeNetwork::from_bus_network(
-        &net.buses,
-        ybus.finish(),
-        &net.lines,
-        &net.transformers,
-        &net.shunts,
-        net.zero_injection.clone(),
-    );
+    let network = se_network(net);
     let s_base_mva = s_base_va / 1e6;
     let refuse = |what: String| Err(CgmesError::Measurement(what));
 

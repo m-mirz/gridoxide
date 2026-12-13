@@ -20,6 +20,11 @@
 //!   (per unit), `v_kv`, `p_inj`, `q_inj` at a node; `p_flow`, `q_flow` at a terminal, which
 //!   already says which end of its branch it is.
 //!
+//! - **A CGMES model's own meter**, the `Analog` of its OP profile: `analog` is its mRID, with
+//!   a `value` and, optionally, a `sigma`, in the `Analog`'s own unit and sign, as a SCADA
+//!   system reports it; no `kind`, which the `Analog` says. [`parse_file`] reads these;
+//!   `cgmes::analogs` turns them into meters.
+//!
 //! Units are MATPOWER's and CGMES's: powers in MW and MVAr, an injection positive into the
 //! network, a flow positive from the meter's bus into its branch; `vm` per unit; `sigma` in the
 //! value's own unit. An injection is what the bus's loads, machines and sources put in, as
@@ -123,6 +128,23 @@ pub struct FileMeasurement {
     pub sigma: f64,
 }
 
+/// A reading of a CGMES model's own `Analog`, in its unit and sign.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnalogReading {
+    /// The `Analog`'s mRID.
+    pub analog: String,
+    pub value: f64,
+    /// Its own sigma, in its unit; otherwise the meter's from the model.
+    pub sigma: Option<f64>,
+}
+
+/// A measurement file: meters placed by number or mRID, and readings of a model's `Analog`s.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MeasurementFile {
+    pub meters: Vec<FileMeasurement>,
+    pub readings: Vec<AnalogReading>,
+}
+
 /// Why a measurement file could not be read. The message names the meter by its position.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MeasurementFileError(pub String);
@@ -142,6 +164,20 @@ impl std::error::Error for MeasurementFileError {}
 /// not sit on; a value that is not finite or a sigma that is not positive (a zero sigma would be
 /// an infinite weight).
 pub fn parse(text: &str) -> Result<Vec<FileMeasurement>, MeasurementFileError> {
+    let file = parse_file(text)?;
+    if !file.readings.is_empty() {
+        return Err(MeasurementFileError(format!(
+            "{} readings of an `analog`, which only a CGMES model's OP places",
+            file.readings.len()
+        )));
+    }
+    Ok(file.meters)
+}
+
+/// [`parse`], with readings of a CGMES model's `Analog`s as well.
+///
+/// Refused besides: a reading with a `kind` or a place, or a sigma given and not positive.
+pub fn parse_file(text: &str) -> Result<MeasurementFile, MeasurementFileError> {
     let fail = |what: String| Err(MeasurementFileError(what));
     let doc: Value = match serde_json::from_str(text) {
         Ok(doc) => doc,
@@ -155,12 +191,54 @@ pub fn parse(text: &str) -> Result<Vec<FileMeasurement>, MeasurementFileError> {
         },
         _ => return fail("expected an object with a `measurements` list, or a list".into()),
     };
-    list.iter()
-        .enumerate()
-        .map(|(k, m)| {
-            read_one(m).map_err(|what| MeasurementFileError(format!("measurement {k}: {what}")))
-        })
-        .collect()
+    let mut file = MeasurementFile::default();
+    for (k, m) in list.iter().enumerate() {
+        let at = |what: String| MeasurementFileError(format!("measurement {k}: {what}"));
+        if m.get("analog").is_some() {
+            file.readings.push(read_reading(m).map_err(at)?);
+        } else {
+            file.meters.push(read_one(m).map_err(at)?);
+        }
+    }
+    Ok(file)
+}
+
+fn read_reading(m: &Value) -> Result<AnalogReading, String> {
+    let analog = m
+        .get("analog")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or("`analog` is not an mRID")?
+        .to_string();
+    for key in ["kind", "bus", "branch_row", "node", "terminal"] {
+        if m.get(key).is_some() {
+            return Err(format!(
+                "an `analog` says what it reads and where; no `{key}`"
+            ));
+        }
+    }
+    let value = m
+        .get("value")
+        .and_then(Value::as_f64)
+        .ok_or("no number `value`")?;
+    if !value.is_finite() {
+        return Err(format!("value {value} is not finite"));
+    }
+    let sigma = match m.get("sigma") {
+        None => None,
+        Some(v) => {
+            let sigma = v.as_f64().ok_or("`sigma` is not a number")?;
+            if !(sigma.is_finite() && sigma > 0.0) {
+                return Err(format!("sigma {sigma} is not positive"));
+            }
+            Some(sigma)
+        }
+    };
+    Ok(AnalogReading {
+        analog,
+        value,
+        sigma,
+    })
 }
 
 fn read_one(m: &Value) -> Result<FileMeasurement, String> {
@@ -301,6 +379,38 @@ mod tests {
     #[test]
     fn refuses_a_sigma_that_is_not_positive() {
         let e = parse(r#"[{"kind": "vm", "bus": 1, "value": 1, "sigma": 0}]"#).unwrap_err();
+        assert!(e.0.contains("not positive"), "{e}");
+    }
+
+    #[test]
+    fn reads_an_analog_with_or_without_a_sigma() {
+        let file = parse_file(
+            r#"[{"analog": "_a", "value": -152.3},
+                {"analog": "_b", "value": 231.0, "sigma": 0.5},
+                {"kind": "vm", "bus": 1, "value": 1.0, "sigma": 0.01}]"#,
+        )
+        .unwrap();
+        assert_eq!(file.meters.len(), 1);
+        assert_eq!(
+            file.readings,
+            vec![
+                AnalogReading {
+                    analog: "_a".into(),
+                    value: -152.3,
+                    sigma: None
+                },
+                AnalogReading {
+                    analog: "_b".into(),
+                    value: 231.0,
+                    sigma: Some(0.5)
+                }
+            ]
+        );
+        let e = parse(r#"[{"analog": "_a", "value": 1}]"#).unwrap_err();
+        assert!(e.0.contains("only a CGMES model's OP places"), "{e}");
+        let e = parse_file(r#"[{"analog": "_a", "kind": "p_flow", "value": 1}]"#).unwrap_err();
+        assert!(e.0.contains("no `kind`"), "{e}");
+        let e = parse_file(r#"[{"analog": "_a", "value": 1, "sigma": -1}]"#).unwrap_err();
         assert!(e.0.contains("not positive"), "{e}");
     }
 

@@ -220,6 +220,29 @@ what the node's loads, machines and sources put in, not its shunts, which are pa
 The same file format reads a MATPOWER case's meters, placed by `bus` and `branch_row` instead
 (`gridox estimate case14.m --measurements meters.json`); one file places its meters one way.
 
+A model with an OP profile places its own meters, and a file can then give readings by `Analog`
+mRID alone, in the `Analog`'s unit and sign as a SCADA system reports them, with or without a
+sigma of their own:
+
+```json
+{"measurements": [
+  {"analog": "_5c1e…", "value": 231.4},
+  {"analog": "_8ad6…", "value": -152.3, "sigma": 2.0}
+]}
+```
+
+`cgmes::analogs` turns each `Analog` into a meter or says why not: an active or reactive power at
+a branch's terminal is that flow, signed by `positiveFlowIn`; at a load's, machine's or source's
+it is that equipment's own power, and the meters at one node are summed into its injection, any
+equipment there left unmetered joining by its SSH schedule as a pseudo-measurement at a sigma of
+20 % of it (at least 1 MW or MVAr); a voltage, or a phase voltage times √3, is the node's |V|.
+Angles, currents, apparent power, frequency, tap positions, meters on shunts and powers with no
+`positiveFlowIn` are skipped. A sigma is the value's `sensorAccuracy` of a full scale from the
+equipment (its permanent current limit, a machine's rated power, 1.2 times the nominal voltage)
+where both are there and the accuracy is at most 10 %; otherwise the default (0.4 % of the
+nominal voltage, 0.8 MW or MVAr for a flow, 1 for an injection); a reading's own sigma beats
+either.
+
 Unlike a MATPOWER case, a CGMES model says which nodes can inject nothing at all, with no load,
 machine, source or shunt on them, and those are held at exactly zero injection
 (`CgmesNetwork::zero_injection`; `--no-zero-injection` drops it). In Rust:

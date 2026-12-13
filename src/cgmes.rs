@@ -25,6 +25,7 @@ use crate::dc::{DcBus, DcBusRole, DcLine, DcSolveStatus, injected_currents, solv
 use crate::network::ShuntAdm;
 use crate::types::{Bus, BusType, Line, RegulatingMachine, Transformer};
 
+pub mod analogs;
 pub mod se;
 
 /// Loads and merges a set of CGMES profile files (e.g. EQ, SSH, TP, SV) into

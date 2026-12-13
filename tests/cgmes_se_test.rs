@@ -33,15 +33,17 @@ use gridoxide::{PowerFlowInit, PowerFlowOptions, TapData, run_power_flow};
 use crate::matpower_se_test::{case_path, measurements_at};
 
 /// A case read directly, the same case converted to CGMES, and the state it solves to.
-struct Converted {
-    case: MatpowerCase,
-    direct: matpower::MatpowerNetwork,
-    ds: CimDataset,
-    net: CgmesNetwork,
-    truth: Vec<Complex<f64>>,
+pub(crate) struct Converted {
+    pub(crate) case: MatpowerCase,
+    pub(crate) direct: matpower::MatpowerNetwork,
+    pub(crate) ds: CimDataset,
+    pub(crate) net: CgmesNetwork,
+    pub(crate) truth: Vec<Complex<f64>>,
+    /// The converted profiles' files.
+    pub(crate) paths: Vec<PathBuf>,
 }
 
-fn convert(name: &str) -> Option<Converted> {
+pub(crate) fn convert(name: &str) -> Option<Converted> {
     let path = case_path(name)?;
     let text = std::fs::read_to_string(&path).unwrap();
     let case = matpower::parse(&text).unwrap();
@@ -90,6 +92,7 @@ fn convert(name: &str) -> Option<Converted> {
         ds,
         net,
         truth,
+        paths,
     })
 }
 
@@ -108,18 +111,18 @@ fn described(ds: &CimDataset, classes: &[&str]) -> HashMap<String, String> {
 
 impl Converted {
     /// The MATPOWER bus numbered `number`'s node.
-    fn node(&self, number: u64) -> String {
+    pub(crate) fn node(&self, number: u64) -> String {
         let nodes = described(&self.ds, &["TopologicalNode"]);
         nodes[&format!("MATPOWER bus {number}")].clone()
     }
 
     /// The CGMES bus of MATPOWER bus `number`.
-    fn bus(&self, number: u64) -> usize {
+    pub(crate) fn bus(&self, number: u64) -> usize {
         self.net.node_bus[&self.node(number)]
     }
 
     /// Per `mpc.branch` row, its terminal at MATPOWER's from end and at its to end.
-    fn branch_ends(&self) -> HashMap<u64, [String; 2]> {
+    pub(crate) fn branch_ends(&self) -> HashMap<u64, [String; 2]> {
         let equipment = described(
             &self.ds,
             &["ACLineSegment", "PowerTransformer", "SeriesCompensator"],
@@ -204,7 +207,7 @@ impl Converted {
     }
 }
 
-fn run(case: &SeCase) -> (Vec<Bus>, SeReport) {
+pub(crate) fn run(case: &SeCase) -> (Vec<Bus>, SeReport) {
     let mut buses = case.buses.clone();
     linear_start(&mut buses, &case.network, &case.measurements);
     let report = estimate(
