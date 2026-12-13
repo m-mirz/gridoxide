@@ -140,7 +140,21 @@ one representative unknown named per dependent group, densely up to 2,000 unknow
 
 The Gauss-Newton loop halves a step longer than 0.05 (3°, or 5 % of a magnitude) while the
 objective plus the constraints' violation grows, as a weakly determined part can make a full step
-overshoot. Short steps are taken as they come.
+overshoot; where no shorter step helps, it damps the gain matrix (Levenberg-Marquardt) until one
+does. Short steps are taken as they come.
+
+`se::nr::starts` ranks the plausible starting states by how well the measurements fit them: the
+linear solve, the DC state (the schedule's angles at 1 p.u.) and the flat one, each with and
+without the measured magnitudes. `linear_start` takes the first; `estimate_from_starts` tries
+them in turn until one converges, as the best fit is not always one Gauss-Newton converges from.
+
+Compared with Sparlectra 1.4.1 on MATPOWER's case14, 118, 300, PEGASE 1354 and 9241, with the
+same meters (made from Sparlectra's power flow, its default sigmas, with and without noise; every
+meter, and a scarce set: |V| at the slack, every other injection, the from-end flow of every third
+branch): the same observable part and the same estimate, to the digits printed, everywhere
+Sparlectra estimates; its objective is twice gridoxide's, which halves `rᵀWr`. On 9241's scarce
+set Sparlectra finds none of its observable islands observable and refuses; gridoxide estimates
+4,112 buses, exactly at noise 0.
 
 ## Running it
 
