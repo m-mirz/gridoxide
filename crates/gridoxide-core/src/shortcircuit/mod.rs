@@ -51,12 +51,14 @@
 //! models and what the standard's own vocabulary is written in.
 
 pub mod fortescue;
+pub mod iec;
 pub mod network;
 pub mod solver;
 
 use num_complex::Complex;
 
 pub use fortescue::SequenceValue;
+pub use iec::{IecFault, IecFaultResult, IecShortCircuit, SeqBranch, SeqNetwork, SeqShunt};
 pub use network::{ScNetwork3Ph, ScSource};
 pub use solver::{
     BranchResult, FaultResult, NodeResult, ShortCircuitError, ShortCircuitReport, ShuntResult,

@@ -116,8 +116,9 @@ a sourceless component has no reference, and inventing one would be guessing.
 
 ## Deliberate omissions
 
-gridoxide implements the voltage factor \\(c\\) and nothing else of IEC 60909's wider
-parameterization. In particular it does **not** model:
+This calculation implements the voltage factor \\(c\\) and nothing else of IEC 60909's wider
+parameterization. The standard's own method, with its correction factors, is
+[IEC 60909 from a CGMES Model](./iec_cgmes.md). Neither models:
 
 - **Study type** (sub-transient / transient / steady-state) and the associated machine reactances.
   powsybl's short-circuit API models these; gridoxide does not read the machine data they need.
