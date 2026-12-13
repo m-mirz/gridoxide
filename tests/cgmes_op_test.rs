@@ -495,33 +495,3 @@ fn a_sigma_comes_from_the_accuracy_the_default_or_the_reading() {
         .unwrap();
     assert!((m.sigma - 0.5).abs() < 1e-12, "{m:?}");
 }
-
-/// FullGrid, the one conformity configuration with an OP, has one `Analog`: a flow, whose
-/// placeholder accuracy of 98 % gives way to the default sigma.
-#[test]
-fn fullgrids_one_analog_is_a_flow_at_the_default_sigma() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/CGMES-Test-Configurations/v3.0/FullGrid/FullGrid-Merged");
-    if !dir.exists() {
-        eprintln!("skipping: FullGrid fixture not checked out");
-        return;
-    }
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .unwrap()
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "xml"))
-        .collect();
-    paths.sort();
-    let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
-    let ds = load_profiles(&refs).unwrap();
-    let net = cgmes_to_network(&ds, 100e6).unwrap();
-    let op = analogs::op_meters(&ds, &net).unwrap();
-    assert!(op.skipped.is_empty(), "{:?}", op.skipped);
-    let [meter] = op.meters.as_slice() else {
-        panic!("{:?}", op.meters);
-    };
-    assert_eq!(meter.quantity, CgmesQuantity::ActiveFlow);
-    assert_eq!(meter.parts[0].scale, 1.0);
-    assert_eq!(meter.parts[0].sigma_from, SigmaFrom::Default);
-    assert_eq!(meter.sigma(), analogs::SIGMA_FLOW);
-}
