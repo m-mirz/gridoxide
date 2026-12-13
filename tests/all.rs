@@ -78,6 +78,9 @@ mod cgmes_node_breaker_solve_test;
 #[cfg(feature = "cgmes")]
 #[path = "cgmes_node_breaker_test.rs"]
 mod cgmes_node_breaker_test;
+#[cfg(all(feature = "cgmes", feature = "matpower"))]
+#[path = "cgmes_op_test.rs"]
+mod cgmes_op_test;
 #[cfg(feature = "cgmes")]
 #[path = "cgmes_powerflow_test.rs"]
 mod cgmes_powerflow_test;

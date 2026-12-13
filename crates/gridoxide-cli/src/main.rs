@@ -211,7 +211,7 @@ fn matpower_se_case(
 }
 
 /// A measurement file ([`gridoxide::measurement_file`]), read.
-#[cfg(any(feature = "matpower", feature = "cgmes"))]
+#[cfg(feature = "matpower")]
 fn read_measurement_file(
     path: &str,
 ) -> Result<Vec<gridoxide::measurement_file::FileMeasurement>, String> {
@@ -238,8 +238,24 @@ fn cgmes_se_case(
     let ds = load_profiles(&refs).map_err(|e| format!("decoding CGMES profiles: {e}"))?;
     let s_base_va = 100e6;
     let net = cgmes_to_network(&ds, s_base_va).map_err(|e| format!("{path}: {e}"))?;
-    let file = read_measurement_file(measurements_path)?;
-    let measurements = se::measurements(&file).map_err(|e| format!("{measurements_path}: {e}"))?;
+    let raw = fs::read_to_string(measurements_path)
+        .map_err(|e| format!("reading {measurements_path}: {e}"))?;
+    let file = gridoxide::measurement_file::parse_file(&raw)
+        .map_err(|e| format!("{measurements_path}: {e}"))?;
+    let mut measurements =
+        se::measurements(&file.meters).map_err(|e| format!("{measurements_path}: {e}"))?;
+    // Readings of the model's own Analogs, placed by its OP profile.
+    if !file.readings.is_empty() {
+        let op =
+            gridoxide::cgmes::analogs::op_meters(&ds, &net).map_err(|e| format!("{path}: {e}"))?;
+        for s in &op.skipped {
+            eprintln!("note: Analog {} skipped: {}", s.analog, s.why);
+        }
+        measurements.extend(
+            gridoxide::cgmes::analogs::read(&op, &file.readings)
+                .map_err(|e| format!("{measurements_path}: {e}"))?,
+        );
+    }
     let case = se::se_case(&net, s_base_va, &measurements)
         .map_err(|e| format!("{measurements_path}: {e}"))?;
     Ok((case, net.bus_ids))
