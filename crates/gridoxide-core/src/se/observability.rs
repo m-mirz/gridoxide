@@ -55,6 +55,16 @@
 //! wrong for a large one, so [`analyze`] refuses above [`DENSE_LIMIT`] rather
 //! than quietly allocating gigabytes. A sparse rank-revealing method is the
 //! follow-up.
+//!
+//! # Which part to estimate
+//!
+//! [`analyze`] counts; it names one representative per dependent group, and
+//! its rank on the real gain matrix is a statement about conditioning as much
+//! as about rank (case300's, even scaled to a unit diagonal, has pivots
+//! sliding smoothly to 1e-11 with every meter in place). Deciding what to
+//! estimate needs the whole undetermined set, at any size, and a test that
+//! conditioning cannot fool: [`observable_part`] asks it of the unit model,
+//! Monticelli and Wu's observable islands. See there.
 
 use faer::dyn_stack::{MemBuffer, MemStack};
 use faer::linalg::cholesky::llt_pivoting::factor::{cholesky_in_place, cholesky_in_place_scratch};
@@ -64,7 +74,9 @@ use crate::measurement::Measurement;
 use crate::types::Bus;
 
 use super::SeNetwork;
+use super::constraints::Constraints;
 use super::jacobian::{StateLayout, measurement_jacobian};
+use gridoxide_sparse::sparse::RealFactorization;
 
 /// Largest state dimension [`analyze`] will densify, chosen so the gain matrix
 /// stays under ~32 MB (`2000² × 8` bytes).
@@ -369,6 +381,349 @@ pub fn analyze(
         de_energized,
         skipped_numerical: false,
         global_current_without_angle_reference,
+    }
+}
+
+/// The part of the state the measurements determine, and what to set aside to
+/// estimate it alone: see [`observable_part`].
+#[derive(Clone, Debug)]
+pub struct ObservablePart {
+    /// Per measurement, in input order: whether it is kept, every bus it bears
+    /// on being determined.
+    pub kept: Vec<bool>,
+    /// The zero-injection constraints kept, on the same terms.
+    pub constraints: Constraints,
+    /// Both unknowns of every energized bus left out: not determined by what
+    /// is kept, so held where the start puts it.
+    pub undetermined: Vec<Unknown>,
+    /// How many times the analysis ran before nothing more was set aside.
+    pub rounds: usize,
+}
+
+impl ObservablePart {
+    /// The measurements kept, in input order.
+    pub fn measurements(&self, measurements: &[Measurement]) -> Vec<Measurement> {
+        measurements
+            .iter()
+            .zip(&self.kept)
+            .filter(|&(_, &k)| k)
+            .map(|(m, _)| *m)
+            .collect()
+    }
+
+    /// Lifts the zero-injection constraints set aside, so that an estimate on
+    /// `net`, which reads them from it, enforces only those kept.
+    pub fn restrict(&self, net: &mut SeNetwork) {
+        for (bus, zero) in net.zero_injection.iter_mut().enumerate() {
+            if *zero && self.constraints.buses.binary_search(&bus).is_err() {
+                *zero = false;
+            }
+        }
+    }
+}
+
+/// A row of the unit model: buses and their coefficients.
+type UnitRow = Vec<(usize, f64)>;
+
+/// A flow through `at` towards `others`: `k·e_at − Σ e_other`, every
+/// admittance one. An injection is the same over a bus's neighbours.
+fn unit_flow(at: usize, others: &[usize]) -> UnitRow {
+    let mut row = vec![(at, others.len() as f64)];
+    row.extend(others.iter().map(|&o| (o, -1.0)));
+    row
+}
+
+/// The unit rows a measurement adds to the angle half and the magnitude half.
+fn unit_rows(m: &Measurement, net: &SeNetwork, neighbours: &[Vec<usize>]) -> [Option<UnitRow>; 2] {
+    use crate::branch_flow::Terminal;
+    use crate::measurement::{MeasurementKind as K, Target as T};
+    let flow_at = |branch: usize, terminal: Terminal| {
+        let f = &net.terminals.get(branch)?[match terminal {
+            Terminal::From => 0,
+            Terminal::To => 1,
+        }];
+        let mut others: Vec<usize> = f
+            .coefficients
+            .iter()
+            .map(|&(b, _)| b)
+            .filter(|&b| b != f.at)
+            .collect();
+        others.sort_unstable();
+        others.dedup();
+        Some(unit_flow(f.at, &others))
+    };
+    let shape = match m.target {
+        T::Bus(i) | T::NodeInjection(i) => match m.kind {
+            K::VoltageMagnitude | K::VoltageAngle => Some(vec![(i, 1.0)]),
+            _ => Some(unit_flow(i, &neighbours[i])),
+        },
+        T::BranchTerminal { branch, terminal }
+        | T::BranchTerminalCurrent {
+            branch, terminal, ..
+        } => flow_at(branch, terminal),
+        T::SourceInjection { branch } => flow_at(branch, Terminal::From),
+        // A shunt's power is its admittance times |V|²: a magnitude, no angle.
+        T::ShuntInjection { bus } => {
+            return [None, Some(vec![(bus, 1.0)])];
+        }
+    };
+    match m.kind {
+        K::VoltageAngle | K::ActivePower => [shape, None],
+        K::VoltageMagnitude | K::ReactivePower => [None, shape],
+        K::CurrentReal | K::CurrentImag => [shape.clone(), shape],
+    }
+}
+
+/// Which buses no null vector of the unit gain matrix moves.
+///
+/// `G` is singular wherever something is undetermined; `(G + εI) y = G r` for
+/// a vector `r` leaves `y` the part of `r` in `G`'s range, so `z = r − y` is
+/// its projection on the null space, nonzero exactly at the buses a null
+/// vector moves (for almost every `r`). `r` is positive, so a floating
+/// island's common shift, the usual null vector, shows up at the island's mean
+/// of `r`, near one. Two vectors, for a cancellation to need two accidents.
+/// Sparse throughout, so it scales as the estimator does; the unit model's
+/// conditioning is a graph's, which keeps the null and the range orders of
+/// magnitude apart where the real gain matrix's do not.
+fn determined_buses(rows: &[&UnitRow], n: usize) -> Vec<bool> {
+    let mut triplets = Vec::new();
+    let mut diagonal = vec![0.0f64; n];
+    for row in rows {
+        for &(i, a) in row.iter() {
+            for &(j, b) in row.iter() {
+                triplets.push((i, j, a * b));
+            }
+            diagonal[i] += a * a;
+        }
+    }
+    let largest = diagonal.iter().copied().fold(1.0f64, f64::max);
+    let epsilon = 1e-10 * largest;
+    triplets.extend((0..n).map(|i| (i, i, epsilon)));
+    let Some(factors) = RealFactorization::new(n, &triplets) else {
+        return vec![false; n];
+    };
+    let mut determined = vec![true; n];
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    for _ in 0..2 {
+        let r: Vec<f64> = (0..n)
+            .map(|_| {
+                seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let mut z = seed;
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                z ^= z >> 31;
+                0.5 + (z >> 11) as f64 / (1u64 << 53) as f64
+            })
+            .collect();
+        let times_g = |v: &[f64]| {
+            let mut out = vec![0.0; n];
+            for row in rows {
+                let s: f64 = row.iter().map(|&(i, a)| a * v[i]).sum();
+                for &(i, a) in row.iter() {
+                    out[i] += a * s;
+                }
+            }
+            out
+        };
+        // y ← y + (G + εI)⁻¹ G (r − y): each pass multiplies what ε holds back
+        // of the range by ε/(λ + ε) and adds nothing in the null space. On a
+        // large network the smallest nonzero λ (a long chain to the angle
+        // reference) is near ε, and one solve leaves case9241's range ten
+        // per cent short.
+        let mut y = vec![0.0; n];
+        for _ in 0..REFINEMENTS {
+            let rest: Vec<f64> = r.iter().zip(&y).map(|(a, b)| a - b).collect();
+            let Some(dy) = factors.solve(&times_g(&rest)) else {
+                return vec![false; n];
+            };
+            let change = dy.iter().fold(0.0f64, |a, &d| a.max(d.abs()));
+            for (yi, d) in y.iter_mut().zip(dy) {
+                *yi += d;
+            }
+            if change < 1e-9 {
+                break;
+            }
+        }
+        for i in 0..n {
+            let z = r[i] - y[i];
+            if !z.is_finite() || z.abs() > UNIT_NULL_TOLERANCE {
+                determined[i] = false;
+            }
+        }
+    }
+    determined
+}
+
+/// How far from zero a bus's share of the null-space projection may be and
+/// the bus still count as determined. Undetermined buses sit near the mean of
+/// `r` (one), orders of magnitude above what `ε` and rounding leak once
+/// refined.
+const UNIT_NULL_TOLERANCE: f64 = 1e-3;
+
+/// Most refinement passes in [`determined_buses`]; they stop once a pass
+/// changes nothing that matters.
+const REFINEMENTS: usize = 30;
+
+/// The observable island around the angle reference, and the measurements and
+/// constraints that bear on it alone.
+///
+/// Asked of the unit model, as in Monticelli and Wu's observable islands:
+/// every admittance one, active power and angles on one half, reactive power
+/// and magnitudes on the other (a current on both, a shunt's power on
+/// magnitude only), with the angle reference or the measured angles pinning
+/// the first half. A bus is determined when neither half's null space moves it.
+/// Every measurement and constraint touching a bus that is not determined is
+/// set aside, since what it says mixes known and unknown, and the question is
+/// asked again until nothing changes.
+///
+/// Estimate with [`ObservablePart::measurements`] on a network
+/// [`ObservablePart::restrict`]ed to the constraints kept: nothing kept then
+/// touches a bus left out, the estimator holds those where the start puts
+/// them, and the rest is determined.
+///
+/// Conservative where it differs from the real model: an island no measured
+/// angle ties to the reference is left out whole, though its flows and
+/// magnitudes are known; an island's magnitudes need a magnitude measurement
+/// (a reactive flow alone fixes differences); and the decoupled halves ignore
+/// what active power says about magnitudes. It never keeps what the real model
+/// cannot determine, which is what drawing an estimate needs.
+pub fn observable_part(
+    measurements: &[Measurement],
+    buses: &[Bus],
+    net: &SeNetwork,
+    layout: &StateLayout,
+    constraints: &Constraints,
+) -> ObservablePart {
+    let n = buses.len();
+    let neighbours: Vec<Vec<usize>> = (0..n)
+        .map(|i| {
+            net.ybus
+                .row(i)
+                .iter()
+                .filter(|&&(j, y)| j != i && y.norm() > 0.0)
+                .map(|&(j, _)| j)
+                .collect()
+        })
+        .collect();
+
+    // Which buses each measurement's real row bears on.
+    let mut bus_of_col = vec![usize::MAX; layout.n_unknowns()];
+    for b in 0..layout.n_buses {
+        if let Some(c) = layout.theta(b) {
+            bus_of_col[c] = b;
+        }
+        bus_of_col[layout.vmag(b)] = b;
+    }
+    let touched: Vec<Vec<usize>> = measurement_jacobian(measurements, buses, net, layout)
+        .iter()
+        .map(|row| {
+            let mut b: Vec<usize> = row.iter().map(|&(c, _)| bus_of_col[c]).collect();
+            b.sort_unstable();
+            b.dedup();
+            b
+        })
+        .collect();
+    let rows: Vec<[Option<UnitRow>; 2]> = measurements
+        .iter()
+        .map(|m| {
+            if m.weight().is_finite() && m.weight() > 0.0 {
+                unit_rows(m, net, &neighbours)
+            } else {
+                [None, None]
+            }
+        })
+        .collect();
+    let injection_at = |bus: usize| unit_flow(bus, &neighbours[bus]);
+    let constraint_rows: Vec<UnitRow> =
+        constraints.buses.iter().map(|&b| injection_at(b)).collect();
+    let constraint_touched: Vec<Vec<usize>> = constraints
+        .buses
+        .iter()
+        .map(|&b| {
+            let mut t = neighbours[b].clone();
+            t.push(b);
+            t
+        })
+        .collect();
+
+    let mut kept = vec![true; measurements.len()];
+    let mut kept_buses = vec![true; constraints.buses.len()];
+    let mut rounds = 0;
+    loop {
+        rounds += 1;
+        let mut halves: [Vec<&UnitRow>; 2] = [Vec::new(), Vec::new()];
+        let mut angle_measured = false;
+        for (k, pair) in rows.iter().enumerate() {
+            if !kept[k] {
+                continue;
+            }
+            for (half, row) in pair.iter().enumerate() {
+                if let Some(row) = row {
+                    halves[half].push(row);
+                }
+            }
+            angle_measured |= measurements[k].kind
+                == crate::measurement::MeasurementKind::VoltageAngle
+                && rows[k][0].is_some();
+        }
+        for (k, row) in constraint_rows.iter().enumerate() {
+            if kept_buses[k] {
+                halves[0].push(row);
+                halves[1].push(row);
+            }
+        }
+        let reference = [(net.reference_bus(buses), 1.0)].to_vec();
+        if !angle_measured {
+            halves[0].push(&reference);
+        }
+        let angles = determined_buses(&halves[0], n);
+        let magnitudes = determined_buses(&halves[1], n);
+        let good: Vec<bool> = (0..n).map(|i| angles[i] && magnitudes[i]).collect();
+
+        let mut changed = false;
+        for k in 0..measurements.len() {
+            if kept[k] && touched[k].iter().any(|&b| !good[b]) {
+                kept[k] = false;
+                changed = true;
+            }
+        }
+        for k in 0..constraints.buses.len() {
+            if kept_buses[k] && constraint_touched[k].iter().any(|&b| !good[b]) {
+                kept_buses[k] = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            let live = |b: usize| net.energized.get(b).copied().unwrap_or(true);
+            let mut undetermined = Vec::new();
+            for b in (0..n).filter(|&b| !good[b] && live(b)) {
+                if layout.theta(b).is_some() {
+                    undetermined.push(Unknown {
+                        bus: b,
+                        quantity: Quantity::Angle,
+                    });
+                }
+                undetermined.push(Unknown {
+                    bus: b,
+                    quantity: Quantity::Magnitude,
+                });
+            }
+            let constraints = Constraints {
+                buses: constraints
+                    .buses
+                    .iter()
+                    .zip(&kept_buses)
+                    .filter(|&(_, &k)| k)
+                    .map(|(&b, _)| b)
+                    .collect(),
+            };
+            return ObservablePart {
+                kept,
+                constraints,
+                undetermined,
+                rounds,
+            };
+        }
     }
 }
 

@@ -168,7 +168,9 @@ pub fn flat_start(buses: &mut [Bus], measurements: &[Measurement]) {
 ///
 /// power-grid-model reaches the same place differently, carrying a per-bus
 /// `phase_shift` in its math topology and initializing its voltages with it.
-pub fn linear_start(buses: &mut [Bus], net: &SeNetwork, measurements: &[Measurement]) {
+/// The plausible starting states, best fit first: the linear solve, the DC
+/// state and the flat one, each with and without the measured magnitudes.
+pub fn starts(buses: &[Bus], net: &SeNetwork, measurements: &[Measurement]) -> Vec<Vec<Bus>> {
     // Reset the *unknowns* only. `linear_initial_guess` solves for the PQ buses
     // while reading every other bus's voltage as a fixed boundary condition, so
     // flattening those first would be discarding the very thing it solves
@@ -212,14 +214,29 @@ pub fn linear_start(buses: &mut [Bus], net: &SeNetwork, measurements: &[Measurem
     // linear solve puts 8,872 buses below 0.5 p.u. (some at 0.02) and has the
     // lowest objective of the four, and Gauss-Newton crawls from it with steps
     // in the hundreds. The flat state is always a candidate.
-    let mut measured = [linear.clone(), flat.clone()];
+    //
+    // Where neither is plausible and the flat state is far, the DC state is a
+    // third: the schedule's angles over the Y-bus's susceptances, at 1 p.u.
+    // It is always plausible, and on the part of case9241pegase that a scarce
+    // set determines Gauss-Newton converges from it in six steps, where from
+    // the flat state, 30° away, it stalls.
+    let mut dc = flat.clone();
+    dc_angles(&mut dc, net);
+    let mut measured = [linear.clone(), dc.clone(), flat.clone()];
     for candidate in &mut measured {
         apply_measured_magnitudes(candidate, measurements);
     }
-    let [linear_measured, flat_measured] = measured;
-    let mut best: Option<(f64, Vec<Bus>)> = None;
-    let candidates = [linear_measured, linear, flat_measured, flat];
+    let [linear_measured, dc_measured, flat_measured] = measured;
+    let candidates = [
+        linear_measured,
+        linear,
+        dc_measured,
+        dc,
+        flat_measured,
+        flat,
+    ];
     let last = candidates.len() - 1;
+    let mut ranked: Vec<(f64, Vec<Bus>)> = Vec::new();
     for (k, mut candidate) in candidates.into_iter().enumerate() {
         // A de-energized bus is reported at exactly zero, which is both
         // power-grid-model's convention for `energized: 0` and what
@@ -240,23 +257,125 @@ pub fn linear_start(buses: &mut [Bus], net: &SeNetwork, measurements: &[Measurem
         if !plausible && k != last {
             continue;
         }
+        let same = |other: &Vec<Bus>| {
+            other
+                .iter()
+                .zip(&candidate)
+                .all(|(a, b)| a.voltage_mag == b.voltage_mag && a.voltage_ang == b.voltage_ang)
+        };
+        if ranked.iter().any(|(_, c)| same(c)) {
+            continue;
+        }
         let h = measurement_functions(measurements, &candidate, net);
         let residuals: Vec<f64> = measurements
             .iter()
             .zip(&h)
             .map(|(m, &hi)| m.value - hi)
             .collect();
+        // A NaN objective ranks last.
         let j = objective(measurements, &residuals);
-        // A NaN objective loses to anything, and an earlier candidate keeps a
-        // tie.
-        if best.as_ref().is_none_or(|(b, _)| j < *b || b.is_nan()) {
-            best = Some((j, candidate));
-        }
+        ranked.push((if j.is_nan() { f64::INFINITY } else { j }, candidate));
     }
-    let (_, start) = best.expect("the flat state is always a candidate");
+    // Stable: an earlier candidate keeps a tie.
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    ranked.into_iter().map(|(_, c)| c).collect()
+}
+
+/// Sets `buses` to the best start [`starts`] finds: the plausible candidate the
+/// measurements fit best.
+pub fn linear_start(buses: &mut [Bus], net: &SeNetwork, measurements: &[Measurement]) {
+    let start = starts(buses, net, measurements)
+        .into_iter()
+        .next()
+        .expect("the flat state is always a candidate");
     for (b, s) in buses.iter_mut().zip(start) {
         b.voltage_mag = s.voltage_mag;
         b.voltage_ang = s.voltage_ang;
+    }
+}
+
+/// [`estimate`] from each of [`starts`] in turn until one converges: the
+/// candidate the measurements fit best is not always one Gauss-Newton
+/// converges from. On the part of case9241pegase a scarce set determines, the
+/// linear solve fits best and stalls, and the DC state converges. Where none
+/// converges, the run that ended with the lowest objective. Costs nothing
+/// where the first start converges.
+pub fn estimate_from_starts(
+    measurements: &[Measurement],
+    buses: &mut [Bus],
+    net: &SeNetwork,
+    options: &SeOptions,
+) -> SeReport {
+    let mut best: Option<(SeReport, Vec<Bus>)> = None;
+    for start in starts(buses, net, measurements) {
+        let mut trial = start;
+        let report = estimate(measurements, &mut trial, net, options);
+        let done = report.status == SeStatus::Converged;
+        if done
+            || best
+                .as_ref()
+                .is_none_or(|(b, _)| report.objective < b.objective || b.objective.is_nan())
+        {
+            best = Some((report, trial));
+        }
+        if done {
+            break;
+        }
+    }
+    let (report, state) = best.expect("the flat state is always a candidate");
+    buses.clone_from_slice(&state);
+    report
+}
+
+/// Angles from the DC power flow of the schedule: `B θ = P`, with `B` the
+/// Y-bus's series susceptances, every slack's angle held, and a whisker on the
+/// diagonal for an island without one (which then stays near zero). Left as
+/// they are if the system cannot be factorized.
+fn dc_angles(buses: &mut [Bus], net: &SeNetwork) {
+    use crate::types::BusType;
+    let n = buses.len();
+    let fixed = |i: usize| {
+        matches!(buses[i].bus_type, BusType::Slack)
+            || !net.energized.get(i).copied().unwrap_or(true)
+    };
+    let mut triplets = Vec::new();
+    let mut rhs: Vec<f64> = buses.iter().map(|b| b.p_spec).collect();
+    let mut diagonal = vec![0.0f64; n];
+    for i in 0..n {
+        if fixed(i) {
+            continue;
+        }
+        for &(j, y) in net.ybus.row(i) {
+            if j == i {
+                continue;
+            }
+            let b = -y.im;
+            diagonal[i] += b;
+            if fixed(j) {
+                rhs[i] += b * buses[j].voltage_ang;
+            } else {
+                triplets.push((i, j, -b));
+            }
+        }
+    }
+    let largest = diagonal.iter().fold(1.0f64, |a, &d| a.max(d.abs()));
+    for i in 0..n {
+        if fixed(i) {
+            triplets.push((i, i, 1.0));
+            rhs[i] = buses[i].voltage_ang;
+        } else {
+            triplets.push((i, i, diagonal[i] + 1e-9 * largest));
+        }
+    }
+    let Some(angles) =
+        gridoxide_sparse::sparse::RealFactorization::new(n, &triplets).and_then(|f| f.solve(&rhs))
+    else {
+        return;
+    };
+    if angles.iter().all(|a| a.is_finite()) {
+        for (b, a) in buses.iter_mut().zip(angles) {
+            b.voltage_ang = a;
+        }
     }
 }
 
@@ -337,7 +456,7 @@ fn estimate_with(
                 unconstrained,
             };
         }
-        let Some(dx) = lu.factor_and_solve(&triplets, &rhs) else {
+        let Some(mut dx) = lu.factor_and_solve(&triplets, &rhs) else {
             return SeReport {
                 status: SeStatus::Singular,
                 iterations: iteration,
@@ -348,18 +467,94 @@ fn estimate_with(
             };
         };
 
-        for bus in 0..layout.n_buses {
-            if let Some(col) = layout.theta(bus) {
-                buses[bus].voltage_ang += dx[col];
+        // A long step is checked before it is taken: Gauss-Newton's full step
+        // overshoots where the measurements determine a direction only weakly,
+        // as on an observable part of a scarcely measured case300, which
+        // from the start every full set converges from runs off to |V| in the
+        // tens of thousands. The step is halved while the merit, the objective
+        // plus the constraints' violation, grows; where no shorter step helps,
+        // the gain matrix is damped, Levenberg-Marquardt's way, until one
+        // does. Short steps, the whole of a well-measured run's quadratic
+        // phase, are taken unchecked.
+        let mut full = dx[..n].iter().fold(0.0f64, |a, &b| a.max(b.abs()));
+        let alpha = if full > LONG_STEP {
+            let merit_now = merit(measurements, &residuals, &c_values);
+            let start: Vec<(f64, f64)> = buses
+                .iter()
+                .map(|b| (b.voltage_ang, b.voltage_mag))
+                .collect();
+            let merit_at = |buses: &mut [Bus], dx: &[f64], alpha: f64| {
+                step(buses, &start, layout, dx, alpha);
+                let h = measurement_functions_with(measurements, buses, model);
+                let r: Vec<f64> = measurements
+                    .iter()
+                    .zip(&h)
+                    .map(|(m, &hi)| m.value - hi)
+                    .collect();
+                let (c, _) = constraints.evaluate(buses, net, layout);
+                merit(measurements, &r, &c)
+            };
+            let mut accepted = None;
+            let mut alpha = 1.0;
+            for _ in 0..=HALVINGS {
+                if merit_at(buses, &dx, alpha) < merit_now {
+                    accepted = Some(alpha);
+                    break;
+                }
+                alpha /= 2.0;
             }
-            buses[bus].voltage_mag += dx[layout.vmag(bus)];
-        }
+            if accepted.is_none() {
+                // G + μ·diag(G), added to the diagonal entries the pattern
+                // already has (the first of each unknown's column), since the
+                // factorization's pattern is fixed.
+                let mut first = vec![usize::MAX; n];
+                let mut diagonal = vec![0.0f64; n];
+                for (k, &(i, j, v)) in triplets.iter().enumerate() {
+                    if i == j && i < n {
+                        diagonal[i] += v;
+                        if first[i] == usize::MAX {
+                            first[i] = k;
+                        }
+                    }
+                }
+                let mut mu = DAMPING_START;
+                while mu <= DAMPING_END {
+                    let mut damped = triplets.clone();
+                    for c in 0..n {
+                        if first[c] != usize::MAX {
+                            damped[first[c]].2 += mu * diagonal[c].abs();
+                        }
+                    }
+                    if let Some(d) = lu.factor_and_solve(&damped, &rhs)
+                        && merit_at(buses, &d, 1.0) < merit_now
+                    {
+                        full = d[..n].iter().fold(0.0f64, |a, &b| a.max(b.abs()));
+                        dx = d;
+                        accepted = Some(1.0);
+                        break;
+                    }
+                    mu *= 10.0;
+                }
+            }
+            // Nothing helps: the full step, as without the check.
+            let alpha = accepted.unwrap_or(1.0);
+            step(buses, &start, layout, &dx, alpha);
+            alpha
+        } else {
+            for bus in 0..layout.n_buses {
+                if let Some(col) = layout.theta(bus) {
+                    buses[bus].voltage_ang += dx[col];
+                }
+                buses[bus].voltage_mag += dx[layout.vmag(bus)];
+            }
+            1.0
+        };
 
         last_unconstrained = unconstrained.clone();
         // Only the leading `n` entries are the state step; the tail holds the
         // Lagrange multipliers, which say how hard each constraint is pulling
         // and must not be mistaken for a lack of convergence.
-        last_step = dx[..n].iter().fold(0.0f64, |a, &b| a.max(b.abs()));
+        last_step = alpha * full;
         if last_step < options.tol {
             // Recompute residuals at the state actually returned, so the
             // reported objective describes the answer rather than the
@@ -389,6 +584,40 @@ fn estimate_with(
         residuals,
         unconstrained: last_unconstrained,
     }
+}
+
+/// The largest state change, per unit or radian, taken without checking that
+/// it helps: about 3°, or 5 % of a magnitude.
+const LONG_STEP: f64 = 0.05;
+
+/// How many times a long step may be halved.
+const HALVINGS: usize = 10;
+
+/// The damping tried where halving does not help, relative to each unknown's
+/// own diagonal, a decade at a time.
+const DAMPING_START: f64 = 1e-3;
+const DAMPING_END: f64 = 1e3;
+
+/// Weight of a constraint's violation in the merit, as if it were measured to
+/// within 1e-4 per unit.
+const CONSTRAINT_WEIGHT: f64 = 1e8;
+
+/// `x = x₀ + α·Δx`, from the state `start` (angle, magnitude per bus).
+fn step(buses: &mut [Bus], start: &[(f64, f64)], layout: &StateLayout, dx: &[f64], alpha: f64) {
+    for bus in 0..layout.n_buses {
+        let (angle, magnitude) = start[bus];
+        buses[bus].voltage_ang = match layout.theta(bus) {
+            Some(col) => angle + alpha * dx[col],
+            None => angle,
+        };
+        buses[bus].voltage_mag = magnitude + alpha * dx[layout.vmag(bus)];
+    }
+}
+
+/// The objective plus the constraints' violation: what a step has to reduce.
+fn merit(measurements: &[Measurement], residuals: &[f64], constraints: &[f64]) -> f64 {
+    objective(measurements, residuals)
+        + CONSTRAINT_WEIGHT * constraints.iter().map(|c| c * c).sum::<f64>()
 }
 
 /// `J(x) = ½·rᵀWr`, skipping zero-weight (infinite-sigma) rows.

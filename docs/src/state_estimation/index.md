@@ -121,6 +121,33 @@ The linearized method is faster per iteration and needs more of them. It is powe
 default; gridoxide's default is Newton-Raphson, on the grounds that a library should be exact unless
 asked otherwise.
 
+## Too few meters
+
+Where the meters do not determine the whole state, `se::observability::observable_part` says which
+part they do and what to set aside to estimate it alone: the observable islands of Monticelli and
+Wu. It asks the unit model, every admittance one, active power with the angles and reactive power
+and magnitudes apart, so that the answer is about the graph and the meters rather than about
+conditioning. A bus is determined when no null vector of either half's gain matrix moves it. That
+is found with a sparse factorization: the projection of a positive random vector on the null space
+is nonzero exactly at the buses a null vector moves. Every meter and zero-injection constraint
+touching a bus not determined is set aside, and the question asked again until nothing changes.
+Estimating with what is kept, the buses left out are held at the start and the rest is determined.
+An island no measured angle ties to the reference is left out whole, and so is one without a
+magnitude meter. On PEGASE 9,241 with every meter, the analysis takes 0.16 s.
+
+`se::observability::analyze` answers a different question: the rank of the real gain matrix, with
+one representative unknown named per dependent group, densely up to 2,000 unknowns.
+
+The Gauss-Newton loop halves a step longer than 0.05 (3°, or 5 % of a magnitude) while the
+objective plus the constraints' violation grows, as a weakly determined part can make a full step
+overshoot; where no shorter step helps, it damps the gain matrix (Levenberg-Marquardt) until one
+does. Short steps are taken as they come.
+
+`se::nr::starts` ranks the plausible starting states by how well the measurements fit them: the
+linear solve, the DC state (the schedule's angles at 1 p.u.) and the flat one, each with and
+without the measured magnitudes. `linear_start` takes the first; `estimate_from_starts` tries
+them in turn until one converges, as the best fit is not always one Gauss-Newton converges from.
+
 ## Running it
 
 From the shell:
