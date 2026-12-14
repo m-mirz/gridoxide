@@ -82,11 +82,41 @@ The report says what was done about data the model leaves out: assumed (a line w
 sequence gets three times its positive sequence; a machine without `r` gets the standard's
 fictitious resistance) or left out (a machine without a subtransient reactance).
 
+## Peak and breaking currents
+
+**The peak current** \\(i_p = \kappa \sqrt{2} I_k''\\) takes \\(\kappa = 1.02 + 0.98\,e^{-3R/X}\\) from
+the standard's method C. The network is built a second time at the equivalent frequency
+\\(f_c = 0.4 f\\) (`CgmesScOptions::equivalent_frequency`): every reactance times 0.4, and
+generators with their fictitious resistance \\(R_{Gf}\\) whatever resistance the model gives. Its
+positive-sequence Thévenin impedance \\(Z_c\\) at the fault gives
+\\(R/X = (R_c/X_c) \cdot f_c/f\\). A two-phase fault has the three-phase \\(\kappa\\).
+
+For the earth faults there is no peak current. The standard's example gives values that fit
+neither the three-phase \\(\kappa\\) nor one from the impedances the fault connects, and a number
+that does not reproduce the standard is not printed.
+
+**The breaking current** of a three-phase fault is \\(I_k''\\) less what each machine's
+contribution decays by before the breaker opens, \\(t_{min}\\) after the fault:
+
+\\[ I_b = I_k'' - \sum_i \frac{\Delta U''_i}{c U_n / \sqrt{3}} (1 - \mu_i q_i)\, I''_{ki} \\]
+
+with \\(\Delta U''_i = X''_i I''_{ki}\\) the drop at the machine's terminals, \\(\mu\\) from its
+\\(I''_k/I_r\\) and \\(t_{min}\\), and \\(q\\) (1 for a synchronous machine) from a motor's power per
+pole pair. Between the minimum time delays the standard tabulates, 0.02, 0.05, 0.1 and 0.25 s, the
+factors are interpolated. A machine feeding no more than twice its rated current does not decay,
+motors included. For the unbalanced faults \\(I_b = I_k''\\).
+
+**A sweep** gives \\(I_k''\\) at every node at once (`IecShortCircuit::sweep`): only the diagonal
+of each inverse, solved a block of nodes at a time.
+
 ## Validation
 
 MiniGrid is the test network of IEC TR 60909-4, and ENTSO-E's results for it are the standard's.
 The three-phase \\(I_k''\\) agree at all eight nodes to the four decimals printed, and the
-correction factors to the six the standard prints. Single-phase faults agree to 0.06%.
+correction factors to the six the standard prints. Single-phase faults agree to 0.06%. The
+three-phase peak currents agree at all eight nodes to the four decimals printed, the breaking
+currents (\\(t_{min}\\) = 0.1 s) to 0.012%, except at the two 10 kV nodes, which generator G3 and
+the motors feed directly: there they are 0.17% low.
 
 One datum of the model is not the standard's: generator G2 is 100 MVA in IEC 60909-4 and 150 MVA in
 the model. The test puts 100 back; with 150 the 110 kV nodes are about 1% high.
@@ -95,7 +125,9 @@ the model. The test puts 100 back; with 150 the 110 kV nodes are about 1% high.
 
 ```rust
 use gridoxide::cgmes::sc::{CgmesScOptions, cgmes_to_sc_network};
-use gridoxide::shortcircuit::{FaultType, IecFault, IecShortCircuit, VoltageScaling};
+use gridoxide::shortcircuit::{
+    FaultType, IecFault, IecShortCircuit, VoltageScaling, breaking_current, peak_current,
+};
 
 let sc = cgmes_to_sc_network(&ds, &CgmesScOptions::default())?;
 let solver = IecShortCircuit::new(&sc.network)?;
@@ -103,6 +135,12 @@ let node = sc.node_bus["_b3d3b4ad-02af-4490-8748-70f6c9a23734"];
 let fault = IecFault { node, fault_type: FaultType::ThreePhase, z_fault: 0.0.into() };
 let r = solver.fault(&fault, VoltageScaling::Maximum);
 println!("I_k'' = {:.2} kA, S_k'' = {:.0} MVA", r.ik / 1e3, r.sk / 1e6);
+
+let fc = cgmes_to_sc_network(&ds, &CgmesScOptions { equivalent_frequency: true, ..Default::default() })?;
+let z1_fc = IecShortCircuit::new(&fc.network)?.thevenin_pu(node)[1];
+let ip = peak_current(r.ik, FaultType::ThreePhase, z1_fc);
+let ib = breaking_current(&sc.network, &r, &sc.decaying, 0.1);
 ```
 
-Peak, breaking and thermal currents are not computed yet.
+The thermal equivalent current \\(I_{th}\\) is not computed: nothing in this tree gives a value to
+check it against.

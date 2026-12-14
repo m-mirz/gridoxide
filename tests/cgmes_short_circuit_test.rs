@@ -27,7 +27,9 @@ use std::path::Path;
 use cimmodel::base::FieldValue;
 use gridoxide::cgmes::sc::{CgmesScOptions, cgmes_to_sc_network};
 use gridoxide::cgmes::{CgmesTopologyMode, CimDataset, load_profiles};
-use gridoxide::shortcircuit::{FaultType, IecFault, IecShortCircuit, VoltageScaling};
+use gridoxide::shortcircuit::{
+    FaultType, IecFault, IecShortCircuit, VoltageScaling, breaking_current, peak_current,
+};
 use num_complex::Complex;
 
 /// `(TopologicalNode mRID, I_k'' three-phase kA, I_k'' single-phase kA)`.
@@ -312,5 +314,96 @@ fn a_model_without_machine_data_says_so() {
             VoltageScaling::Maximum,
         );
         assert_eq!(r.ik, 0.0);
+    }
+}
+
+/// `i_p` (method C) and `I_b` (t_min = 0.1 s) of a three-phase fault, from
+/// IEC 60909-4, in kA, in the order of [`IEC_60909_4`].
+const PEAK: [f64; 8] = [
+    100.5677, 80.6079, 45.8111, 36.8427, 83.4033, 98.1434, 51.6899, 36.9227,
+];
+const BREAKING: [f64; 8] = [
+    40.645, 31.570, 19.388, 16.017, 32.795, 34.028, 23.212, 13.578,
+];
+
+/// The peak currents agree to the four decimals printed. The breaking
+/// currents agree to 0.012% except at the two 10 kV nodes, where G3 and the
+/// motors feed the fault directly; there they are 40 A (0.17%) low, on the
+/// side of the breaker.
+#[test]
+fn minigrid_gives_the_iec_60909_4_peak_and_breaking_currents() {
+    let Some(ds) = minigrid_as_in_the_standard() else {
+        return;
+    };
+    let sc = cgmes_to_sc_network(&ds, &CgmesScOptions::default()).expect("converts");
+    let fc = cgmes_to_sc_network(
+        &ds,
+        &CgmesScOptions {
+            equivalent_frequency: true,
+            ..Default::default()
+        },
+    )
+    .expect("converts");
+    let solver = IecShortCircuit::new(&sc.network).expect("factors");
+    let at_fc = IecShortCircuit::new(&fc.network).expect("factors");
+    for (k, (tn, _, _)) in IEC_60909_4.iter().enumerate() {
+        let node = sc.node_bus[*tn];
+        assert_eq!(fc.node_bus[*tn], node);
+        let r = solver.fault(
+            &bolted(node, FaultType::ThreePhase),
+            VoltageScaling::Maximum,
+        );
+        let z1 = at_fc.thevenin_pu(node)[1];
+        let ip = peak_current(r.ik, FaultType::ThreePhase, z1).unwrap() / 1e3;
+        assert!(
+            (ip - PEAK[k]).abs() < 1e-4 + 1e-6 * ip,
+            "i_p at {tn}: {ip:.4} kA, IEC 60909-4 {}",
+            PEAK[k]
+        );
+        let ib = breaking_current(&sc.network, &r, &sc.decaying, 0.1) / 1e3;
+        let tolerance = if sc.network.u_nom[node] < 20e3 {
+            2e-3
+        } else {
+            1.5e-4
+        };
+        assert!(
+            ib <= r.ik / 1e3 && (ib / BREAKING[k] - 1.0).abs() < tolerance,
+            "I_b at {tn}: {ib:.3} kA, IEC 60909-4 {}",
+            BREAKING[k]
+        );
+        // Two-phase: the same κ, and I_b = I_k''.
+        let r2 = solver.fault(&bolted(node, FaultType::TwoPhase), VoltageScaling::Maximum);
+        let ip2 = peak_current(r2.ik, FaultType::TwoPhase, z1).unwrap();
+        assert!((ip2 / r2.ik - ip * 1e3 / r.ik).abs() < 1e-12);
+        assert_eq!(breaking_current(&sc.network, &r2, &sc.decaying, 0.1), r2.ik);
+        assert_eq!(peak_current(r.ik, FaultType::SinglePhaseToGround, z1), None);
+    }
+}
+
+/// A sweep gives what a fault at each node gives, for every fault type.
+#[test]
+fn minigrid_sweep_agrees_with_single_faults() {
+    let Some(ds) = minigrid_as_in_the_standard() else {
+        return;
+    };
+    let sc = cgmes_to_sc_network(&ds, &CgmesScOptions::default()).expect("converts");
+    let solver = IecShortCircuit::new(&sc.network).expect("factors");
+    for fault_type in [
+        FaultType::ThreePhase,
+        FaultType::SinglePhaseToGround,
+        FaultType::TwoPhase,
+        FaultType::TwoPhaseToGround,
+    ] {
+        let swept = solver.sweep(fault_type, VoltageScaling::Maximum);
+        assert_eq!(swept.len(), sc.network.n_nodes());
+        for (node, ik) in swept.iter().enumerate() {
+            let one = solver
+                .fault(&bolted(node, fault_type), VoltageScaling::Maximum)
+                .ik;
+            assert!(
+                (ik - one).abs() < 1e-9 * one.max(1.0),
+                "{fault_type:?} at {node}: {ik} A swept, {one} A alone"
+            );
+        }
     }
 }
