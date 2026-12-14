@@ -130,6 +130,11 @@ pub struct IecFaultResult {
     /// Per shunt, the current it feeds into its node, in amperes, by sequence:
     /// what each source contributes.
     pub shunt_currents: Vec<SequenceValue>,
+    /// Per node, its voltage during the fault, p.u. of its `Un/√3`, by
+    /// sequence: `c` in the positive sequence before the fault, as the
+    /// equivalent voltage source has it at every node, less what the fault
+    /// draws. A node the fault draws nothing from keeps `c`.
+    pub voltages: Vec<SequenceValue>,
 }
 
 impl IecFaultResult {
@@ -268,6 +273,14 @@ impl<'a> IecShortCircuit<'a> {
             })
             .collect();
 
+        let voltages = (0..n)
+            .map(|i| SequenceValue {
+                zero: dv[ZERO_SEQ][i],
+                positive: dv[POSITIVE_SEQ][i] + c,
+                negative: dv[NEGATIVE_SEQ][i],
+            })
+            .collect();
+
         let base_i = net.base_current(k);
         let base_z = net.base_impedance(k);
         let current = seq_amps(i_pu, base_i);
@@ -287,6 +300,7 @@ impl<'a> IecShortCircuit<'a> {
             earth_current: 3.0 * current.zero.norm(),
             branch_currents,
             shunt_currents,
+            voltages,
         }
     }
 }
@@ -555,6 +569,11 @@ mod tests {
         // All of it comes through the line and out of the source.
         assert!((r.branch_currents[0][1].positive.norm() - r.ik).abs() < 1e-9 * r.ik);
         assert!((r.shunt_currents[0].positive.norm() - r.ik).abs() < 1e-9 * r.ik);
+        // Nothing left at the fault; at the source, its share of c by the
+        // impedances.
+        assert!(r.voltages[1].positive.norm() < 1e-9);
+        let at_source = 1.1 * zl / z1;
+        assert!((r.voltages[0].positive - at_source).norm() < 1e-9);
 
         let r = sc.fault(
             &IecFault {
@@ -569,6 +588,9 @@ mod tests {
         assert!((r.earth_current - expected).abs() < 1e-9 * expected);
         let [_, ib_, ic] = r.phase_currents();
         assert!(ib_ < 1e-9 * expected && ic < 1e-9 * expected);
+        // The faulted phase is at earth there, the others are not.
+        let [ua, ub, uc] = r.voltages[1].to_phase().map(|u| u.norm());
+        assert!(ua < 1e-9 && ub > 1.0 && uc > 1.0);
 
         let r = sc.fault(
             &IecFault {

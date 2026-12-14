@@ -109,6 +109,11 @@ motors included. For the unbalanced faults \\(I_b = I_k''\\).
 **A sweep** gives \\(I_k''\\) at every node at once (`IecShortCircuit::sweep`): only the diagonal
 of each inverse, solved a block of nodes at a time.
 
+**The voltages during a fault** come with each fault's currents (`IecFaultResult::voltages`),
+by sequence and in p.u. of \\(U_n/\sqrt{3}\\). They take every node at \\(c\\) before the fault,
+as the equivalent voltage source does, so they show how far the fault pulls each node down, not
+the voltages of an operating point.
+
 ## Validation
 
 MiniGrid is the test network of IEC TR 60909-4, and ENTSO-E's results for it are the standard's.

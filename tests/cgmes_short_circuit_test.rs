@@ -252,6 +252,45 @@ fn minigrid_contributions_add_up_at_the_fault() {
 }
 
 /// From the switches instead of the TP, the same buses and the same currents.
+/// In node-breaker mode each connectivity node finds its bus too, the one of
+/// its topological node.
+#[test]
+fn minigrid_node_breaker_finds_buses_by_connectivity_node() {
+    let Some(ds) = minigrid_as_in_the_standard() else {
+        return;
+    };
+    let sc = cgmes_to_sc_network(
+        &ds,
+        &CgmesScOptions {
+            topology: CgmesTopologyMode::NodeBreakerFromEq,
+            ..Default::default()
+        },
+    )
+    .expect("converts");
+    let mut checked = 0;
+    for cn in &ds.by_type["ConnectivityNode"] {
+        let Some(tn) = ds.entries[cn].get_ref("ConnectivityNode.TopologicalNode") else {
+            continue;
+        };
+        let tn = tn.trim_start_matches('#').trim_start_matches('_');
+        let Some(bus) = sc
+            .node_bus
+            .iter()
+            .find(|(k, _)| k.trim_start_matches('_') == tn)
+            .map(|(_, b)| *b)
+        else {
+            continue;
+        };
+        let cn_bus = sc
+            .node_bus
+            .iter()
+            .find(|(k, _)| k.trim_start_matches('_') == cn.trim_start_matches('_'));
+        assert_eq!(cn_bus.map(|(_, b)| *b), Some(bus), "{cn}");
+        checked += 1;
+    }
+    assert!(checked > 100, "{checked}");
+}
+
 #[test]
 fn minigrid_node_breaker_gives_the_same_currents() {
     let Some(ds) = minigrid_as_in_the_standard() else {
