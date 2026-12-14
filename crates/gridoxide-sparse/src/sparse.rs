@@ -135,6 +135,42 @@ pub fn solve_complex(
     Some((0..n).map(|i| x[i]).collect())
 }
 
+/// A general complex sparse matrix factored once, for solving against many
+/// right-hand sides: the columns of its inverse that a short-circuit
+/// calculation takes, one per faulted bus.
+pub struct ComplexLu {
+    n: usize,
+    lu: Lu<usize, Complex<f64>>,
+}
+
+impl ComplexLu {
+    /// Factors `A`, given as triplets; duplicates are summed. `None` if the
+    /// triplets do not form an `n`×`n` matrix or the factorization fails.
+    pub fn new(n: usize, entries: &[(usize, usize, Complex<f64>)]) -> Option<Self> {
+        let triplets: Vec<Triplet<usize, usize, Complex<f64>>> = entries
+            .iter()
+            .map(|&(r, c, v)| Triplet::new(r, c, v))
+            .collect();
+        let mat =
+            SparseColMat::<usize, Complex<f64>>::try_new_from_triplets(n, n, &triplets).ok()?;
+        Some(Self {
+            n,
+            lu: mat.sp_lu().ok()?,
+        })
+    }
+
+    /// Solves `A x = b`. `None` if the result is not finite, which is how a
+    /// singular matrix shows (see [`solve_complex`]).
+    pub fn solve(&self, rhs: &[Complex<f64>]) -> Option<Vec<Complex<f64>>> {
+        let b = Col::<Complex<f64>>::from_fn(self.n, |i| rhs[i]);
+        let x = self.lu.solve(&b);
+        let x: Vec<Complex<f64>> = (0..self.n).map(|i| x[i]).collect();
+        x.iter()
+            .all(|v| v.re.is_finite() && v.im.is_finite())
+            .then_some(x)
+    }
+}
+
 /// A real sparse system whose sparsity *pattern* is fixed across repeated
 /// solves (Newton-Raphson's Jacobian: same bus topology every iteration,
 /// only numeric values change) — caches both the LU symbolic factorization
