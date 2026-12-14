@@ -124,8 +124,8 @@ parameterization. The standard's own method, with its correction factors, is
   powsybl's short-circuit API models these; gridoxide does not read the machine data they need.
 - **Configurable initial voltage profiles** — user-supplied voltage ranges, or seeding from a
   previously solved power flow.
-- **Peak, breaking and thermal-equivalent currents** (\\(i_p\\), \\(I_b\\), \\(I_{th}\\)), which are
-  derived from \\(I_k''\\) by further standard factors.
+- **The thermal-equivalent current** \\(I_{th}\\). The standard's method computes peak and breaking
+  currents (\\(i_p\\), \\(I_b\\)); this calculation does not.
 
 Each is a real capability elsewhere. None is implemented here because no fixture in this tree can
 validate it, and this project's rule is that a number it prints is a number something checked.

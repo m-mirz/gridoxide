@@ -221,6 +221,7 @@ short-circuit result — see
 
 Every number above is an **initial symmetrical** short-circuit current \\(I_k''\\). The quantities a
 switchgear datasheet actually lists — the peak current \\(i_p\\), the breaking current \\(I_b\\), the
-thermal equivalent \\(I_{th}\\) — are derived from \\(I_k''\\) by further standard factors that
-gridoxide does not implement, because no fixture in this tree can validate them. See
+thermal equivalent \\(I_{th}\\) — are derived from \\(I_k''\\) by further standard factors. The
+standard's own method computes the first two, see
+[IEC 60909 from a CGMES Model](./iec_cgmes.md); the third is not implemented, see
 [deliberate omissions](./index.md#deliberate-omissions).

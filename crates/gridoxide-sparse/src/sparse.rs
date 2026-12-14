@@ -15,10 +15,10 @@
 //! No `faer` type appears in any signature here: keeping the backend behind
 //! this module is what lets it be swapped without touching the power-flow math.
 
-use faer::Col;
 use faer::prelude::{Reborrow, Solve};
 use faer::sparse::linalg::solvers::{Lu, SymbolicLu};
 use faer::sparse::{Argsort, Pair, SparseColMat, SymbolicSparseColMat, Triplet};
+use faer::{Col, Mat};
 use num_complex::Complex;
 
 /// The one operation the Newton loop needs from a sparse-LU backend: build a
@@ -168,6 +168,27 @@ impl ComplexLu {
         x.iter()
             .all(|v| v.re.is_finite() && v.im.is_finite())
             .then_some(x)
+    }
+
+    /// The diagonal entries of `A⁻¹` at `indices`, in their order: the
+    /// columns of the inverse solved a block at a time, and only their
+    /// diagonal kept. `None` for an entry whose column is not finite.
+    pub fn inverse_diagonal(&self, indices: &[usize]) -> Vec<Option<Complex<f64>>> {
+        const BLOCK: usize = 64;
+        let mut out = Vec::with_capacity(indices.len());
+        for chunk in indices.chunks(BLOCK) {
+            let mut b = Mat::<Complex<f64>>::zeros(self.n, chunk.len());
+            for (j, &i) in chunk.iter().enumerate() {
+                b[(i, j)] = Complex::new(1.0, 0.0);
+            }
+            let x = self.lu.solve(&b);
+            for (j, &i) in chunk.iter().enumerate() {
+                let finite =
+                    (0..self.n).all(|r| x[(r, j)].re.is_finite() && x[(r, j)].im.is_finite());
+                out.push(finite.then(|| x[(i, j)]));
+            }
+        }
+        out
     }
 }
 

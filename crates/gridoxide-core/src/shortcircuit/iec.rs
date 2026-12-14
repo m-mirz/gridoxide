@@ -182,6 +182,48 @@ impl<'a> IecShortCircuit<'a> {
         [0, 1, 2].map(|s| self.column(s, node).map(|z| z[node]))
     }
 
+    /// The diagonal of the inverse of sequence `s`: the Thevenin impedance
+    /// at every node, per unit.
+    fn diagonal(&self, s: usize) -> Vec<Option<C>> {
+        let f = &self.seq[s];
+        let mut out = vec![None; self.net.n_nodes()];
+        let Some(lu) = &f.lu else {
+            return out;
+        };
+        let nodes: Vec<usize> = (0..out.len()).filter(|&i| f.grounded[i]).collect();
+        for (&i, z) in nodes.iter().zip(lu.inverse_diagonal(&nodes)) {
+            out[i] = z;
+        }
+        out
+    }
+
+    /// `I_k''` in amperes for a bolted fault of `fault_type` at every node,
+    /// in node order. Only the Thevenin impedances are solved for, a block of
+    /// nodes at a time; what [`fault`](Self::fault) gives beyond `I_k''`, the
+    /// contributions, is not.
+    pub fn sweep(&self, fault_type: FaultType, scaling: VoltageScaling) -> Vec<f64> {
+        let net = self.net;
+        let positive = self.diagonal(POSITIVE_SEQ);
+        let (zero, negative) = match fault_type {
+            FaultType::ThreePhase => (vec![None; net.n_nodes()], positive.clone()),
+            FaultType::TwoPhase => (vec![None; net.n_nodes()], self.diagonal(NEGATIVE_SEQ)),
+            _ => (self.diagonal(ZERO_SEQ), self.diagonal(NEGATIVE_SEQ)),
+        };
+        (0..net.n_nodes())
+            .map(|k| {
+                let c = c_factor(net.u_nom[k], scaling);
+                let i = fault_currents(fault_type, c, [zero[k], positive[k], negative[k]], ZERO);
+                let phases = SequenceValue {
+                    zero: i[ZERO_SEQ],
+                    positive: i[POSITIVE_SEQ],
+                    negative: i[NEGATIVE_SEQ],
+                }
+                .to_phase();
+                phases.iter().map(|i| i.norm()).fold(0.0, f64::max) * net.base_current(k)
+            })
+            .collect()
+    }
+
     /// One fault, with the voltage factor of `scaling`.
     pub fn fault(&self, fault: &IecFault, scaling: VoltageScaling) -> IecFaultResult {
         let net = self.net;
@@ -247,6 +289,142 @@ impl<'a> IecShortCircuit<'a> {
             shunt_currents,
         }
     }
+}
+
+/// `f_c/f` of IEC 60909-0's method C for the peak current: the network is
+/// solved at 20 Hz in a 50 Hz system, 24 Hz in a 60 Hz one.
+pub const EQUIVALENT_FREQUENCY_RATIO: f64 = 0.4;
+
+/// IEC 60909-0's factor κ for the peak current, from the `R/X` ratio of the
+/// short-circuit impedance.
+pub fn kappa(r_over_x: f64) -> f64 {
+    1.02 + 0.98 * (-3.0 * r_over_x).exp()
+}
+
+/// The peak short-circuit current `i_p = κ·√2·I_k''`, in amperes, by IEC
+/// 60909-0's method C, for a three-phase or two-phase fault.
+///
+/// `z1_fc` is the positive-sequence Thevenin impedance at the faulted node of
+/// the network built at the equivalent frequency `f_c` (reactances scaled by
+/// [`EQUIVALENT_FREQUENCY_RATIO`], generators with their fictitious
+/// resistance), from [`IecShortCircuit::thevenin_pu`] of that network. `R/X`
+/// is that impedance's, times `f_c/f`. A two-phase fault has the κ of the
+/// three-phase one.
+///
+/// `None` for the earth faults: what IEC 60909-4 gives for them fits neither
+/// the three-phase κ nor one from the impedances the fault connects, so this
+/// does not guess.
+pub fn peak_current(ik: f64, fault_type: FaultType, z1_fc: Option<C>) -> Option<f64> {
+    if !matches!(fault_type, FaultType::ThreePhase | FaultType::TwoPhase) {
+        return None;
+    }
+    Some(match z1_fc.filter(|z| z.im > 0.0) {
+        Some(z) => kappa(z.re / z.im * EQUIVALENT_FREQUENCY_RATIO) * 2f64.sqrt() * ik,
+        None => 0.0,
+    })
+}
+
+/// A machine whose contribution decays before a breaker opens, for the
+/// breaking current.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DecayingSource {
+    /// Its index in [`SeqNetwork::shunts`].
+    pub shunt: usize,
+    /// Its rated current, in amperes.
+    pub rated_current: f64,
+    /// Its corrected subtransient reactance `X''_dK`, or a motor's `X_M`, in
+    /// ohms.
+    pub reactance: f64,
+    /// For an asynchronous machine, its rated active power per pair of poles
+    /// in MW, which its factor `q` depends on; `None` for a synchronous one.
+    pub motor_mw_per_pole_pair: Option<f64>,
+}
+
+/// The symmetrical breaking current `I_b` of a three-phase fault, in amperes,
+/// by IEC 60909-0's method for meshed networks: `I_k''` less what each
+/// machine's contribution decays by in `t_min` seconds, the minimum time
+/// delay of the breaker,
+///
+/// `I_b = I_k'' − Σ (ΔU''_i / (c·U_n/√3))·(1 − μ_i·q_i)·I''_ki`
+///
+/// with `ΔU''_i = X''_i·I''_ki` the voltage drop at the machine's terminals,
+/// `μ` from `I''_ki/I_ri`, and `q` (1 for a synchronous machine) from a
+/// motor's power per pole pair. Each machine's contribution is from
+/// [`IecFaultResult::shunt_currents`]. A machine that feeds no more than twice
+/// its rated current does not decay, `μ = 1`, and a motor's `q` then does not
+/// apply either: that is how IEC 60909-4's example computes it.
+///
+/// For the other fault types the standard takes `I_b = I_k''`.
+pub fn breaking_current(
+    net: &SeqNetwork,
+    result: &IecFaultResult,
+    sources: &[DecayingSource],
+    t_min: f64,
+) -> f64 {
+    if result.fault_type != FaultType::ThreePhase {
+        return result.ik;
+    }
+    let mut ib = result.ik;
+    for s in sources {
+        let node = net.shunts[s.shunt].node;
+        let i = result.shunt_currents[s.shunt].positive.norm();
+        if i == 0.0 || s.rated_current <= 0.0 {
+            continue;
+        }
+        let drop = s.reactance * i / (result.c * net.u_nom[node] / 3f64.sqrt());
+        let ratio = i / s.rated_current;
+        let decay = match s.motor_mw_per_pole_pair {
+            Some(m) if ratio > 2.0 => mu(ratio, t_min) * q(m, t_min),
+            _ => mu(ratio, t_min),
+        };
+        let at_fault = i / net.base_current(node) * net.base_current(result.node);
+        ib -= drop * (1.0 - decay) * at_fault;
+    }
+    ib
+}
+
+/// The minimum time delays IEC 60909-0 tabulates `μ` and `q` for, in
+/// seconds. Between two, linear interpolation; outside, the nearest.
+const DELAYS: [f64; 4] = [0.02, 0.05, 0.10, 0.25];
+
+fn by_delay(t_min: f64, at: impl Fn(usize) -> f64) -> f64 {
+    if t_min <= DELAYS[0] {
+        return at(0);
+    }
+    for k in 1..DELAYS.len() {
+        if t_min <= DELAYS[k] {
+            let w = (t_min - DELAYS[k - 1]) / (DELAYS[k] - DELAYS[k - 1]);
+            return at(k - 1) * (1.0 - w) + at(k) * w;
+        }
+    }
+    at(DELAYS.len() - 1)
+}
+
+/// `μ` of IEC 60909-0, equation (70), from a machine's `I''_k/I_r`.
+fn mu(ratio: f64, t_min: f64) -> f64 {
+    if ratio <= 2.0 {
+        return 1.0;
+    }
+    const AB: [(f64, f64, f64); 4] = [
+        (0.84, 0.26, 0.26),
+        (0.71, 0.51, 0.30),
+        (0.62, 0.72, 0.32),
+        (0.56, 0.94, 0.38),
+    ];
+    by_delay(t_min, |k| {
+        let (a, b, c) = AB[k];
+        (a + b * (-c * ratio).exp()).min(1.0)
+    })
+}
+
+/// `q` of IEC 60909-0, equation (73), from a motor's power per pole pair in
+/// MW.
+fn q(m: f64, t_min: f64) -> f64 {
+    const AB: [(f64, f64); 4] = [(1.03, 0.12), (0.79, 0.12), (0.57, 0.12), (0.26, 0.10)];
+    by_delay(t_min, |k| {
+        let (a, b) = AB[k];
+        (a + b * m.ln()).min(1.0)
+    })
 }
 
 /// The sequence currents into a fault, per unit, `[I0, I1, I2]`, from the
@@ -403,6 +581,26 @@ mod tests {
         let expected = 3f64.sqrt() * 1.1 / (2.0 * z1).norm() * ib;
         assert!((r.ik - expected).abs() < 1e-9 * expected);
         assert_eq!(r.earth_current, 0.0);
+    }
+
+    #[test]
+    fn kappa_runs_from_two_to_one_point_oh_two() {
+        assert!((kappa(0.0) - 2.0).abs() < 1e-12);
+        assert!((kappa(1e9) - 1.02).abs() < 1e-12);
+        // IEC 60909-0's figure: R/X = 0.1 gives about 1.75.
+        assert!((kappa(0.1) - 1.746).abs() < 1e-3);
+    }
+
+    #[test]
+    fn mu_and_q_follow_the_tables_and_interpolate_between_them() {
+        assert_eq!(mu(2.0, 0.1), 1.0);
+        let at = |t| mu(5.0, t);
+        assert!((at(0.1) - (0.62 + 0.72 * (-0.32f64 * 5.0).exp())).abs() < 1e-12);
+        assert!((at(0.075) - (at(0.05) + at(0.1)) / 2.0).abs() < 1e-12);
+        assert_eq!(at(0.01), at(0.02));
+        assert_eq!(at(1.0), at(0.25));
+        assert!((q(1.0, 0.1) - 0.57).abs() < 1e-12);
+        assert_eq!(q(1e6, 0.1), 1.0);
     }
 
     /// Nothing earthed: a single-phase fault draws nothing, a three-phase one

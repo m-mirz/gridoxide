@@ -58,7 +58,10 @@ pub mod solver;
 use num_complex::Complex;
 
 pub use fortescue::SequenceValue;
-pub use iec::{IecFault, IecFaultResult, IecShortCircuit, SeqBranch, SeqNetwork, SeqShunt};
+pub use iec::{
+    DecayingSource, EQUIVALENT_FREQUENCY_RATIO, IecFault, IecFaultResult, IecShortCircuit,
+    SeqBranch, SeqNetwork, SeqShunt, breaking_current, kappa, peak_current,
+};
 pub use network::{ScNetwork3Ph, ScSource};
 pub use solver::{
     BranchResult, FaultResult, NodeResult, ShortCircuitError, ShortCircuitReport, ShuntResult,

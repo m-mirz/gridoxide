@@ -33,7 +33,10 @@ use super::{
     CgmesError, CgmesTopologyMode, CimDataset, Element, TerminalIndex, build_ac_bus_skeleton,
     build_node_breaker_skeleton, by_type, harmonize_voltage_bases, own, sorted_mrids,
 };
-use crate::shortcircuit::{SeqBranch, SeqNetwork, SeqShunt, VoltageScaling, c_factor};
+use crate::shortcircuit::{
+    DecayingSource, EQUIVALENT_FREQUENCY_RATIO, SeqBranch, SeqNetwork, SeqShunt, VoltageScaling,
+    c_factor,
+};
 
 type C = Complex<f64>;
 const ZERO: C = Complex::new(0.0, 0.0);
@@ -49,6 +52,13 @@ pub struct CgmesScOptions {
     pub scaling: VoltageScaling,
     pub topology: CgmesTopologyMode,
     pub s_base_va: f64,
+    /// Build the network at the equivalent frequency of IEC 60909-0's method
+    /// C for the peak current: every reactance scaled by
+    /// [`EQUIVALENT_FREQUENCY_RATIO`], and generators with their fictitious
+    /// resistance `R_Gf` whatever resistance the model gives. Its Thevenin
+    /// impedances are for [`peak_current`](crate::shortcircuit::peak_current)
+    /// only.
+    pub equivalent_frequency: bool,
 }
 
 impl Default for CgmesScOptions {
@@ -57,6 +67,7 @@ impl Default for CgmesScOptions {
             scaling: VoltageScaling::Maximum,
             topology: CgmesTopologyMode::default(),
             s_base_va: 100e6,
+            equivalent_frequency: false,
         }
     }
 }
@@ -108,6 +119,9 @@ pub struct CgmesScNetwork {
     /// equivalent injection, or the transformer (end) whose earthed or delta
     /// winding it is.
     pub shunt_ids: Vec<String>,
+    /// The machines whose contributions decay, for
+    /// [`breaking_current`](crate::shortcircuit::breaking_current).
+    pub decaying: Vec<DecayingSource>,
     pub report: ScImportReport,
 }
 
@@ -146,6 +160,7 @@ pub fn cgmes_to_sc_network(
         bus_ids,
         branch_ids: Vec::new(),
         shunt_ids: Vec::new(),
+        decaying: Vec::new(),
         report: ScImportReport::default(),
     };
 
@@ -166,6 +181,7 @@ pub fn cgmes_to_sc_network(
         node_bus: idx_of,
         branch_ids: b.branch_ids,
         shunt_ids: b.shunt_ids,
+        decaying: b.decaying,
         report: b.report,
     })
 }
@@ -178,6 +194,7 @@ struct Builder<'a> {
     bus_ids: Vec<String>,
     branch_ids: Vec<String>,
     shunt_ids: Vec<String>,
+    decaying: Vec<DecayingSource>,
     report: ScImportReport,
 }
 
@@ -271,7 +288,25 @@ impl Builder<'_> {
         });
     }
 
-    fn branch(&mut self, id: &str, from: usize, to: usize, y: [[C; 4]; 3]) {
+    /// An admittance as it is at the equivalent frequency, if that is the
+    /// network being built: its impedance's reactance scaled.
+    fn at_frequency(&self, y: C) -> C {
+        if !self.opts.equivalent_frequency || y == ZERO {
+            return y;
+        }
+        let z = y.inv();
+        Complex::new(z.re, z.im * EQUIVALENT_FREQUENCY_RATIO).inv()
+    }
+
+    fn branch(&mut self, id: &str, from: usize, to: usize, mut y: [[C; 4]; 3]) {
+        // Every branch is a series admittance behind an ideal ratio, the
+        // admittance itself at `tt` and the ratio in the others.
+        for y in &mut y {
+            if y[3] != ZERO {
+                let f = self.at_frequency(y[3]) / y[3];
+                y.iter_mut().for_each(|v| *v *= f);
+            }
+        }
         if !y.iter().flatten().all(|v| finite(*v)) {
             self.leave_out(id, "branch", "an impedance of zero");
             return;
@@ -280,16 +315,19 @@ impl Builder<'_> {
         self.branch_ids.push(id.to_string());
     }
 
-    fn shunt(&mut self, id: &str, node: usize, y: [C; 3]) {
+    /// Adds a shunt, and returns its index, unless it conducts nothing.
+    fn shunt(&mut self, id: &str, node: usize, y: [C; 3]) -> Option<usize> {
+        let y = y.map(|y| self.at_frequency(y));
         if y.iter().all(|y| *y == ZERO) {
-            return;
+            return None;
         }
         if !y.iter().all(|v| finite(*v)) {
             self.leave_out(id, "source", "an impedance of zero");
-            return;
+            return None;
         }
         self.net.shunts.push(SeqShunt { node, y });
         self.shunt_ids.push(id.to_string());
+        Some(self.net.shunts.len() - 1)
     }
 
     /// The bus of a one-terminal element, if it is connected and in service.
@@ -627,19 +665,21 @@ impl Builder<'_> {
             let u_rg = given(g, "RotatingMachine.ratedU").unwrap_or(un);
             let z_base = u_rg * u_rg / s_rg;
             let x = xd * z_base;
+            // The fictitious resistances of IEC 60909-0, 6.6.1: for the peak
+            // current always, otherwise only for want of the real one.
+            let r_gf = if u_rg <= 1.0 {
+                0.15
+            } else if s_rg >= 100.0 {
+                0.05
+            } else {
+                0.07
+            };
             let r = match given(g, "SynchronousMachine.r") {
+                _ if self.opts.equivalent_frequency => r_gf * x,
                 Some(r) => r,
                 None => {
-                    // The fictitious resistances of IEC 60909-0, 6.6.1.
-                    let f = if u_rg <= 1.0 {
-                        0.15
-                    } else if s_rg >= 100.0 {
-                        0.05
-                    } else {
-                        0.07
-                    };
-                    self.assume(&mrid, CLASS, format!("no r: R_Gf = {f}·X''d"));
-                    f * x
+                    self.assume(&mrid, CLASS, format!("no r: R_Gf = {r_gf}·X''d"));
+                    r_gf * x
                 }
             };
             let k = match unit_k.get(&mrid) {
@@ -672,7 +712,14 @@ impl Builder<'_> {
                 ZERO
             };
             let zb = self.zb(bus);
-            self.shunt(&mrid, bus, [y0, zb / z1, zb / z2]);
+            if let Some(shunt) = self.shunt(&mrid, bus, [y0, zb / z1, zb / z2]) {
+                self.decaying.push(DecayingSource {
+                    shunt,
+                    rated_current: s_rg * 1e6 / (3f64.sqrt() * u_rg * 1e3),
+                    reactance: k * x,
+                    motor_mw_per_pole_pair: None,
+                });
+            }
         }
         Ok(())
     }
@@ -738,7 +785,21 @@ impl Builder<'_> {
             let z = u_r * u_r / (ia_ir * s_r);
             let x = z / (1.0 + rx * rx).sqrt();
             let y = self.zb(bus) / Complex::new(rx * x, x);
-            self.shunt(&mrid, bus, [ZERO, y, y]);
+            if let Some(shunt) = self.shunt(&mrid, bus, [ZERO, y, y]) {
+                let pairs = m
+                    .get_f64("AsynchronousMachine.polePairNumber")
+                    .filter(|p| *p > 0.0);
+                self.decaying.push(DecayingSource {
+                    shunt,
+                    rated_current: s_r * 1e6 / (3f64.sqrt() * u_r * 1e3),
+                    reactance: x,
+                    motor_mw_per_pole_pair: Some(match (p, pairs) {
+                        (Some(p), Some(pairs)) => p / pairs,
+                        // q = 1: no decay beyond μ's.
+                        _ => f64::INFINITY,
+                    }),
+                });
+            }
         }
         Ok(())
     }
