@@ -29,6 +29,8 @@ use std::collections::HashMap;
 
 use num_complex::Complex;
 
+use crate::topology::model::NodeIdx;
+
 use super::{
     CgmesError, CgmesTopologyMode, CimDataset, Element, TerminalIndex, build_ac_bus_skeleton,
     build_node_breaker_skeleton, by_type, harmonize_voltage_bases, own, sorted_mrids,
@@ -106,10 +108,12 @@ pub struct ScImportReport {
 pub struct CgmesScNetwork {
     pub network: SeqNetwork,
     /// Per node, the `TopologicalNode` mRID it came from (the smallest, where
-    /// several were merged), or `{PowerTransformer mRID}_star` for a star
+    /// several were merged; in node-breaker mode without a TP, the smallest
+    /// `ConnectivityNode` mRID), or `{PowerTransformer mRID}_star` for a star
     /// point. Empty for a bus the model names no node for.
     pub bus_ids: Vec<String>,
-    /// Every `TopologicalNode` mRID and its node.
+    /// Every `TopologicalNode` mRID and its node; in node-breaker mode every
+    /// `ConnectivityNode` mRID too.
     pub node_bus: HashMap<String, usize>,
     /// Per branch, the equipment it came from: the `ACLineSegment`,
     /// `SeriesCompensator` or `PowerTransformer`; the `PowerTransformerEnd` for
@@ -130,22 +134,44 @@ pub fn cgmes_to_sc_network(
     ds: &CimDataset,
     opts: &CgmesScOptions,
 ) -> Result<CgmesScNetwork, CgmesError> {
-    let (mut buses, idx_of, terms) = match opts.topology.resolve(ds) {
+    // In node-breaker mode, each `ConnectivityNode` and its bus too: without a
+    // TP there is no `TopologicalNode` to find a bus by.
+    let mut connectivity: Vec<(String, usize)> = Vec::new();
+    let (mut buses, mut idx_of, terms) = match opts.topology.resolve(ds) {
         CgmesTopologyMode::NodeBreakerFromEq => {
-            let (buses, idx_of, terms, _, _) =
+            let (buses, idx_of, terms, nb, view) =
                 build_node_breaker_skeleton(ds, &crate::topology::RetentionPolicy::MergeAll)?;
+            connectivity = nb
+                .node_mrids
+                .iter()
+                .enumerate()
+                .map(|(i, cn)| (cn.clone(), view.bus_of(NodeIdx(i)).0))
+                .collect();
             (buses, idx_of, terms)
         }
         _ => build_ac_bus_skeleton(ds)?,
     };
     harmonize_voltage_bases(ds, &terms, &mut buses);
 
-    let mut bus_ids = vec![String::new(); buses.len()];
-    for (mrid, &bus) in &idx_of {
-        if bus_ids[bus].is_empty() || *mrid < bus_ids[bus] {
-            bus_ids[bus] = mrid.clone();
+    // A bus by its smallest topological node, else its smallest connectivity
+    // node.
+    let smallest = |names: &mut dyn Iterator<Item = (&String, usize)>| {
+        let mut ids = vec![String::new(); buses.len()];
+        for (mrid, bus) in names {
+            if ids[bus].is_empty() || *mrid < ids[bus] {
+                ids[bus] = mrid.clone();
+            }
         }
-    }
+        ids
+    };
+    let by_tn = smallest(&mut idx_of.iter().map(|(m, b)| (m, *b)));
+    let by_cn = smallest(&mut connectivity.iter().map(|(m, b)| (m, *b)));
+    let bus_ids = by_tn
+        .into_iter()
+        .zip(by_cn)
+        .map(|(tn, cn)| if tn.is_empty() { cn } else { tn })
+        .collect();
+    idx_of.extend(connectivity);
 
     let mut b = Builder {
         ds,
