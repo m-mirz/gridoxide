@@ -935,19 +935,7 @@ pub fn ac_opf_network(case: &MatpowerCase) -> Result<MatpowerOpf, MatpowerError>
     check_columns("bus", &case.bus, VMIN + 1)?;
     check_columns("gen", &case.gens, PMIN + 1)?;
     check_columns("branch", &case.branch, ANGMAX + 1)?;
-    let gencost = case
-        .gencost
-        .as_ref()
-        .ok_or(MatpowerError::Missing("gencost"))?;
-    if gencost.len() != case.gens.len() {
-        return Err(MatpowerError::Unsupported(format!(
-            "mpc.gencost has {} rows for {} generators; only active-power costs, one row \
-             per generator, are read",
-            gencost.len(),
-            case.gens.len()
-        )));
-    }
-    check_columns("gencost", gencost, COST)?;
+    let gencost = active_costs(case)?;
 
     let net = to_network(case)?;
     let base = net.base_mva;
@@ -1055,16 +1043,9 @@ pub fn ac_opf_network(case: &MatpowerCase) -> Result<MatpowerOpf, MatpowerError>
         if br[RATE_A] > 0.0 {
             limits.insert(flat, Some(br[RATE_A] / base));
         }
-        let min = if br[ANGMIN] != 0.0 && br[ANGMIN] > -360.0 {
-            br[ANGMIN].to_radians()
-        } else {
-            f64::NEG_INFINITY
-        };
-        let max = if br[ANGMAX] != 0.0 && br[ANGMAX] < 360.0 {
-            br[ANGMAX].to_radians()
-        } else {
-            f64::INFINITY
-        };
+        let (min, max) = angle_range(br);
+        let min = min.map_or(f64::NEG_INFINITY, f64::to_radians);
+        let max = max.map_or(f64::INFINITY, f64::to_radians);
         if min.is_finite() || max.is_finite() {
             let (from, to) = if flat < lines.len() {
                 (lines[flat].from, lines[flat].to)
@@ -1091,6 +1072,7 @@ pub fn ac_opf_network(case: &MatpowerCase) -> Result<MatpowerOpf, MatpowerError>
             v_min,
             v_max,
             limits,
+            end_limits: Vec::new(),
             shunts: net.shunts.iter().map(|s| (at(s.at), s.y)).collect(),
             base_mva: base,
             v_start: None,
@@ -1100,6 +1082,93 @@ pub fn ac_opf_network(case: &MatpowerCase) -> Result<MatpowerOpf, MatpowerError>
         reference_angle: case.bus[reference][VA].to_radians(),
         notes,
     })
+}
+
+/// A branch row's `ANGMIN` and `ANGMAX`, degrees, where they limit: a side that is 0 or at ±360
+/// degrees or beyond does not, as `makeAang` reads it.
+#[cfg(feature = "opf")]
+fn angle_range(br: &[f64]) -> (Option<f64>, Option<f64>) {
+    let side = |column: usize, limits: fn(f64) -> bool| {
+        br.get(column)
+            .copied()
+            .filter(|angle| *angle != 0.0 && limits(*angle))
+    };
+    (side(ANGMIN, |a| a > -360.0), side(ANGMAX, |a| a < 360.0))
+}
+
+/// The CGMES equipment a branch row was converted to.
+#[cfg(feature = "opf")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConvertedBranch {
+    pub mrid: String,
+    /// Whether its first terminal is at the row's `T_BUS`, not its `F_BUS`.
+    pub reversed: bool,
+}
+
+/// What a case says that its conversion to CGMES cannot, as the cost file an OPF on the converted
+/// model reads: `mpc.gencost`, and the limits on angle differences.
+///
+/// `machines` and `branches` name the equipment each 0-based row of `mpc.gen` and `mpc.branch`
+/// became; the converter knows, this crate doesn't. A row without one is left out.
+///
+/// Refused as by [`ac_opf_network`]: a case without `gencost`, or with costs it does not read.
+#[cfg(feature = "opf")]
+pub fn cost_file(
+    case: &MatpowerCase,
+    machines: &HashMap<usize, String>,
+    branches: &HashMap<usize, ConvertedBranch>,
+) -> Result<crate::opf::cost_file::CostFile, MatpowerError> {
+    use crate::opf::cost_file::{BranchAngleLimit, CostFile, MachineCost};
+
+    let mut file = CostFile {
+        // MATPOWER's costs are in dollars.
+        currency: Some("USD".into()),
+        ..Default::default()
+    };
+    for (row, cost) in active_costs(case)?.iter().enumerate() {
+        let cost = cost_curve(cost, row)?;
+        if let Some(machine) = machines.get(&row) {
+            file.costs.push(MachineCost {
+                machine: machine.clone(),
+                cost,
+            });
+        }
+    }
+    for (row, br) in case.branch.iter().enumerate() {
+        let Some(branch) = branches.get(&row) else {
+            continue;
+        };
+        let (min, max) = match angle_range(br) {
+            (None, None) => continue,
+            (min, max) if branch.reversed => (max.map(|a| -a), min.map(|a| -a)),
+            range => range,
+        };
+        file.angle_limits.push(BranchAngleLimit {
+            branch: branch.mrid.clone(),
+            min,
+            max,
+        });
+    }
+    Ok(file)
+}
+
+/// `mpc.gencost`, its rows checked to be one active-power cost per generator.
+#[cfg(feature = "opf")]
+fn active_costs(case: &MatpowerCase) -> Result<&[Vec<f64>], MatpowerError> {
+    let gencost = case
+        .gencost
+        .as_ref()
+        .ok_or(MatpowerError::Missing("gencost"))?;
+    if gencost.len() != case.gens.len() {
+        return Err(MatpowerError::Unsupported(format!(
+            "mpc.gencost has {} rows for {} generators; only active-power costs, one row \
+             per generator, are read",
+            gencost.len(),
+            case.gens.len()
+        )));
+    }
+    check_columns("gencost", gencost, COST)?;
+    Ok(gencost)
 }
 
 /// A `gencost` row as a cost in MW, ascending coefficients.

@@ -219,15 +219,9 @@ fn read_measurement_file(
     gridoxide::measurement_file::parse(&raw).map_err(|e| format!("{path}: {e}"))
 }
 
-/// A CGMES model's state-estimation case: the measurements at `measurements_path`, placed by
-/// node and terminal mRID, on the profiles in the directory `path`, with each bus's name.
+/// The CGMES profiles (.xml) in the directory `path`, as one model.
 #[cfg(feature = "cgmes")]
-fn cgmes_se_case(
-    path: &str,
-    measurements_path: &str,
-) -> Result<(gridoxide::se::case::SeCase, Vec<String>), String> {
-    use gridoxide::cgmes::{cgmes_to_network, load_profiles, se};
-
+fn load_cgmes_directory(path: &str) -> Result<gridoxide::cgmes::CimDataset, String> {
     let mut profiles: Vec<std::path::PathBuf> = fs::read_dir(path)
         .map_err(|e| format!("reading {path}: {e}"))?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -235,7 +229,19 @@ fn cgmes_se_case(
         .collect();
     profiles.sort();
     let refs: Vec<&std::path::Path> = profiles.iter().map(std::path::PathBuf::as_path).collect();
-    let ds = load_profiles(&refs).map_err(|e| format!("decoding CGMES profiles: {e}"))?;
+    gridoxide::cgmes::load_profiles(&refs).map_err(|e| format!("decoding CGMES profiles: {e}"))
+}
+
+/// A CGMES model's state-estimation case: the measurements at `measurements_path`, placed by
+/// node and terminal mRID, on the profiles in the directory `path`, with each bus's name.
+#[cfg(feature = "cgmes")]
+fn cgmes_se_case(
+    path: &str,
+    measurements_path: &str,
+) -> Result<(gridoxide::se::case::SeCase, Vec<String>), String> {
+    use gridoxide::cgmes::{cgmes_to_network, se};
+
+    let ds = load_cgmes_directory(path)?;
     let s_base_va = 100e6;
     let net = cgmes_to_network(&ds, s_base_va).map_err(|e| format!("{path}: {e}"))?;
     let raw = fs::read_to_string(measurements_path)
@@ -500,6 +506,9 @@ fn run_estimate(a: &args::EstimateArgs) -> Result<(), String> {
 /// are the reason the answer is not simply "run the cheapest unit".
 #[cfg(feature = "opf")]
 fn run_opf(a: &args::OpfArgs) -> Result<(), String> {
+    if a.costs.is_some() || std::path::Path::new(&a.network).is_dir() {
+        return run_cgmes_opf(a);
+    }
     if !a.dc {
         return run_ac_opf(a);
     }
@@ -511,9 +520,9 @@ fn run_opf(a: &args::OpfArgs) -> Result<(), String> {
         );
     }
     let path = a.network.as_str();
+    use gridoxide::opf::OptStatus;
     use gridoxide::opf::dc::{DcOpf, DcOpfOptions};
     use gridoxide::opf::model::OpfData;
-    use gridoxide::opf::{OptStatus, Solver};
 
     // The converter writes `<network>.opf.json` beside the network document,
     // so defaulting to that makes the common case a single argument.
@@ -562,25 +571,7 @@ fn run_opf(a: &args::OpfArgs) -> Result<(), String> {
     // system install; `--highs` reaches the reference backend where one is
     // available. The two are cross-checked in `tests/opf_cross_test.rs`, so
     // this is a choice about dependencies rather than about the answer.
-    let solution = if a.highs {
-        #[cfg(feature = "opf-highs")]
-        {
-            let mut solver =
-                gridoxide::opf::highs::HighsSolver::new().map_err(|e| e.to_string())?;
-            solver.solve(opf.problem()).map_err(|e| e.to_string())?
-        }
-        #[cfg(not(feature = "opf-highs"))]
-        {
-            return Err(
-                "--highs needs the `opf-highs` feature, which links a local \
-                        HiGHS install (on Debian/Ubuntu, `apt install libhighs-dev`)"
-                    .to_string(),
-            );
-        }
-    } else {
-        let mut solver = gridoxide::opf::ipm::IpmSolver::new();
-        solver.solve(opf.problem()).map_err(|e| e.to_string())?
-    };
+    let solution = solve_dc_opf(&opf, a.highs)?;
     let result = opf.interpret(&solution);
 
     if result.status != OptStatus::Optimal {
@@ -650,6 +641,215 @@ fn run_opf(a: &args::OpfArgs) -> Result<(), String> {
         }
     }
 
+    Ok(())
+}
+
+/// Solves a DC-OPF with the built-in interior-point method, or HiGHS.
+#[cfg(feature = "opf")]
+fn solve_dc_opf(
+    opf: &gridoxide::opf::dc::DcOpf,
+    highs: bool,
+) -> Result<gridoxide::opf::Solution, String> {
+    use gridoxide::opf::Solver;
+
+    if highs {
+        #[cfg(feature = "opf-highs")]
+        {
+            let mut solver =
+                gridoxide::opf::highs::HighsSolver::new().map_err(|e| e.to_string())?;
+            solver.solve(opf.problem()).map_err(|e| e.to_string())
+        }
+        #[cfg(not(feature = "opf-highs"))]
+        {
+            Err(
+                "--highs needs the `opf-highs` feature, which links a local \
+                        HiGHS install (on Debian/Ubuntu, `apt install libhighs-dev`)"
+                    .to_string(),
+            )
+        }
+    } else {
+        let mut solver = gridoxide::opf::ipm::IpmSolver::new();
+        solver.solve(opf.problem()).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(all(feature = "opf", not(feature = "cgmes")))]
+fn run_cgmes_opf(_: &args::OpfArgs) -> Result<(), String> {
+    Err("this build reads no CGMES; rebuild with `--features cgmes`".into())
+}
+
+/// Optimal power flow over the CGMES profiles in a directory, with the costs
+/// of a cost file: AC, or DC with --dc.
+///
+/// Names things as the model does, and lists what the import held or assumed:
+/// on a model that was not made for an OPF, that is half the answer.
+#[cfg(all(feature = "opf", feature = "cgmes"))]
+fn run_cgmes_opf(a: &args::OpfArgs) -> Result<(), String> {
+    use gridoxide::cgmes::opf::{CgmesOpfOptions, OpfNote, cgmes_to_opf};
+    use gridoxide::opf::OptStatus;
+    use gridoxide::opf::ac::{AcOpf, AcOpfOptions, RatedQuantity};
+    use gridoxide::opf::cost_file::CostFile;
+    use gridoxide::opf::dc::{DcOpf, DcOpfOptions};
+
+    let path = a.network.as_str();
+    let Some(costs_path) = &a.costs else {
+        return Err(format!(
+            "{path} is a CGMES model, which has no place for costs; name a cost file with --costs"
+        ));
+    };
+    let ds = load_cgmes_directory(path)?;
+    let raw = fs::read_to_string(costs_path).map_err(|e| format!("reading {costs_path}: {e}"))?;
+    let costs = CostFile::parse(&raw).map_err(|e| format!("{costs_path}: {e}"))?;
+    let mut options = CgmesOpfOptions::default();
+    if a.mva_ratings {
+        options.ratings = RatedQuantity::ApparentPower;
+    }
+    if a.ignore_r {
+        options.dc_approximation = gridoxide::linear::DcApproximation::IgnoreR;
+    }
+    let case = cgmes_to_opf(&ds, &costs, &options).map_err(|e| format!("{path}: {e}"))?;
+
+    let name = |mrid: &str| -> String {
+        ds.entries
+            .get(mrid)
+            .and_then(|e| e.get_str("IdentifiedObject.name"))
+            .unwrap_or(mrid)
+            .to_string()
+    };
+    let currency = costs.currency.as_deref().unwrap_or("currency units");
+    let base = case.ac.base_mva;
+    println!(
+        "{} bus(es), {} generator(s), {:.1} MW of demand",
+        case.ac.n_buses,
+        case.ac.generators.len(),
+        case.ac.p_load.iter().sum::<f64>() * base
+    );
+    let report = &case.report;
+    let list = |what: &str, notes: &[OpfNote]| {
+        for n in notes {
+            println!("note: {what} {}: {}", name(&n.mrid), n.note);
+        }
+    };
+    list("held at its schedule,", &report.held);
+    list("assumed for", &report.assumed);
+    list("not used, the entry of", &report.unused);
+    if report.default_voltage_limits > 0 {
+        println!(
+            "note: {} bus(es) without voltage limits: {} to {} pu",
+            report.default_voltage_limits, options.default_v_min, options.default_v_max
+        );
+    }
+    if report.unrated_branches > 0 {
+        println!(
+            "note: {} branch(es) without a rating",
+            report.unrated_branches
+        );
+    }
+    if report.left_out_buses > 0 {
+        println!(
+            "note: {} bus(es) outside the largest island left out, {:.1} MW of load on them",
+            report.left_out_buses, report.left_out_load_mw
+        );
+    }
+
+    // What both problems answer: per generator P and any Q, the prices, what binds.
+    let (objective, p, q, prices, binding) = if a.dc {
+        let mut dc_options = DcOpfOptions {
+            allow_shedding: !a.no_shedding,
+            ..Default::default()
+        };
+        if let Some(price) = a.shed_price {
+            dc_options.shed_price = price;
+        }
+        let opf = DcOpf::build(case.dc.clone(), dc_options).map_err(|e| e.to_string())?;
+        let result = opf.interpret(&solve_dc_opf(&opf, a.highs)?);
+        if result.status != OptStatus::Optimal {
+            return Err(format!("no optimal dispatch ({:?})", result.status));
+        }
+        let shed: f64 = result.shed.iter().sum();
+        if shed > 1e-6 {
+            println!("load shed: {shed:.3} MW — demand could not be served in full");
+        }
+        let binding: Vec<_> = result
+            .binding
+            .iter()
+            .map(|b| (b.branch, b.price.abs()))
+            .collect();
+        (result.objective, result.dispatch, None, result.lmp, binding)
+    } else {
+        let mut ac_options = AcOpfOptions {
+            enforce_limits: !a.no_limits,
+            ..Default::default()
+        };
+        if let Some(n) = a.max_iter {
+            ac_options.nlp.max_iterations = n;
+        }
+        let opf = AcOpf::build(case.ac.clone(), ac_options).map_err(|e| e.to_string())?;
+        let result = opf.solve().map_err(|e| e.to_string())?;
+        if result.status != OptStatus::Optimal {
+            return Err(format!(
+                "no optimal dispatch ({:?}), largest constraint violation {:.3e} pu. Demand may \
+                 not be servable within the limits: --dc shows how much is not, and --no-limits \
+                 whether the ratings are why",
+                result.status, result.violation
+            ));
+        }
+        let binding: Vec<_> = result
+            .ratings
+            .iter()
+            .filter(|r| r.loading > 1.0 - 1e-4)
+            .map(|r| (r.branch, r.price))
+            .collect();
+        (
+            result.objective,
+            result.p_gen,
+            Some(result.q_gen),
+            result.lmp_p,
+            binding,
+        )
+    };
+
+    println!("total cost: {objective:.2} {currency}/h");
+    println!(
+        "the schedule's dispatch costs {:.2} {currency}/h",
+        case.scheduled_cost()
+    );
+    println!("\ndispatch (MW; scheduled; MVAr):");
+    for (k, mrid) in case.generator_ids.iter().enumerate() {
+        let q = q
+            .as_ref()
+            .map_or(String::new(), |q| format!(" {:>10.3}", q[k]));
+        println!(
+            "  {:<24} {:>10.3} {:>10.3}{q}",
+            name(mrid),
+            p[k],
+            case.scheduled[k].0
+        );
+    }
+    let extreme = |worst: fn(&f64, &f64) -> std::cmp::Ordering| {
+        prices
+            .iter()
+            .enumerate()
+            .max_by(|a, b| worst(a.1, b.1))
+            .map(|(i, price)| (name(&case.bus_ids[i]), *price))
+            .unwrap_or_default()
+    };
+    let (dear, cheap) = (extreme(f64::total_cmp), extreme(|a, b| b.total_cmp(a)));
+    println!(
+        "\nlocational marginal price ({currency}/MWh): {:.4} at {} to {:.4} at {}",
+        cheap.1, cheap.0, dear.1, dear.0
+    );
+    if binding.is_empty() {
+        println!("\nno binding branch limits");
+    } else {
+        println!("\nbinding branch limits:");
+        for (branch, price) in binding {
+            println!(
+                "  {}: worth {price:.4} {currency}/h per MVA to relieve",
+                name(&case.branch_ids[branch])
+            );
+        }
+    }
     Ok(())
 }
 

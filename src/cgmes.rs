@@ -26,6 +26,8 @@ use crate::network::ShuntAdm;
 use crate::types::{Bus, BusType, Line, RegulatingMachine, Transformer};
 
 pub mod analogs;
+#[cfg(feature = "opf")]
+pub mod opf;
 pub mod sc;
 pub mod se;
 
@@ -75,6 +77,8 @@ pub enum CgmesError {
     /// A meter state estimation was given does not fit the network: an mRID it does not
     /// have, a bus that is not energized, a branch end that carries no flow.
     Measurement(String),
+    /// An OPF cannot be set up on the model: no costs, or nothing to dispatch.
+    Opf(String),
 }
 
 impl std::fmt::Display for CgmesError {
@@ -122,7 +126,7 @@ impl std::fmt::Display for CgmesError {
             CgmesError::DcNetworkDidNotConverge => {
                 write!(f, "DC network solve did not converge")
             }
-            CgmesError::Measurement(what) => f.write_str(what),
+            CgmesError::Measurement(what) | CgmesError::Opf(what) => f.write_str(what),
         }
     }
 }

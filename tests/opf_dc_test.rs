@@ -442,6 +442,7 @@ fn two_bus(rate: Option<f64>) -> DcOpfNetwork {
             },
         ],
         loads: vec![DcLoad { bus: 1, p: 1.0 }],
+        angle_limits: Vec::new(),
         base_mva: 100.0,
     }
 }

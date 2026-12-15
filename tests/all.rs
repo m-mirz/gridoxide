@@ -185,6 +185,9 @@ mod link_test;
 #[cfg(all(feature = "matpower", feature = "opf"))]
 #[path = "matpower_opf_test.rs"]
 mod matpower_opf_test;
+#[cfg(all(feature = "cgmes", feature = "matpower", feature = "opf"))]
+#[path = "matpower_opf_via_cgmes_test.rs"]
+mod matpower_opf_via_cgmes_test;
 #[cfg(feature = "matpower")]
 #[path = "matpower_se_test.rs"]
 mod matpower_se_test;

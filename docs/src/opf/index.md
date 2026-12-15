@@ -373,6 +373,11 @@ express arrive: generator reactive power, and bus voltage magnitude.
 Limits are squared rather than written as \\(\sqrt{P^2+Q^2}\\) so that no square root — whose
 derivative is undefined at zero flow — ever enters the model.
 
+A rating can also be a current at one branch end (`AcOpfNetwork::end_limits`), as CGMES has them:
+\\(P^2 + Q^2 \le (I\,|V|)^2\\) with that end's own voltage. In per-unit the two ratings are one
+number, so they are the same limit at 1 p.u. and part where the voltage does. The GPU has no kernel
+for it; such a model is solved on the CPU.
+
 ### What nonconvexity costs the solver
 
 `opf::nlp` is a second interior-point method, not a reuse of the convex one, because three
@@ -554,6 +559,57 @@ voltages = {bus: model.voltage_mag()[i] for bus, i in model.nodes()}
 `__api` and `__sad` variants of the IEEE cases), IPOPT at `tol=1e-6` reaches PGLib's published
 objective on every one, within 5e-5, in 14 to 51 iterations. `opf::nlp` reaches it on all eleven,
 from the flat and the proportional start, with either formulation and either KKT form.
+
+### CGMES models, with a cost file
+
+CGMES has no place for a cost curve or for a limit on an angle difference, so an OPF on a model reads
+both from a file of its own, by mRID:
+
+```json
+{"currency": "EUR",
+ "costs": [
+   {"machine": "_3f1c…", "model": "polynomial", "coefficients": [0, 21.3, 0.011]},
+   {"machine": "_8a27…", "model": "piecewise_linear", "points": [[0, 0], [100, 2400]]}
+ ],
+ "angle_limits": [
+   {"branch": "_c91e…", "min": -30, "max": 30}
+ ]}
+```
+
+`machine` is a `SynchronousMachine` or an `ExternalNetworkInjection`, and its curve takes MW and
+gives currency per hour, a polynomial's coefficients in ascending order. `branch` is a line or a
+two-winding transformer, its angles the degrees from its first terminal to its second. `currency` is
+a label.
+
+```bash
+gridox opf model/ --costs costs.json          # AC; --dc for the DC problem
+```
+
+`cgmes::opf::cgmes_to_opf` builds both problems on the power flow's own buses and branches:
+
+| | From |
+|---|---|
+| Dispatched | Machines and external injections in service with a cost |
+| Active power | `GeneratingUnit.min/maxOperatingP`; an injection's `minP`/`maxP` |
+| Reactive power | `minQ`/`maxQ`, else the widest the `ReactiveCapabilityCurve` gives, else unlimited |
+| Voltage | `VoltageLimit`s, else the `VoltageLevel`'s limits, else 0.9 to 1.1 p.u. |
+| Branches | Permanent `CurrentLimit`s, each end by its own, held as currents |
+
+Everything else stays at its SSH value: loads, shunts, taps, phase shifters, HVDC, and any machine
+without a cost. A held machine that regulates voltage still has its Q to give, as in a power flow.
+The voltage targets are not held, since the voltages are part of the answer. Only the largest
+island is optimized.
+
+What was held, assumed or left out is in the report, and the command prints it. A file that prices
+nothing in the model is refused: with every cost zero, any dispatch is optimal.
+
+`--mva-ratings` holds a current limit as the MVA it carries at nominal voltage instead. That is
+what a MATPOWER case's `RATE_A` was before the case was converted, and it is how the import is
+tested: PGLib cases converted to CGMES, with `matpower::cost_file` supplying the file, reach the
+same optimum as the cases read directly, to 1e-9, and PGLib's published AC objectives to 1e-4. The
+DC problem is held to the direct one too. PGLib's DC figures it reaches only with tap ratios left
+out of the susceptances, as PowerModels has them; gridoxide keeps them in, which moves the optimum
+by up to 0.15% on these cases.
 
 ### Reading the answer
 
