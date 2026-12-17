@@ -16,7 +16,8 @@
 //!
 //! plus the generation box \\(P^{min}_g \le P_g \le P^{max}_g\\), the shedding
 //! box \\(0 \le s_d \le P^{load}_d\\), branch limits
-//! \\(-\text{rate} \le b(\theta_f - \theta_t - \alpha) \le \text{rate}\\), and
+//! \\(-\text{rate} \le b(\theta_f - \theta_t - \alpha) \le \text{rate}\\),
+//! angle-difference limits \\(\theta^{min} \le \theta_f - \theta_t \le \theta^{max}\\), and
 //! \\(\theta_{ref} = 0\\).
 //!
 //! **The balance row is written generation-minus-outflow equals load**, rather
@@ -52,6 +53,7 @@
 use std::collections::HashMap;
 
 use crate::linear::btheta::DcBranch;
+use crate::opf::ac::AngleLimit;
 use crate::opf::model::CostCurve;
 use crate::opf::{LinearProgram, OpfError, OptStatus, Solution};
 
@@ -90,6 +92,8 @@ pub struct DcOpfNetwork {
     pub limits: HashMap<usize, Option<f64>>,
     pub generators: Vec<DcGenerator>,
     pub loads: Vec<DcLoad>,
+    /// Bounds on the angle difference across a branch, as AC-OPF has them.
+    pub angle_limits: Vec<AngleLimit>,
     pub base_mva: f64,
 }
 
@@ -409,6 +413,18 @@ impl DcOpf {
             limit_rows.push((row, branch.index));
         }
 
+        // ── Angle-difference limits ──────────────────────────────────────
+        for limit in &network.angle_limits {
+            lp.add_row(
+                &[
+                    (layout.theta + limit.from, 1.0),
+                    (layout.theta + limit.to, -1.0),
+                ],
+                limit.min,
+                limit.max,
+            );
+        }
+
         // ── Epigraph rows for piecewise-linear costs ─────────────────────
         // One row per segment: `z ≥ m·p + k`, written `z − m·p ≥ k` so the
         // variables stay on the left. With `z` minimized, the binding row at
@@ -616,6 +632,7 @@ mod tests {
                 },
             ],
             loads: vec![DcLoad { bus: 1, p: 1.0 }],
+            angle_limits: Vec::new(),
             base_mva: 100.0,
         }
     }

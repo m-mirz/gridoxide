@@ -164,6 +164,7 @@ fn two_bus(cost_0: CostCurve, cost_1: CostCurve) -> DcOpfNetwork {
             },
         ],
         loads: vec![DcLoad { bus: 1, p: 1.0 }],
+        angle_limits: Vec::new(),
         base_mva: 100.0,
     }
 }

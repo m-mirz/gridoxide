@@ -123,6 +123,7 @@ pub fn dc_opf_network_from_pgm(
         limits,
         generators,
         loads,
+        angle_limits: Vec::new(),
         base_mva,
     })
 }
@@ -265,6 +266,7 @@ pub fn ac_opf_network_from_pgm(
         v_min,
         v_max,
         limits,
+        end_limits: Vec::new(),
         shunts: shunts_raw,
         base_mva,
         v_start: None,

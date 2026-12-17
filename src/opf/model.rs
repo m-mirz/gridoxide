@@ -36,10 +36,10 @@
 //! [`CostCurve::to_per_unit`] and the limit accessors — where it is visible
 //! and tested rather than spread across a formulation.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// How a generator's cost varies with its active-power output.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "model", rename_all = "snake_case")]
 pub enum CostCurve {
     /// `coefficients[k]` multiplies `p^k` — **ascending** order, so index is

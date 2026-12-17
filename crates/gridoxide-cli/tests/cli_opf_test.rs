@@ -151,3 +151,44 @@ fn ac_is_the_default() {
     let dc = stdout_of(&opf("pglib_opf_case5_pjm", &[]));
     assert!(!dc.contains("this is a local optimum"), "{dc}");
 }
+
+/// A CGMES model is dispatched with the costs of a cost file, its machines by
+/// name; without one it says what is missing.
+#[cfg(feature = "cgmes")]
+#[test]
+fn a_cgmes_model_needs_and_takes_a_cost_file() {
+    let model = std::path::Path::new(crate::REPO)
+        .join("tests/data/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase")
+        .join("MicroGrid-BaseCase-Merged");
+    if !model.exists() {
+        eprintln!("skipping: {} not found", model.display());
+        return;
+    }
+    let model = model.to_str().unwrap();
+    let refused = run(&["opf", model]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--costs"));
+
+    let costs = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("microgrid.costs.json");
+    // NL-G1 and NL-G2; the other three machines have no cost.
+    std::fs::write(
+        &costs,
+        r#"{"currency": "EUR", "costs": [
+            {"machine": "_9c3b8f97-7972-477d-9dc8-87365cc0ad0e", "model": "polynomial", "coefficients": [0, 20, 0.01]},
+            {"machine": "_2844585c-0d35-488d-a449-685bcd57afbf", "model": "polynomial", "coefficients": [0, 30, 0.01]}
+        ]}"#,
+    )
+    .unwrap();
+    for formulation in [&[][..], &["--dc"]] {
+        let mut args = vec!["opf", model, "--costs", costs.to_str().unwrap()];
+        args.extend_from_slice(formulation);
+        let text = stdout_of(&run(&args));
+        assert!(text.contains("EUR/h"), "{text}");
+        assert!(text.contains("NL-G1"), "{text}");
+        assert!(
+            text.contains("held at its schedule, BE-G1: no cost"),
+            "{text}"
+        );
+        assert!(text.contains("no binding branch limits"), "{text}");
+    }
+}

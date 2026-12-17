@@ -432,11 +432,21 @@ fn parse_complex(raw: &str) -> Result<num_complex::Complex<f64>, String> {
 /// For a PGM JSON document, costs and limits come from a companion document, by
 /// default <network>.opf.json, the pair `gridoxide-matpower` writes. A MATPOWER
 /// case (.m) states its own, in `gencost` and its limit columns, and is solved
-/// as `runopf` would. Needs the `opf` feature.
+/// as `runopf` would. CGMES has no place for costs, so a directory of profiles
+/// needs --costs. Needs the `opf` feature.
 #[derive(Args)]
 pub struct OpfArgs {
-    /// A PGM JSON document, or a MATPOWER case (.m) for the AC problem
+    /// A PGM JSON document, a MATPOWER case (.m) for the AC problem, or a
+    /// directory of CGMES profiles
     pub network: String,
+    /// What the machines of a CGMES model cost, by mRID, with any limits on
+    /// angle differences
+    #[arg(long, value_name = "COSTS.JSON", conflicts_with = "data")]
+    pub costs: Option<String>,
+    /// Hold a CGMES model's current limits as the MVA they carry at nominal
+    /// voltage, as a MATPOWER case has its ratings, not as currents
+    #[arg(long, requires = "costs", conflicts_with = "dc")]
+    pub mva_ratings: bool,
     /// The companion OPF document of a PGM JSON document
     #[arg(long, value_name = "OPF.JSON")]
     pub data: Option<String>,

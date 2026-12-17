@@ -36,7 +36,8 @@
 //! - **Branch apparent-power limits**, two per rated branch (one per
 //!   terminal), written \\(P^2 + Q^2 \le \text{rate}^2\\). Squared, so that no
 //!   square root — whose derivative is undefined at zero flow — ever enters
-//!   the model.
+//!   the model. Where a rating is a current ([`EndLimit`]), it is
+//!   \\(P^2 + Q^2 \le (I\,|V|)^2\\) with the end's own voltage.
 //! - **Voltage magnitudes** and **generator boxes** as variable bounds, which
 //!   the interior-point method handles directly through its barrier rather
 //!   than as constraint rows.
@@ -103,6 +104,9 @@ pub struct AcOpfNetwork {
     pub v_max: Vec<f64>,
     /// Flat branch index → rating in per-unit; absent or `None` is unlimited.
     pub limits: HashMap<usize, Option<f64>>,
+    /// Ratings of single branch ends, beside [`limits`](Self::limits), which
+    /// rate both ends of a branch alike and as apparent power.
+    pub end_limits: Vec<EndLimit>,
     /// Bus shunt admittances, per-unit, stamped onto the Y-bus diagonal.
     pub shunts: Vec<(usize, Complex<f64>)>,
     pub base_mva: f64,
@@ -112,6 +116,27 @@ pub struct AcOpfNetwork {
     /// [`AcOpfOptions::enforce_limits`] says: that switch is about apparent
     /// power.
     pub angle_limits: Vec<AngleLimit>,
+}
+
+/// What a branch end's rating bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RatedQuantity {
+    /// The apparent power, whatever the voltage: \\(P^2 + Q^2 \le r^2\\).
+    ApparentPower,
+    /// The current, as CGMES rates a branch: \\(P^2 + Q^2 \le (r\,|V|)^2\\).
+    /// In per-unit the two ratings are one number, and the same limit where
+    /// the end's voltage is 1.
+    Current,
+}
+
+/// The rating of one branch end, per-unit.
+#[derive(Clone, Copy, Debug)]
+pub struct EndLimit {
+    /// Flat branch index.
+    pub branch: usize,
+    pub terminal: Terminal,
+    pub rate: f64,
+    pub quantity: RatedQuantity,
 }
 
 /// `min ≤ θ_from − θ_to ≤ max`, radians; either side may be infinite.
@@ -128,7 +153,7 @@ pub struct AcOpfOptions {
     /// Bounds applied to every bus magnitude when the network carries none.
     pub default_v_min: f64,
     pub default_v_max: f64,
-    /// Whether branch apparent-power limits are enforced at all. Turning them
+    /// Whether branch ratings are enforced at all. Turning them
     /// off is the cleanest way to tell a *binding limit* apart from an
     /// infeasible network when a case will not solve.
     pub enforce_limits: bool,
@@ -194,12 +219,7 @@ pub enum AcOpfStart {
 }
 
 /// One enforced branch limit.
-#[derive(Clone, Copy, Debug)]
-struct LimitRow {
-    branch: usize,
-    terminal: Terminal,
-    rate_squared: f64,
-}
+type LimitRow = EndLimit;
 
 /// The AC-OPF as a [`NonlinearProblem`].
 pub struct AcOpf {
@@ -224,8 +244,6 @@ pub struct AcOpf {
     /// p_t, q_t` per branch, in `params` order) and the first flow-definition
     /// row (four per branch, after every other row).
     flow: Option<(usize, usize)>,
-    /// Per branch (`params` order), its rating, if any.
-    rating: Vec<Option<f64>>,
     /// The constraints, Jacobian and Hessian, evaluated element by element.
     kernels: kernels::AcKernels,
     /// The same kernels on the GPU, once [`evaluate_on_device`]
@@ -273,10 +291,17 @@ impl AcOpf {
                     limit_rows.push(LimitRow {
                         branch: *flat,
                         terminal,
-                        rate_squared: rate * rate,
+                        rate: *rate,
+                        quantity: RatedQuantity::ApparentPower,
                     });
                 }
             }
+            limit_rows.extend(
+                network
+                    .end_limits
+                    .iter()
+                    .filter(|l| l.branch < params.len()),
+            );
             limit_rows.sort_by_key(|l| (l.branch, matches!(l.terminal, Terminal::To)));
         }
 
@@ -322,9 +347,6 @@ impl AcOpf {
         for &(at, y) in &network.shunts {
             shunt[at] += y;
         }
-        let rating: Vec<Option<f64>> = (0..params.len())
-            .map(|b| network.limits.get(&b).copied().flatten())
-            .collect();
         let base_vars = 2 * n + 2 * g + n_cost;
         let base_rows = 2 * n + limit_rows.len() + network.angle_limits.len() + cost_rows.len();
         let flow =
@@ -358,6 +380,12 @@ impl AcOpf {
                     .iter()
                     .map(|l| (l.branch, l.terminal == Terminal::From))
                     .collect(),
+                current: limit_rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, l)| l.quantity == RatedQuantity::Current)
+                    .map(|(r, l)| (r, l.rate * l.rate))
+                    .collect(),
                 angle: network
                     .angle_limits
                     .iter()
@@ -375,7 +403,6 @@ impl AcOpf {
             params,
             limit_rows,
             flow,
-            rating,
             kernels,
             #[cfg(feature = "gpu")]
             device: None,
@@ -397,6 +424,13 @@ impl AcOpf {
     /// Changes where later solves start; the model is otherwise unchanged.
     pub fn set_start(&mut self, start: AcOpfStart) {
         self.options.start = start;
+    }
+
+    /// Whether any enforced rating is a current ([`RatedQuantity::Current`]).
+    pub fn has_current_limits(&self) -> bool {
+        self.limit_rows
+            .iter()
+            .any(|l| l.quantity == RatedQuantity::Current)
     }
 
     /// The bus vector at a given state, for tests that want to re-derive the
@@ -440,10 +474,18 @@ impl AcOpf {
     /// the same kernels as this model's own, one thread per element. The
     /// values come in the order of this model's triplets
     /// ([`NonlinearProblem::jacobian`], `lagrangian_hessian`).
+    ///
+    /// The device has no kernel for a current rating: check
+    /// [`has_current_limits`](Self::has_current_limits) first. A model with
+    /// one panics here.
     #[cfg(feature = "gpu")]
     pub fn device_model(
         &self,
     ) -> Result<gridoxide_gpu::ac::DeviceAcModel, gridoxide_gpu::LinearError> {
+        assert!(
+            !self.has_current_limits(),
+            "current ratings are evaluated on the CPU only"
+        );
         gridoxide_gpu::ac::DeviceAcModel::new(&self.kernels.device_data(self.n_vars))
     }
 
@@ -485,10 +527,43 @@ impl AcOpf {
             .map(|i| Complex::from_polar(magnitudes[i], angles[i]))
             .collect();
         let mut flows = Vec::with_capacity(self.params.len());
+        let mut flows_to = Vec::with_capacity(self.params.len());
         for branch in &self.params {
-            let (p, q) = crate::branch_flow::terminal_flow(branch, Terminal::From, &v);
-            flows.push((p * base, q * base));
+            let at = |terminal| {
+                let (p, q) = crate::branch_flow::terminal_flow(branch, terminal, &v);
+                (p * base, q * base)
+            };
+            flows.push(at(Terminal::From));
+            flows_to.push(at(Terminal::To));
         }
+
+        // The row is `P² + Q² − (r|V|)² ≤ 0` or `P² + Q² ≤ r²`, so raising the
+        // rating by dr relaxes it by `2r|V|²dr` or `2r·dr`, and an upper bound
+        // that holds has `y ≤ 0` under `L = f − yᵀc`: cost falls by `−y` times
+        // that.
+        let ratings = self
+            .limit_rows
+            .iter()
+            .enumerate()
+            .map(|(r, limit)| {
+                let branch = &self.params[limit.branch];
+                let (near, (p, q)) = match limit.terminal {
+                    Terminal::From => (branch.from, flows[limit.branch]),
+                    Terminal::To => (branch.to, flows_to[limit.branch]),
+                };
+                let volts = match limit.quantity {
+                    RatedQuantity::ApparentPower => 1.0,
+                    RatedQuantity::Current => magnitudes[near],
+                };
+                let dual = solution.y.get(2 * n + r).copied().unwrap_or(0.0);
+                EndLoading {
+                    branch: limit.branch,
+                    terminal: limit.terminal,
+                    loading: p.hypot(q) / (limit.rate * volts * base),
+                    price: (-dual).max(0.0) * 2.0 * limit.rate * volts * volts / base,
+                }
+            })
+            .collect();
 
         // **The price sign.** The balance row is written
         //
@@ -516,12 +591,29 @@ impl AcOpf {
             q_gen,
             generator_index: self.network.generators.iter().map(|x| x.index).collect(),
             flows,
+            flows_to,
+            ratings,
             lmp_p,
             lmp_q,
             iterations: solution.iterations,
             violation: solution.violation,
         }
     }
+}
+
+/// How a rated branch end stands at the optimum.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EndLoading {
+    /// Flat branch index.
+    pub branch: usize,
+    pub terminal: Terminal,
+    /// The flow against the rating, 1 at the limit: apparent power or
+    /// current, whichever the rating is.
+    pub loading: f64,
+    /// What one more MVA of rating here would save, \\$/h: for a current
+    /// rating, the current that carries one MVA at 1 p.u. voltage. Zero (to
+    /// the solver's tolerance) at an end below its rating.
+    pub price: f64,
 }
 
 /// A solved AC-OPF, in physical units.
@@ -539,6 +631,10 @@ pub struct AcOpfResult {
     pub generator_index: Vec<usize>,
     /// `(P, Q)` entering each branch at its from-terminal, MW and MVAr.
     pub flows: Vec<(f64, f64)>,
+    /// The same at each branch's to-terminal.
+    pub flows_to: Vec<(f64, f64)>,
+    /// Every enforced rating, by branch and then end.
+    pub ratings: Vec<EndLoading>,
     /// Active-power locational marginal price per bus, \\$/MWh.
     pub lmp_p: Vec<f64>,
     /// Reactive-power price per bus, \\$/MVArh.
@@ -594,14 +690,22 @@ impl NonlinearProblem for AcOpf {
         }
         // Branch flows within ±rate where rated, as PowerModels and
         // ExaModelsPower bound them: implied by the thermal limit, and a box
-        // the barrier keeps the flows inside from the start.
+        // the barrier keeps the flows inside from the start. A current rating
+        // bounds the power at the highest voltage its end may have.
         if let Some((column, _)) = self.flow {
-            for (b, rate) in self.rating.iter().enumerate() {
-                if let (Some(rate), true) = (rate, self.options.enforce_limits) {
-                    for k in 0..4 {
-                        lower[column + 4 * b + k] = -rate;
-                        upper[column + 4 * b + k] = *rate;
-                    }
+            for limit in &self.limit_rows {
+                let branch = &self.params[limit.branch];
+                let (end, near) = match limit.terminal {
+                    Terminal::From => (0, branch.from),
+                    Terminal::To => (2, branch.to),
+                };
+                let most = match limit.quantity {
+                    RatedQuantity::ApparentPower => limit.rate,
+                    RatedQuantity::Current => limit.rate * self.network.v_max[near],
+                };
+                for at in [end, end + 1].map(|k| column + 4 * limit.branch + k) {
+                    lower[at] = lower[at].max(-most);
+                    upper[at] = upper[at].min(most);
                 }
             }
         }
@@ -615,7 +719,11 @@ impl NonlinearProblem for AcOpf {
         let mut upper = vec![0.0; 2 * n];
         for limit in &self.limit_rows {
             lower.push(f64::NEG_INFINITY);
-            upper.push(limit.rate_squared);
+            upper.push(match limit.quantity {
+                RatedQuantity::ApparentPower => limit.rate * limit.rate,
+                // The rating is in the row, with the voltage.
+                RatedQuantity::Current => 0.0,
+            });
         }
         for angle in &self.network.angle_limits {
             lower.push(angle.min);

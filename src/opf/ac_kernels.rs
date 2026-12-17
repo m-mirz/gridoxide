@@ -176,6 +176,11 @@ pub(super) struct AcKernels {
     pub quadratic: Vec<(usize, f64)>,
     /// Per limit row, its terminal.
     pub limit_terminal: Vec<usize>,
+    /// The limit rows that rate a current, `(row, rate²)`: `−rate²|V|²` of
+    /// the terminal's own bus added to the row. Elements of their own, so a
+    /// model without any is what it was, on the GPU too, which has no kernel
+    /// for them.
+    pub current: Vec<(usize, f64)>,
     /// Per angle row, `(from bus, to bus)`.
     pub angle: Vec<(usize, usize)>,
     /// Per cost row, `(epigraph column, generator column, slope)`.
@@ -269,6 +274,8 @@ pub(super) struct Layout {
     pub quadratic: Vec<(usize, f64)>,
     /// `(branch, from end?)` per limit row.
     pub limits: Vec<(usize, bool)>,
+    /// `(limit row, rate²)` for those that rate a current.
+    pub current: Vec<(usize, f64)>,
     pub angle: Vec<(usize, usize)>,
     pub cost: Vec<(usize, usize, f64)>,
     pub flow: Option<(usize, usize)>,
@@ -312,6 +319,7 @@ impl AcKernels {
                 .iter()
                 .map(|&(b, from)| 2 * b + usize::from(!from))
                 .collect(),
+            current: layout.current,
             angle: layout.angle,
             cost: layout.cost,
             flow: layout.flow,
@@ -426,6 +434,10 @@ impl AcKernels {
             };
             out[self.limit_row(r)] = p * p + q * q;
         }
+        for &(r, rate2) in &self.current {
+            let v = x[self.current_column(r)];
+            out[self.limit_row(r)] -= rate2 * v * v;
+        }
         for (r, &(from, to)) in self.angle.iter().enumerate() {
             out[self.angle_row(r)] = x[self.theta + from] - x[self.theta + to];
         }
@@ -505,6 +517,19 @@ impl AcKernels {
         [(row, pc, 2.0 * x[pc]), (row, qc, 2.0 * x[qc])]
     }
 
+    /// The `|V|` column a current rating in limit row `r` scales with: its
+    /// terminal's own bus.
+    fn current_column(&self, r: usize) -> usize {
+        self.vm + self.near[self.limit_terminal[r]]
+    }
+
+    /// A current rating: `−rate²|V|²` beside the limit row's `P² + Q²`.
+    fn jacobian_current(&self, k: usize, x: &[f64]) -> [(usize, usize, f64); 1] {
+        let (r, rate2) = self.current[k];
+        let column = self.current_column(r);
+        [(self.limit_row(r), column, -2.0 * rate2 * x[column])]
+    }
+
     fn jacobian_angle(&self, r: usize) -> [(usize, usize, f64); 2] {
         let (from, to) = self.angle[r];
         let row = self.angle_row(r);
@@ -562,6 +587,7 @@ impl AcKernels {
         };
         let rest = fill(rest, self.angle.len(), |r| self.jacobian_angle(r));
         let rest = fill(rest, self.cost.len(), |r| self.jacobian_cost(r));
+        let rest = fill(rest, self.current.len(), |k| self.jacobian_current(k, x));
         debug_assert!(rest.is_empty());
         out
     }
@@ -575,6 +601,7 @@ impl AcKernels {
             + self.limit_terminal.len() * if flows { 2 } else { 4 }
             + self.angle.len() * 2
             + self.cost.len() * 2
+            + self.current.len()
     }
 
     // ---- Hessian of the constraints, −Σ y ∇²c, by element -----------------
@@ -630,6 +657,13 @@ impl AcKernels {
         [(pc, pc, weight), (qc, qc, weight)]
     }
 
+    /// A current rating: `∂²(−rate²|V|²)/∂|V|² = −2 rate²`.
+    fn hessian_current(&self, k: usize, y: &[f64]) -> [(usize, usize, f64); 1] {
+        let (r, rate2) = self.current[k];
+        let column = self.current_column(r);
+        [(column, column, y[self.limit_row(r)] * 2.0 * rate2)]
+    }
+
     /// The Lagrangian's Hessian, `∇²f − Σ y ∇²c`, duplicates summed, every
     /// entry present whatever its value (the pattern does not depend on the
     /// point).
@@ -645,7 +679,8 @@ impl AcKernels {
         let len = self.quadratic.len()
             + self.terminal_count() * 16
             + self.n
-            + self.limit_terminal.len() * if flows { 2 } else { 16 };
+            + self.limit_terminal.len() * if flows { 2 } else { 16 }
+            + self.current.len();
         let mut out = vec![(0, 0, 0.0); len];
         let rest = fill(&mut out, self.quadratic.len(), |k| {
             let (column, h) = self.quadratic[k];
@@ -670,6 +705,7 @@ impl AcKernels {
                 self.hessian_limit(r, x, y)
             })
         };
+        let rest = fill(rest, self.current.len(), |k| self.hessian_current(k, y));
         debug_assert!(rest.is_empty());
         out
     }
