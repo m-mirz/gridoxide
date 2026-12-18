@@ -184,6 +184,9 @@ pub trait Machine: std::fmt::Debug {
     /// both read it, and neither should have to know the model's layout.
     fn omega_index(&self) -> usize;
 
+    /// The inertia constant `H` on the **network** base, seconds.
+    fn inertia(&self) -> f64;
+
     /// Parameters an eigenvalue sensitivity may be taken with respect to.
     ///
     /// Deliberately short: `h` and `d`, and nothing else. The restriction is
@@ -467,6 +470,10 @@ struct Stator {
 
 impl Machine for GenCls {
     tunable_machine!(GenCls);
+
+    fn inertia(&self) -> f64 {
+        self.h
+    }
 
     fn internal_emf(&self) -> f64 {
         self.e_mag
@@ -778,6 +785,10 @@ impl GenTransient {
 
 impl Machine for GenTransient {
     tunable_machine!(GenTransient);
+
+    fn inertia(&self) -> f64 {
+        self.h
+    }
 
     fn n_states(&self) -> usize {
         4
@@ -1217,6 +1228,10 @@ impl GenRound {
 impl Machine for GenRound {
     tunable_machine!(GenRound);
 
+    fn inertia(&self) -> f64 {
+        self.h
+    }
+
     fn n_states(&self) -> usize {
         6
     }
@@ -1605,6 +1620,10 @@ impl GenSalient {
 
 impl Machine for GenSalient {
     tunable_machine!(GenSalient);
+
+    fn inertia(&self) -> f64 {
+        self.h
+    }
 
     fn n_states(&self) -> usize {
         5

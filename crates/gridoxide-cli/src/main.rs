@@ -1095,6 +1095,17 @@ fn run_dynamics_cli(a: &args::SimulateArgs) -> Result<(), String> {
             "\nstopped at {time:.4} s: the Jacobian was singular. An island with no machine \
              and no voltage reference does this."
         ),
+        // Only for a run told to stop so, or followed and left: this one is neither.
+        DynamicsStatus::LostSynchronism { time } | DynamicsStatus::Stopped { time } => {
+            println!("\nstopped at {time:.4} s")
+        }
+    }
+    if let Some(loss) = report.loss_of_synchronism {
+        println!(
+            "{} fell out of step at {:.4} s",
+            system.device_id(loss.unit),
+            loss.time
+        );
     }
     for warning in &report.warnings {
         println!("warning: {warning}");

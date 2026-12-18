@@ -164,6 +164,9 @@ mod dynamics_reference_test;
 #[cfg(feature = "dynamics")]
 #[path = "dynamics_relay_test.rs"]
 mod dynamics_relay_test;
+#[cfg(feature = "dynamics")]
+#[path = "dynamics_simulation_test.rs"]
+mod dynamics_simulation_test;
 #[cfg(feature = "smallsignal-arpack")]
 #[path = "dynamics_smallsignal_arpack_test.rs"]
 mod dynamics_smallsignal_arpack_test;

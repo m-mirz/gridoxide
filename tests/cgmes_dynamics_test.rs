@@ -249,6 +249,9 @@ fn kundurs_machine_survives_the_short_fault_only() {
         // The infinite bus is at angle zero.
         let largest = delta.iter().fold(0.0f64, |m, d| m.max(d.abs()));
         assert_eq!(largest < std::f64::consts::PI, stays, "{largest} rad");
+        // Which is what the run itself says. One machine is its own centre of inertia, so only
+        // the infinite bus can tell.
+        assert_eq!(report.loss_of_synchronism.is_none(), stays);
     }
 }
 

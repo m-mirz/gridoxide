@@ -57,13 +57,16 @@
 //! value, so the discontinuity is visible in the trajectory rather than
 //! smoothed away by whoever plots it.
 
+use std::borrow::BorrowMut;
+
 use num_complex::Complex;
 
 use crate::lu::{LuBackend, SparseLu};
 
 use super::dae::residual;
-use super::events::{DynamicsWarning, Event, EventError, EventKind, Relay, RelayAction};
+use super::events::{DynamicsWarning, Event, EventError, EventKind, RelayAction, Watch};
 use super::models::ModelJacobian;
+use super::watch::{LossOfSynchronism, Recording, Watcher};
 use super::{DynamicSystem, DynamicsOptions, DynamicsReport, DynamicsStatus, Trajectory};
 
 /// Coefficients `(a, b)` of `x₁ − x₀ − h(a·f₁ + b·f₀) = 0`.
@@ -247,442 +250,545 @@ fn apply(system: &mut DynamicSystem, kind: EventKind) -> Result<(), EventError> 
     Ok(())
 }
 
-/// The integration loop, factoring with the sparse LU `opts.backend` selects.
+/// The whole run in one call: a [`Simulation`] that keeps everything, advanced to its end.
 pub fn integrate(system: &mut DynamicSystem, opts: &DynamicsOptions) -> DynamicsReport {
-    let layout = system.pattern.layout().clone();
+    let mut simulation = Simulation::new(system, opts.clone()).keep_trajectory();
+    while simulation.advance(usize::MAX) {}
+    simulation.finish().1
+}
 
-    let mut solver = SparseLu::new(opts.backend.lu_backend());
-    let mut ws = Workspace::new(system);
-    let mut f0 = vec![0.0; layout.n_diff];
+/// A relay whose condition holds, waiting out its delay. The crossing time is *located* rather
+/// than rounded to a step boundary, because the delay is measured from it.
+struct Pending {
+    relay: usize,
+    crossed_at: f64,
+    fires_at: f64,
+}
 
-    let mut x = system.x0.clone();
-    let mut v = system.v0.clone();
+/// A run that can be followed: advanced a number of steps at a time, looked at in between, and
+/// left before its end.
+///
+/// How it is cut into calls of [`advance`](Self::advance) changes nothing: the results are the
+/// same to the last bit. That is not so of calling [`integrate`] on a system repeatedly, where
+/// each call begins a new run, with its own damping steps, clock and relays.
+///
+/// `S` is the system, owned or as `&mut`. [`finish`](Self::finish) leaves it at the last point.
+pub struct Simulation<S: BorrowMut<DynamicSystem>> {
+    system: S,
+    opts: DynamicsOptions,
+    solver: SparseLu,
+    ws: Workspace,
+    /// The last accepted point.
+    t: f64,
+    x: Vec<f64>,
+    v: Vec<Complex<f64>>,
+    /// The start of the step being taken, and the derivatives there.
+    x_prev: Vec<f64>,
+    v_prev: Vec<Complex<f64>>,
+    f0: Vec<f64>,
+    /// `opts.events`, by time.
+    events: Vec<Event>,
+    next_event: usize,
+    pending: Vec<Pending>,
+    /// Per relay, whether it has acted for good, or names nothing.
+    spent: Vec<bool>,
+    /// Whether each relay's condition held at the last accepted point.
+    ///
+    /// Remembered rather than recomputed from the step's own start, because a condition can
+    /// begin holding **at an event** — a fault collapses a voltage within the instant — and
+    /// then both ends of the following step are already inside the trip region, so a step-local
+    /// comparison would see no crossing at all and the relay would never fire.
+    holding: Vec<bool>,
+    /// The state the run started from, which an angle excursion is measured against.
+    reference: Vec<f64>,
+    damping_left: usize,
+    /// Tolerance for "this step landed on that event". Tied to the step size rather than
+    /// absolute, and only ever compared against times the loop snapped exactly, so it never has
+    /// to absorb accumulated drift.
+    eps: f64,
+    started: bool,
+    status: Option<DynamicsStatus>,
+    steps: usize,
+    events_applied: usize,
+    warnings: Vec<DynamicsWarning>,
+    relay_actions: Vec<RelayAction>,
+    trajectory: Option<Trajectory>,
+    recordings: Vec<Recording>,
+    watcher: Watcher,
+}
 
-    let mut traj = Trajectory::new(system.observable_names());
-    let mut warnings: Vec<DynamicsWarning> = Vec::new();
-    let mut events: Vec<Event> = opts.events.clone();
-    events.sort_by(|a, b| {
-        a.time
-            .partial_cmp(&b.time)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    let mut next_event = 0usize;
-    let mut events_applied = 0usize;
+impl<S: BorrowMut<DynamicSystem>> Simulation<S> {
+    /// A run of `system` from its current state, which keeps nothing but what it reports. See
+    /// [`record`](Self::record) and [`keep_trajectory`](Self::keep_trajectory).
+    pub fn new(system: S, opts: DynamicsOptions) -> Self {
+        let sys: &DynamicSystem = system.borrow();
+        let mut events = opts.events.clone();
+        events.sort_by(|a, b| {
+            a.time
+                .partial_cmp(&b.time)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let (x, v) = (sys.x0.clone(), sys.v0.clone());
 
-    // Tolerance for "this step landed on that event". Tied to the step size
-    // rather than absolute, and only ever compared against times the loop
-    // snapped exactly, so it never has to absorb accumulated drift.
-    let eps = opts.step * 1e-9;
-
-    // A relay whose condition holds is waiting out its delay. The crossing
-    // time is *located* rather than rounded to a step boundary, because the
-    // delay is measured from it.
-    struct Pending {
-        relay: usize,
-        crossed_at: f64,
-        fires_at: f64,
-    }
-    let relays: Vec<Relay> = opts.relays.clone();
-    let mut pending: Vec<Pending> = Vec::new();
-    let mut spent = vec![false; relays.len()];
-    let mut relay_actions: Vec<RelayAction> = Vec::new();
-    let reference = x.clone();
-    // Whether each relay's condition held at the last accepted point.
-    //
-    // Remembered rather than recomputed from the step's own start, because a
-    // condition can begin holding **at an event** — a fault collapses a voltage
-    // within the instant — and then both ends of the following step are already
-    // inside the trip region, so a step-local comparison would see no crossing
-    // at all and the relay would never fire.
-    let mut holding = vec![false; relays.len()];
-    for (i, relay) in relays.iter().enumerate() {
-        match system.watched(relay.watch, &x, &v, &reference) {
-            Some(value) => holding[i] = relay.trigger.holds(value),
-            None => {
-                warnings.push(DynamicsWarning::RelayDropped {
-                    id: relay.id.clone(),
-                    detail: format!("{:?} names nothing that exists", relay.watch),
-                });
-                spent[i] = true;
+        let mut warnings = Vec::new();
+        let mut holding = vec![false; opts.relays.len()];
+        let mut spent = vec![false; opts.relays.len()];
+        for (i, relay) in opts.relays.iter().enumerate() {
+            match sys.watched(relay.watch, &x, &v, &x) {
+                Some(value) => holding[i] = relay.trigger.holds(value),
+                None => {
+                    warnings.push(DynamicsWarning::RelayDropped {
+                        id: relay.id.clone(),
+                        detail: format!("{:?} names nothing that exists", relay.watch),
+                    });
+                    spent[i] = true;
+                }
             }
+        }
+
+        Self {
+            solver: SparseLu::new(opts.backend.lu_backend()),
+            ws: Workspace::new(sys),
+            t: 0.0,
+            x_prev: x.clone(),
+            v_prev: v.clone(),
+            f0: vec![0.0; x.len()],
+            events,
+            next_event: 0,
+            pending: Vec::new(),
+            spent,
+            holding,
+            reference: x.clone(),
+            // Starting the run counts as a discontinuity. The initial point is an equilibrium
+            // so this costs nothing, and it means a run that *begins* with an event is damped
+            // exactly as one that meets an event later is.
+            damping_left: opts.damping_steps,
+            eps: opts.step * 1e-9,
+            started: false,
+            status: None,
+            steps: 0,
+            events_applied: 0,
+            warnings,
+            relay_actions: Vec::new(),
+            trajectory: None,
+            recordings: Vec::new(),
+            watcher: Watcher::new(sys),
+            x,
+            v,
+            system,
+            opts,
         }
     }
 
-    let mut t = 0.0;
-    let mut steps = 0usize;
-    let mut status = DynamicsStatus::Completed;
-    // Starting the run counts as a discontinuity. The initial point is an
-    // equilibrium so this costs nothing, and it means a run that *begins* with
-    // an event is damped exactly as one that meets an event later is.
-    let mut damping_left = opts.damping_steps;
+    /// Keeps every state and every bus at every step, for the report's
+    /// [`trajectory`](DynamicsReport::trajectory). On a large network that is hundreds of
+    /// megabytes; [`record`](Self::record) keeps what is asked for.
+    pub fn keep_trajectory(mut self) -> Self {
+        let names = self.system.borrow().observable_names();
+        self.trajectory = Some(Trajectory::new(names));
+        self
+    }
 
-    traj.push(t, &x, &v);
+    /// Adds a recording. Several may be kept, at intervals of their own: the few machines at
+    /// every step, say, and the many buses at the rate of a film.
+    pub fn record(mut self, recording: Recording) -> Self {
+        self.recordings.push(recording);
+        self
+    }
 
-    // Anything scheduled at or before zero happens before the first step.
-    let fire = |system: &mut DynamicSystem,
-                events: &[Event],
-                next_event: &mut usize,
-                t: f64,
-                x: &mut Vec<f64>,
-                v: &mut Vec<Complex<f64>>,
-                solver: &mut SparseLu,
-                ws: &mut Workspace,
-                traj: &mut Trajectory,
-                warnings: &mut Vec<DynamicsWarning>,
-                events_applied: &mut usize|
-     -> Option<DynamicsStatus> {
+    /// The time reached, seconds.
+    pub fn time(&self) -> f64 {
+        self.t
+    }
+
+    /// How the run ended, or `None` while there is more of it.
+    pub fn status(&self) -> Option<DynamicsStatus> {
+        self.status
+    }
+
+    /// What was recorded so far, in the order of [`record`](Self::record).
+    pub fn recordings(&self) -> &[Recording] {
+        &self.recordings
+    }
+
+    /// The first machine to fall out of step, once one has.
+    pub fn loss_of_synchronism(&self) -> Option<LossOfSynchronism> {
+        self.watcher.loss
+    }
+
+    /// Takes at most `steps` steps. Returns whether there is more of the run.
+    pub fn advance(&mut self, steps: usize) -> bool {
+        if !self.started {
+            self.started = true;
+            self.status = self.start().err();
+        }
+        for _ in 0..steps {
+            if self.status.is_some() {
+                break;
+            }
+            self.status = if self.t < self.opts.end_time - self.eps {
+                self.step().err()
+            } else {
+                Some(DynamicsStatus::Completed)
+            };
+        }
+        // A run whose last step was just taken is over, without being asked again.
+        if self.status.is_none() && self.t >= self.opts.end_time - self.eps {
+            self.status = Some(DynamicsStatus::Completed);
+        }
+        self.status.is_none()
+    }
+
+    /// Ends the run where it is and gives back the system, at the last point, with the report.
+    /// Left early, its status is [`DynamicsStatus::Stopped`].
+    pub fn finish(mut self) -> (S, DynamicsReport) {
+        let system: &mut DynamicSystem = self.system.borrow_mut();
+        system.x0 = self.x;
+        system.v0 = self.v;
+        let report = DynamicsReport {
+            trajectory: self.trajectory.unwrap_or_default(),
+            recordings: self.recordings,
+            status: self
+                .status
+                .unwrap_or(DynamicsStatus::Stopped { time: self.t }),
+            loss_of_synchronism: self.watcher.loss,
+            steps: self.steps,
+            newton_iterations: self.ws.newton_iterations,
+            events_applied: self.events_applied,
+            warnings: self.warnings,
+            relay_actions: self.relay_actions,
+        };
+        (self.system, report)
+    }
+
+    /// The first point, and anything scheduled at or before it.
+    fn start(&mut self) -> Result<(), DynamicsStatus> {
+        self.keep(true);
+        if self.fire()? {
+            self.damping_left = self.opts.damping_steps;
+        }
+        self.check_step()
+    }
+
+    /// Keeps the current point; `always`, in every recording whatever its interval.
+    fn keep(&mut self, always: bool) {
+        let system: &DynamicSystem = self.system.borrow();
+        self.watcher.look(self.t, &self.x);
+        if let Some(trajectory) = &mut self.trajectory {
+            trajectory.push(self.t, &self.x, &self.v);
+        }
+        for recording in &mut self.recordings {
+            self.watcher
+                .record(recording, always, self.t, system, &self.x, &self.v);
+        }
+    }
+
+    /// Ends a run that is to stop when a machine falls out of step, if one has.
+    fn check_step(&self) -> Result<(), DynamicsStatus> {
+        match self.watcher.loss {
+            Some(loss) if self.opts.stop_out_of_step => {
+                Err(DynamicsStatus::LostSynchronism { time: loss.time })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// One step of arbitrary size from the saved start. Used for the step itself, and again —
+    /// at trial sizes — to locate a relay's crossing inside it.
+    fn attempt(&mut self, size: f64, (a, b): (f64, f64)) -> StepOutcome {
+        let system: &DynamicSystem = self.system.borrow();
+        self.v.copy_from_slice(&self.v_prev);
+        // Explicit-Euler predictor for the differential half; the algebraic half starts where
+        // it was, which already solves the constraint at the previous point.
+        for i in 0..self.x.len() {
+            self.x[i] = self.x_prev[i] + size * self.f0[i];
+        }
+        newton(
+            system,
+            &mut self.solver,
+            &mut self.ws,
+            &self.x_prev,
+            &self.f0,
+            &mut self.x,
+            &mut self.v,
+            size * a,
+            size * b,
+            false,
+            self.opts.tol,
+            self.opts.max_newton,
+        )
+    }
+
+    /// After something was switched: the network put together again and solved with the
+    /// differential states held, since they do not jump and the algebraic ones do.
+    fn resettle(&mut self) -> Result<(), DynamicsStatus> {
+        self.system.borrow_mut().reassemble();
+        let system: &DynamicSystem = self.system.borrow();
+        self.watcher.find_islands(system);
+        system.latch(&self.x, &self.v);
+        let held = self.x.clone();
+        let zero = vec![0.0; held.len()];
+        let outcome = newton(
+            system,
+            &mut self.solver,
+            &mut self.ws,
+            &held,
+            &zero,
+            &mut self.x,
+            &mut self.v,
+            0.0,
+            0.0,
+            true,
+            self.opts.tol,
+            self.opts.max_newton,
+        );
+        let time = self.t;
+        match outcome {
+            StepOutcome::Converged { .. } => {}
+            StepOutcome::NotConverged => return Err(DynamicsStatus::NewtonFailed { time }),
+            StepOutcome::Singular => return Err(DynamicsStatus::Singular { time }),
+        }
+        self.keep(true);
+
+        let system: &DynamicSystem = self.system.borrow();
+        for buses in system.dead_islands() {
+            let warning = DynamicsWarning::DeadIsland { buses, time };
+            if !self.warnings.contains(&warning) {
+                self.warnings.push(warning);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether an event is scheduled at the current time.
+    fn event_due(&self) -> bool {
+        self.events
+            .get(self.next_event)
+            .is_some_and(|e| e.time <= self.t + self.eps)
+    }
+
+    /// Applies every event due. Returns whether any was.
+    fn fire(&mut self) -> Result<bool, DynamicsStatus> {
         let mut any = false;
-        while *next_event < events.len() && events[*next_event].time <= t + eps {
-            let event = events[*next_event];
-            *next_event += 1;
-            match apply(system, event.kind) {
+        while self.event_due() {
+            let event = self.events[self.next_event];
+            self.next_event += 1;
+            match apply(self.system.borrow_mut(), event.kind) {
                 Ok(()) => {
                     any = true;
-                    *events_applied += 1;
+                    self.events_applied += 1;
                 }
-                Err(error) => warnings.push(DynamicsWarning::Skipped {
+                Err(error) => self.warnings.push(DynamicsWarning::Skipped {
                     time: event.time,
                     error,
                 }),
             }
         }
-        if !any {
-            return None;
+        if any {
+            self.resettle()?;
         }
-        system.reassemble();
-
-        // The algebraic variables jump; the differential ones do not.
-        system.latch(x, v);
-        let x_prev = x.clone();
-        let zero = vec![0.0; x.len()];
-        match newton(
-            system,
-            solver,
-            ws,
-            &x_prev,
-            &zero,
-            x,
-            v,
-            0.0,
-            0.0,
-            true,
-            opts.tol,
-            opts.max_newton,
-        ) {
-            StepOutcome::Converged { .. } => {}
-            StepOutcome::NotConverged => return Some(DynamicsStatus::NewtonFailed { time: t }),
-            StepOutcome::Singular => return Some(DynamicsStatus::Singular { time: t }),
-        }
-        traj.push(t, x, v);
-
-        for island in system.dead_islands() {
-            let warning = DynamicsWarning::DeadIsland {
-                buses: island,
-                time: t,
-            };
-            if !warnings.contains(&warning) {
-                warnings.push(warning);
-            }
-        }
-        None
-    };
-
-    if let Some(bad) = fire(
-        system,
-        &events,
-        &mut next_event,
-        t,
-        &mut x,
-        &mut v,
-        &mut solver,
-        &mut ws,
-        &mut traj,
-        &mut warnings,
-        &mut events_applied,
-    ) {
-        status = bad;
-    } else {
-        if events_applied > 0 {
-            damping_left = opts.damping_steps;
-        }
-
-        while t < opts.end_time - eps {
-            let mut h = opts.step.min(opts.end_time - t);
-            // The next instant the run must land on exactly: a scheduled event,
-            // or a relay whose delay expires. Both are times by the time they
-            // get here — locating a relay's *crossing* is what turned its
-            // trigger into one.
-            let mut snap: Option<f64> = None;
-            let consider = |candidate: f64, h: &mut f64, snap: &mut Option<f64>| {
-                let dt = candidate - t;
-                if dt > eps && dt < *h {
-                    *h = dt;
-                    *snap = Some(candidate);
-                }
-            };
-            if next_event < events.len() {
-                consider(events[next_event].time, &mut h, &mut snap);
-            }
-            for p in &pending {
-                consider(p.fires_at, &mut h, &mut snap);
-            }
-
-            let rule = if damping_left > 0 {
-                Rule::BackwardEuler
-            } else {
-                Rule::Trapezoidal
-            };
-            let (a, b) = rule.coefficients();
-
-            // Which limits hold, for this whole step. Fixing the active set
-            // here is what keeps the step's residual smooth; see
-            // `DynamicSystem::latch`.
-            system.latch(&x, &v);
-
-            // Derivatives at the start of the step. Trapezoidal needs them;
-            // backward Euler multiplies them by zero, and computing them
-            // anyway keeps one code path.
-            system.derivatives_at(&x, &v, &mut f0);
-
-            let x_prev = x.clone();
-            let v_prev = v.clone();
-
-            // One step of arbitrary size from the saved start. Used for the
-            // step itself, and again — at trial sizes — to locate a relay's
-            // crossing inside it.
-            macro_rules! attempt {
-                ($size:expr) => {{
-                    x.copy_from_slice(&x_prev);
-                    v.copy_from_slice(&v_prev);
-                    // Explicit-Euler predictor for the differential half; the
-                    // algebraic half starts where it was, which already solves
-                    // the constraint at the previous point.
-                    for i in 0..layout.n_diff {
-                        x[i] = x_prev[i] + $size * f0[i];
-                    }
-                    newton(
-                        system,
-                        &mut solver,
-                        &mut ws,
-                        &x_prev,
-                        &f0,
-                        &mut x,
-                        &mut v,
-                        $size * a,
-                        $size * b,
-                        false,
-                        opts.tol,
-                        opts.max_newton,
-                    )
-                }};
-            }
-
-            let outcome = attempt!(h);
-            match outcome {
-                StepOutcome::Converged { .. } => {}
-                StepOutcome::NotConverged => {
-                    status = DynamicsStatus::NewtonFailed { time: t + h };
-                    break;
-                }
-                StepOutcome::Singular => {
-                    status = DynamicsStatus::Singular { time: t + h };
-                    break;
-                }
-            }
-
-            // Did any relay's condition begin holding inside this step? If so,
-            // the step is *shortened onto the crossing* rather than accepted
-            // past it — the delay is measured from that instant, so rounding it
-            // to a step boundary would be rounding the trip time.
-            let mut crossed: Option<(usize, f64)> = None;
-            for (i, relay) in relays.iter().enumerate() {
-                if spent[i] || holding[i] || pending.iter().any(|p| p.relay == i) {
-                    continue;
-                }
-                let before = system
-                    .watched(relay.watch, &x_prev, &v_prev, &reference)
-                    .unwrap_or(0.0);
-                let after = system
-                    .watched(relay.watch, &x, &v, &reference)
-                    .unwrap_or(0.0);
-                if relay.trigger.holds(after) && !relay.trigger.holds(before) {
-                    // Illinois on the step fraction: the same locator
-                    // `continuation` uses to find a Q-limit along its curve.
-                    let mut bracket = crate::roots::Illinois {
-                        lo: 0.0,
-                        hi: 1.0,
-                        f_lo: relay.trigger.residual(before),
-                        f_hi: relay.trigger.residual(after),
-                    };
-                    for _ in 0..24 {
-                        if bracket.width() * h < 1e-9 {
-                            break;
-                        }
-                        let theta = bracket.next();
-                        if !matches!(attempt!(theta * h), StepOutcome::Converged { .. }) {
-                            break;
-                        }
-                        let value = system
-                            .watched(relay.watch, &x, &v, &reference)
-                            .unwrap_or(0.0);
-                        bracket.update(theta, relay.trigger.residual(value));
-                    }
-                    let theta = bracket.hi.clamp(1e-9, 1.0);
-                    if crossed.is_none_or(|(_, best)| theta < best) {
-                        crossed = Some((i, theta));
-                    }
-                }
-            }
-            if let Some((_, theta)) = crossed {
-                h *= theta;
-                snap = None;
-                if !matches!(attempt!(h), StepOutcome::Converged { .. }) {
-                    status = DynamicsStatus::NewtonFailed { time: t + h };
-                    break;
-                }
-            }
-
-            // Non-windup limits hold a state at its boundary; the step that
-            // crosses one can still carry it past, so it goes back before
-            // anything reads it.
-            system.project(&mut x);
-
-            // Snapped rather than accumulated, so an event time is hit exactly
-            // however many steps preceded it.
-            t = snap.unwrap_or(t + h);
-            steps += 1;
-            damping_left = damping_left.saturating_sub(1);
-            traj.push(t, &x, &v);
-
-            let _ = crossed;
-
-            let before = events_applied;
-            if let Some(bad) = fire(
-                system,
-                &events,
-                &mut next_event,
-                t,
-                &mut x,
-                &mut v,
-                &mut solver,
-                &mut ws,
-                &mut traj,
-                &mut warnings,
-                &mut events_applied,
-            ) {
-                status = bad;
-                break;
-            }
-            if events_applied > before {
-                damping_left = opts.damping_steps;
-            }
-
-            // One pass, after everything that could move a watched quantity has
-            // moved. A condition that has just begun to hold starts its relay's
-            // delay — at the located crossing when the step was shortened onto
-            // one, and at the event's own instant when an event caused it.
-            for (i, relay) in relays.iter().enumerate() {
-                if spent[i] {
-                    continue;
-                }
-                let Some(value) = system.watched(relay.watch, &x, &v, &reference) else {
-                    continue;
-                };
-                let now = relay.trigger.holds(value);
-                if now && !holding[i] && !pending.iter().any(|p| p.relay == i) {
-                    pending.push(Pending {
-                        relay: i,
-                        crossed_at: t,
-                        fires_at: t + relay.delay,
-                    });
-                }
-                holding[i] = now;
-            }
-            // A relay whose condition stops holding **resets and forgets**.
-            // That is the difference between a relay and a stopwatch, and it is
-            // what makes a fault cleared in time not trip anything.
-            pending.retain(|p| holding[p.relay]);
-
-            // Anything whose delay has elapsed acts now.
-            let mut due: Vec<(usize, f64)> = Vec::new();
-            pending.retain(|p| {
-                if p.fires_at <= t + eps {
-                    due.push((p.relay, p.crossed_at));
-                    false
-                } else {
-                    true
-                }
-            });
-            let mut halted = false;
-            for (i, crossed_at) in due {
-                let relay = &relays[i];
-                match apply(system, relay.action) {
-                    Ok(()) => {
-                        system.reassemble();
-                        let x_frozen = x.clone();
-                        let zero = vec![0.0; x.len()];
-                        system.latch(&x, &v);
-                        if !matches!(
-                            newton(
-                                system,
-                                &mut solver,
-                                &mut ws,
-                                &x_frozen,
-                                &zero,
-                                &mut x,
-                                &mut v,
-                                0.0,
-                                0.0,
-                                true,
-                                opts.tol,
-                                opts.max_newton,
-                            ),
-                            StepOutcome::Converged { .. }
-                        ) {
-                            status = DynamicsStatus::NewtonFailed { time: t };
-                            halted = true;
-                            break;
-                        }
-                        traj.push(t, &x, &v);
-                        relay_actions.push(RelayAction {
-                            id: relay.id.clone(),
-                            crossed_at,
-                            fired_at: t,
-                            action: relay.action,
-                        });
-                        damping_left = opts.damping_steps;
-                        for island in system.dead_islands() {
-                            let warning = DynamicsWarning::DeadIsland {
-                                buses: island,
-                                time: t,
-                            };
-                            if !warnings.contains(&warning) {
-                                warnings.push(warning);
-                            }
-                        }
-                    }
-                    Err(error) => warnings.push(DynamicsWarning::Skipped { time: t, error }),
-                }
-                if !relay.repeating {
-                    spent[i] = true;
-                }
-            }
-            if halted {
-                break;
-            }
-        }
+        Ok(any)
     }
 
-    system.x0 = x;
-    system.v0 = v;
-    DynamicsReport {
-        trajectory: traj,
-        status,
-        steps,
-        newton_iterations: ws.newton_iterations,
-        events_applied,
-        warnings,
-        relay_actions,
+    /// The next instant the run must land on exactly, if it is within a step of `h`: a
+    /// scheduled event, or a relay whose delay expires. Both are times by the time they get
+    /// here — locating a relay's *crossing* is what turned its trigger into one.
+    fn next_stop(&self, mut h: f64) -> (f64, Option<f64>) {
+        let mut snap = None;
+        let scheduled = self.events.get(self.next_event).map(|e| e.time);
+        for stop in scheduled
+            .into_iter()
+            .chain(self.pending.iter().map(|p| p.fires_at))
+        {
+            let dt = stop - self.t;
+            if dt > self.eps && dt < h {
+                h = dt;
+                snap = Some(stop);
+            }
+        }
+        (h, snap)
+    }
+
+    /// One step, and the events and relays at its end.
+    fn step(&mut self) -> Result<(), DynamicsStatus> {
+        let (mut h, mut snap) = self.next_stop(self.opts.step.min(self.opts.end_time - self.t));
+        let rule = if self.damping_left > 0 {
+            Rule::BackwardEuler
+        } else {
+            Rule::Trapezoidal
+        };
+        let coefficients = rule.coefficients();
+
+        let system: &DynamicSystem = self.system.borrow();
+        // Which limits hold, for this whole step. Fixing the active set here is what keeps the
+        // step's residual smooth; see `DynamicSystem::latch`.
+        system.latch(&self.x, &self.v);
+        // Derivatives at the start of the step. Trapezoidal needs them; backward Euler
+        // multiplies them by zero, and computing them anyway keeps one code path.
+        system.derivatives_at(&self.x, &self.v, &mut self.f0);
+        self.x_prev.copy_from_slice(&self.x);
+        self.v_prev.copy_from_slice(&self.v);
+
+        let time = self.t + h;
+        match self.attempt(h, coefficients) {
+            StepOutcome::Converged { .. } => {}
+            StepOutcome::NotConverged => {
+                return Err(self.back(DynamicsStatus::NewtonFailed { time }));
+            }
+            StepOutcome::Singular => return Err(self.back(DynamicsStatus::Singular { time })),
+        }
+        if let Some(theta) = self.locate_crossing(h, coefficients) {
+            h *= theta;
+            snap = None;
+            if !matches!(self.attempt(h, coefficients), StepOutcome::Converged { .. }) {
+                let time = self.t + h;
+                return Err(self.back(DynamicsStatus::NewtonFailed { time }));
+            }
+        }
+
+        // Non-windup limits hold a state at its boundary; the step that crosses one can still
+        // carry it past, so it goes back before anything reads it.
+        let system: &DynamicSystem = self.system.borrow();
+        system.project(&mut self.x);
+
+        // Snapped rather than accumulated, so an event time is hit exactly however many steps
+        // preceded it.
+        self.t = snap.unwrap_or(self.t + h);
+        self.steps += 1;
+        self.damping_left = self.damping_left.saturating_sub(1);
+        let eps = self.eps;
+        let stops = self.event_due()
+            || self.pending.iter().any(|p| p.fires_at <= self.t + eps)
+            || self.t >= self.opts.end_time - eps;
+        self.keep(stops);
+
+        if self.fire()? {
+            self.damping_left = self.opts.damping_steps;
+        }
+        self.arm_relays();
+        self.fire_relays()?;
+        self.check_step()
+    }
+
+    /// Puts a step that failed back to where it began, so that the run ends at a point that
+    /// was accepted.
+    fn back(&mut self, status: DynamicsStatus) -> DynamicsStatus {
+        self.x.copy_from_slice(&self.x_prev);
+        self.v.copy_from_slice(&self.v_prev);
+        status
+    }
+
+    /// Whether any relay's condition begins holding inside the step of `h` just attempted, and
+    /// at which fraction of it.
+    ///
+    /// If so, the step is *shortened onto the crossing* rather than accepted past it — the delay
+    /// is measured from that instant, so rounding it to a step boundary would be rounding the
+    /// trip time.
+    fn locate_crossing(&mut self, h: f64, coefficients: (f64, f64)) -> Option<f64> {
+        let mut first: Option<f64> = None;
+        for i in 0..self.opts.relays.len() {
+            if self.spent[i] || self.holding[i] || self.pending.iter().any(|p| p.relay == i) {
+                continue;
+            }
+            let (watch, trigger) = (self.opts.relays[i].watch, self.opts.relays[i].trigger);
+            let before = self.watched(watch, &self.x_prev, &self.v_prev);
+            let after = self.watched(watch, &self.x, &self.v);
+            if !trigger.holds(after) || trigger.holds(before) {
+                continue;
+            }
+            // Illinois on the step fraction: the same locator `continuation` uses to find a
+            // Q-limit along its curve.
+            let mut bracket = crate::roots::Illinois {
+                lo: 0.0,
+                hi: 1.0,
+                f_lo: trigger.residual(before),
+                f_hi: trigger.residual(after),
+            };
+            for _ in 0..24 {
+                if bracket.width() * h < 1e-9 {
+                    break;
+                }
+                let theta = bracket.next();
+                let outcome = self.attempt(theta * h, coefficients);
+                if !matches!(outcome, StepOutcome::Converged { .. }) {
+                    break;
+                }
+                let value = self.watched(watch, &self.x, &self.v);
+                bracket.update(theta, trigger.residual(value));
+            }
+            let theta = bracket.hi.clamp(1e-9, 1.0);
+            if first.is_none_or(|best| theta < best) {
+                first = Some(theta);
+            }
+        }
+        first
+    }
+
+    fn watched(&self, watch: Watch, x: &[f64], v: &[Complex<f64>]) -> f64 {
+        let system: &DynamicSystem = self.system.borrow();
+        system.watched(watch, x, v, &self.reference).unwrap_or(0.0)
+    }
+
+    /// One pass, after everything that could move a watched quantity has moved. A condition
+    /// that has just begun to hold starts its relay's delay — at the located crossing when the
+    /// step was shortened onto one, and at the event's own instant when an event caused it.
+    fn arm_relays(&mut self) {
+        for (i, relay) in self.opts.relays.iter().enumerate() {
+            if self.spent[i] {
+                continue;
+            }
+            let system: &DynamicSystem = self.system.borrow();
+            let Some(value) = system.watched(relay.watch, &self.x, &self.v, &self.reference) else {
+                continue;
+            };
+            let now = relay.trigger.holds(value);
+            if now && !self.holding[i] && !self.pending.iter().any(|p| p.relay == i) {
+                self.pending.push(Pending {
+                    relay: i,
+                    crossed_at: self.t,
+                    fires_at: self.t + relay.delay,
+                });
+            }
+            self.holding[i] = now;
+        }
+        // A relay whose condition stops holding **resets and forgets**. That is the difference
+        // between a relay and a stopwatch, and it is what makes a fault cleared in time not trip
+        // anything.
+        let holding = &self.holding;
+        self.pending.retain(|p| holding[p.relay]);
+    }
+
+    /// Anything whose delay has elapsed acts now.
+    fn fire_relays(&mut self) -> Result<(), DynamicsStatus> {
+        let now = self.t + self.eps;
+        let (due, waiting): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|p| p.fires_at <= now);
+        self.pending = waiting;
+        for p in due {
+            let relay = &self.opts.relays[p.relay];
+            let (id, action, repeating) = (relay.id.clone(), relay.action, relay.repeating);
+            match apply(self.system.borrow_mut(), action) {
+                Ok(()) => {
+                    self.resettle()?;
+                    self.relay_actions.push(RelayAction {
+                        id,
+                        crossed_at: p.crossed_at,
+                        fired_at: self.t,
+                        action,
+                    });
+                    self.damping_left = self.opts.damping_steps;
+                }
+                Err(error) => self.warnings.push(DynamicsWarning::Skipped {
+                    time: self.t,
+                    error,
+                }),
+            }
+            if !repeating {
+                self.spent[p.relay] = true;
+            }
+        }
+        Ok(())
     }
 }
 
