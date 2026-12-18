@@ -2782,6 +2782,11 @@ pub struct DynamicsResult {
     /// time is **located** inside the step, not rounded to its boundary.
     #[pyo3(get)]
     relay_actions: Vec<(String, f64, f64)>,
+    /// The first machine to fall out of step, `(id, time, angle)`, or `None` if they all stay
+    /// in. The angle is from the infinite bus of its island or, without one, from the centre of
+    /// inertia, in radians.
+    #[pyo3(get)]
+    loss_of_synchronism: Option<(String, f64, f64)>,
     #[pyo3(get)]
     time: Vec<f64>,
     #[pyo3(get)]
@@ -2936,6 +2941,7 @@ fn dynamics(
             events: schedule,
             relays: protection,
             backend,
+            ..Default::default()
         },
     );
 
@@ -2943,6 +2949,8 @@ fn dynamics(
         DynamicsStatus::Completed => "completed".to_string(),
         DynamicsStatus::NewtonFailed { time } => format!("newton_failed at {time}"),
         DynamicsStatus::Singular { time } => format!("singular at {time}"),
+        DynamicsStatus::LostSynchronism { time } => format!("lost_synchronism at {time}"),
+        DynamicsStatus::Stopped { time } => format!("stopped at {time}"),
     };
     Ok(DynamicsResult {
         status,
@@ -2955,6 +2963,9 @@ fn dynamics(
             .iter()
             .map(|a| (a.id.clone(), a.crossed_at, a.fired_at))
             .collect(),
+        loss_of_synchronism: report
+            .loss_of_synchronism
+            .map(|l| (system.device_id(l.unit).to_string(), l.time, l.angle)),
         time: report.trajectory.time,
         names: report.trajectory.names,
         rows: report.trajectory.rows,

@@ -39,6 +39,9 @@ mod cgmes_area_test;
 #[cfg(feature = "cgmes")]
 #[path = "cgmes_dispatch_test.rs"]
 mod cgmes_dispatch_test;
+#[cfg(all(feature = "cgmes", feature = "dynamics"))]
+#[path = "cgmes_dynamics_test.rs"]
+mod cgmes_dynamics_test;
 #[cfg(feature = "cgmes")]
 #[path = "cgmes_fullgrid_test.rs"]
 mod cgmes_fullgrid_test;
@@ -161,6 +164,9 @@ mod dynamics_reference_test;
 #[cfg(feature = "dynamics")]
 #[path = "dynamics_relay_test.rs"]
 mod dynamics_relay_test;
+#[cfg(feature = "dynamics")]
+#[path = "dynamics_simulation_test.rs"]
+mod dynamics_simulation_test;
 #[cfg(feature = "smallsignal-arpack")]
 #[path = "dynamics_smallsignal_arpack_test.rs"]
 mod dynamics_smallsignal_arpack_test;

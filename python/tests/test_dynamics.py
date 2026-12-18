@@ -335,3 +335,19 @@ def test_small_signal_reports_parameter_sensitivities():
     assert weighted == sorted(weighted, reverse=True)
 
     assert "ModeSensitivity" in repr(result.sensitivities[0])
+
+
+def test_the_result_says_which_machine_falls_out_of_step():
+    def fault(clear):
+        return [
+            {"kind": "bus_fault", "t": 1.0, "bus": 1},
+            {"kind": "clear_fault", "t": clear, "bus": 1},
+        ]
+
+    held = gridoxide.dynamics(str(CASE), stop=3.0, events=fault(1.05))
+    assert held.loss_of_synchronism is None
+    lost = gridoxide.dynamics(str(CASE), stop=3.0, events=fault(2.0))
+    machine, time, angle = lost.loss_of_synchronism
+    assert lost.names[0].startswith(machine + ".")
+    assert 1.0 < time < 3.0
+    assert abs(angle) > 3.14

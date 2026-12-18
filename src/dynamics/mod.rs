@@ -65,6 +65,7 @@ pub mod json;
 pub mod models;
 pub mod shift;
 pub mod smallsignal;
+pub mod watch;
 
 use num_complex::Complex;
 
@@ -81,7 +82,9 @@ pub use events::{
     DynamicsWarning, Event, EventError, EventKind, Relay, RelayAction, Trigger, Watch,
 };
 pub use init::{BuildError, DeviceSpec, SystemSpec, build};
+pub use integrator::Simulation;
 pub use json::{DynamicsData, DynamicsDocument, DynamicsError};
+pub use watch::{LossOfSynchronism, Quantity, Recording};
 
 /// What a run needs to know.
 #[derive(Clone, Debug)]
@@ -112,6 +115,10 @@ pub struct DynamicsOptions {
     /// Their trip times are found rather than read, so they need no place in
     /// the schedule above. See [`Relay`].
     pub relays: Vec<events::Relay>,
+    /// Ends the run when a machine falls out of step, with
+    /// [`DynamicsStatus::LostSynchronism`]. Off, the run goes on and the report says which and
+    /// when all the same.
+    pub stop_out_of_step: bool,
     /// Which sparse-LU backend solves each step.
     ///
     /// [`JacobianBackend::Block`] is refused: it assumes a uniform 2×2 block
@@ -131,6 +138,7 @@ impl Default for DynamicsOptions {
             damping_steps: 2,
             events: Vec::new(),
             relays: Vec::new(),
+            stop_out_of_step: false,
             backend: JacobianBackend::default(),
         }
     }
@@ -149,6 +157,11 @@ pub enum DynamicsStatus {
     /// The Jacobian was singular. An island with no voltage reference does
     /// this, as does a bus with no admittance at all.
     Singular { time: f64 },
+    /// A machine fell out of step, and
+    /// [`stop_out_of_step`](DynamicsOptions::stop_out_of_step) was set.
+    LostSynchronism { time: f64 },
+    /// Left before its end, by [`Simulation::finish`].
+    Stopped { time: f64 },
 }
 
 /// The recorded trajectory: one row of observables per time point.
@@ -201,8 +214,16 @@ impl Trajectory {
 /// A run's outcome.
 #[derive(Clone, Debug)]
 pub struct DynamicsReport {
+    /// Everything at every step: of [`run_dynamics`], and of a [`Simulation`] that was told to
+    /// keep it. Else empty.
     pub trajectory: Trajectory,
+    /// What a [`Simulation`] was asked to record.
+    pub recordings: Vec<Recording>,
     pub status: DynamicsStatus,
+    /// The first machine to fall out of step: more than half a turn from the infinite bus of
+    /// its island or, where there is none, from another machine, and then the one of the island
+    /// farthest from the centre of inertia.
+    pub loss_of_synchronism: Option<LossOfSynchronism>,
     /// Steps actually taken.
     pub steps: usize,
     /// Newton iterations summed over every step — the cost measure worth
@@ -267,6 +288,11 @@ impl std::fmt::Debug for DynamicSystem {
 impl DynamicSystem {
     pub fn n_bus(&self) -> usize {
         self.v0.len()
+    }
+
+    /// The id of device `d`, in the order of [`SystemSpec::devices`].
+    pub fn device_id(&self, d: usize) -> &str {
+        &self.ids[d]
     }
 
     pub fn n_states(&self) -> usize {
@@ -473,8 +499,8 @@ pub fn settle(system: &mut DynamicSystem, opts: &DynamicsOptions) -> integrator:
 
 /// Integrates `system` from its current state to `opts.end_time`.
 ///
-/// The system is advanced in place, so a caller can run in segments — which is
-/// what event handling does.
+/// The system is advanced in place, and each call is a run of its own, with its
+/// clock from zero. To follow one run, or leave it early, use [`Simulation`].
 pub fn run_dynamics(system: &mut DynamicSystem, opts: &DynamicsOptions) -> DynamicsReport {
     integrator::integrate(system, opts)
 }

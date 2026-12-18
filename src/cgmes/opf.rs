@@ -35,8 +35,9 @@ use crate::opf::model::CostCurve;
 use crate::types::{BusType, Line, Transformer};
 
 use super::{
-    CgmesError, CgmesNetwork, CgmesTopologyMode, CimDataset, Element, GetI64, by_type,
-    cgmes_operational_limits, cgmes_to_network_with, equipment_in_service, own, sorted_mrids,
+    CgmesError, CgmesNetwork, CgmesTopologyMode, CimDataset, Element, by_type,
+    cgmes_operational_limits, cgmes_to_network_with, equipment_in_service, equipment_terminals,
+    own, sorted_mrids,
 };
 
 /// How [`cgmes_to_opf`] reads a model.
@@ -659,28 +660,6 @@ fn regulates_voltage(ds: &CimDataset, element: &Element) -> bool {
                         .get_ref("RegulatingControl.mode")
                         .is_some_and(|m| m.ends_with(".voltage"))
             })
-}
-
-/// Each equipment's terminals in `sequenceNumber` order.
-fn equipment_terminals(ds: &CimDataset) -> HashMap<&str, Vec<&str>> {
-    let mut by_equipment: HashMap<&str, Vec<(i64, &str)>> = HashMap::new();
-    for mrid in by_type(ds, "Terminal") {
-        if let Some(t) = super::get(ds, mrid, "Terminal")
-            && let Some(equipment) = t.get_ref("Terminal.ConductingEquipment")
-        {
-            by_equipment
-                .entry(equipment)
-                .or_default()
-                .push((t.get_i64("ACDCTerminal.sequenceNumber").unwrap_or(1), mrid));
-        }
-    }
-    by_equipment
-        .into_iter()
-        .map(|(equipment, mut terminals)| {
-            terminals.sort();
-            (equipment, terminals.into_iter().map(|(_, t)| t).collect())
-        })
-        .collect()
 }
 
 /// The tightest bounds found for one bus, kV.

@@ -415,6 +415,10 @@ impl DynamicModel for GeneratingUnit {
         Some(self.omega_col)
     }
 
+    fn inertia(&self) -> Option<f64> {
+        Some(self.machine.inertia())
+    }
+
     fn latch(&self, x: &[f64], v: Complex<f64>) {
         let sig = self.signals(x, v);
         if let Some(c) = &self.avr {

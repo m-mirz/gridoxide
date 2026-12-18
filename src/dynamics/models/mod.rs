@@ -216,6 +216,12 @@ pub trait DynamicModel: std::fmt::Debug {
         None
     }
 
+    /// The inertia constant `H` on the **network** base, seconds, for a device with a rotor.
+    /// What a centre of inertia weighs it by.
+    fn inertia(&self) -> Option<f64> {
+        None
+    }
+
     /// Parameters an eigenvalue sensitivity may be taken with respect to.
     ///
     /// See [`Machine::tunable`] for why the list is

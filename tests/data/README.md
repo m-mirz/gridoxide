@@ -10,6 +10,7 @@ need them opt in explicitly.
 | `benchmark-grids/` | submodule | ~5 MB |
 | `relicapgrid/` | submodule | ~30 MB |
 | `pgm/` | committed | ~3.5 MB |
+| `dynamics/` | committed | ~150 KB |
 
 The OPF tests use the pglib-opf cases in `benchmark-grids/pglib/`. The Rust
 tests read JSON rather than MATLAB, so `pglib_opf.py` converts them with

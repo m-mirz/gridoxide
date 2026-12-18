@@ -1,10 +1,10 @@
-# Kundur's Example 13.2, Against Dynawo
+# Validation Against Dynawo and ANDES
 
 Every other check in this module is self-supporting: a closed form, an identity, a reduction, an
 oracle. Those catch a great deal, but there is one thing they cannot catch — a formulation that is
 internally consistent and physically wrong. For that you need a second implementation.
 
-## The case, and why this one
+## Kundur's Example 13.2: the case, and why this one
 
 Kundur's *Power System Stability and Control* Example 13.2, as
 [Dynawo](https://github.com/dynawo/dynawo) ships it: a sixth-order machine with **no regulators**, an
@@ -107,11 +107,19 @@ all, is derived from the power form. A run that wants Dynawo's answer asks for D
 This is what an external gate is for: a difference invisible to every self-consistency check,
 because both formulations are internally perfect.
 
-## What is not yet done
+## The two-area system, against ANDES
 
-A second external reference. ANDES is installed and its power flow reproduces the case — once its
-lines are given matching `Vn1`/`Vn2`, since it defaults them to 110 kV and silently rescales every
-impedance — but its own initialization then fails on the hand-built case, with residuals of 0.16 in
-the bus-3 angle equation, and the machine loses synchronism where both other tools keep it. That is
-a setup problem rather than a finding, and it is recorded as outstanding rather than reported as a
-result.
+Kundur's two-area system is the second external reference: eleven buses and four classical machines
+at 60 Hz, read from CGMES with a DY profile (`tests/data/benchmark-grids/cgmes-dynamics/two_area`).
+A fault at the middle bus is cleared after 100 ms by tripping one of the two lines to the second
+area, and the machines swing for ten seconds. Largest differences from ANDES 2.0.0, every 50 ms:
+
+| | difference |
+|---|---|
+| Rotor angles | 1.2e-4 rad |
+| Rotor speeds | 1.9e-6 |
+| Bus voltages | 7.3e-6 |
+
+ANDES's own angles move by 3e-5 rad when its step is halved. It writes the swing equation in power
+and leaves the rotor speed out of the stator equations, so this is the approximate form above, which
+Dynawo's is not.
