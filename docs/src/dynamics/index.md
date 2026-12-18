@@ -126,11 +126,11 @@ also say which machine parameter moves a mode, and by how much.
 
 | | |
 |---|---|
-| Machines | classical (2nd order), transient (4th), salient-pole (5th), subtransient (6th) |
+| Machines | classical (2nd order), transient (4th), salient-pole (5th), subtransient (6th); the last two with saturation as Dynawo states it |
 | Excitation | `SEXS`, and a purely proportional regulator |
 | Governors | `TGOV1`, and a purely proportional governor |
 | Stabilizers | washout plus two lead-lag stages |
-| Loads | constant admittance by default; ZIP with a low-voltage cutoff on request |
+| Loads | constant admittance by default; ZIP or an exponent each for P and Q, with a low-voltage cutoff, on request |
 | Limits | non-windup on the exciter's field voltage and the governor's valve position, a rate limit on the valve's travel, a clamp on the stabilizer's output |
 | Events | bus faults, clearings, branch trip and close, unit trip and close, load steps |
 | Protection | relays on bus voltage, machine speed or angle excursion, with a delay and a located crossing |
@@ -138,8 +138,8 @@ also say which machine parameter moves a mode, and by how much.
 
 Deliberately **not** implemented, each for a stated reason:
 
-- **Saturation.** PSS/E states it as two points on a curve, Dynawo as an exponential characteristic,
-  and the two are not convertible without committing to a shape. Both readers parse it, neither
-  uses it, and both report a nonzero value rather than dropping it silently.
+- **Saturation as PSS/E and CGMES state it**, as two points on a curve. It is not convertible to
+  Dynawo's exponential characteristic without committing to a shape, so those readers report a
+  nonzero value rather than dropping it silently.
 - **Valve rate limits** on a governor. Position limits are implemented; a rate limit constrains a
   derivative rather than a state, which is a different piece of machinery.

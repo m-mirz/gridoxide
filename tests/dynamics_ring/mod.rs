@@ -115,6 +115,7 @@ pub fn ring(n_bus: usize, spread: f64) -> DynamicsDocument {
                     rate: Limits::NONE,
                 })),
                 pss: None,
+                step_up: None,
             });
         }
     }

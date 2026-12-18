@@ -34,6 +34,6 @@ corpus (sparse clone, 25 MB, no Dynawo install). Its 74 `.dyd` cases use
 - Converter-interfaced generation (IEC/WECC wind, PV, BESS, grid-forming):
   the largest block in the corpus. It is a different device class and
   needs a plan of its own.
-- `LoadAlphaBeta` and `LoadAlphaBetaRestorative` loads.
+- `LoadAlphaBetaRestorative` loads.
 - Current-limit, under-voltage and tap-changer-blocking automatons.
-- Saturation.
+- Saturation as PSS/E and CGMES state it, `S(1.0)` and `S(1.2)`.

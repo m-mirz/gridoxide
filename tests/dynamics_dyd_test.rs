@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use gridoxide::dynamics::dyd::{self, DydError, DydWarning};
-use gridoxide::dynamics::json::{AvrSpec, GovSpec, MachineSpec};
+use gridoxide::dynamics::json::{AvrSpec, GovSpec, MachineSpec, StepUp};
 
 const DIR: &str = "tests/data/benchmark-grids/dynawo/ieee14";
 
@@ -126,7 +126,8 @@ fn a_four_windings_generator_maps_onto_the_subtransient_machine() {
         .find(|u| u.id == "GEN____1_SM")
         .expect("mapped");
     match g1.machine {
-        MachineSpec::GenRound(p) => {
+        MachineSpec::GenRoundSaturated(p) => {
+            let p = p.machine;
             assert_eq!(p.h, 5.4);
             assert_eq!(p.d, 0.0);
             assert_eq!(p.ra, 0.002796);
@@ -151,7 +152,7 @@ fn a_four_windings_generator_maps_onto_the_subtransient_machine() {
     // is a check on the mapping as much as on the data: swapping a transient
     // and a subtransient reactance would break it.
     let params = match g1.machine {
-        MachineSpec::GenRound(p) => p,
+        MachineSpec::GenRoundSaturated(p) => p.machine,
         _ => unreachable!(),
     };
     assert!(params.xl < params.xdpp);
@@ -223,11 +224,16 @@ fn both_generator_libraries_map() {
 
     let round = units
         .iter()
-        .filter(|u| matches!(u.machine, MachineSpec::GenRound(_)))
+        .filter(|u| matches!(u.machine, MachineSpec::GenRoundSaturated(_)))
         .count();
     let salient = units
         .iter()
-        .filter(|u| matches!(u.machine, MachineSpec::GenSalient(_)))
+        .filter(|u| {
+            matches!(
+                u.machine,
+                MachineSpec::GenSalient(_) | MachineSpec::GenSalientSaturated(_)
+            )
+        })
         .count();
     assert_eq!((round, salient), (3, 2));
 
@@ -237,7 +243,8 @@ fn both_generator_libraries_map() {
         .find(|u| u.id == "GEN____6_SM")
         .expect("mapped");
     match g6.machine {
-        MachineSpec::GenSalient(p) => {
+        MachineSpec::GenSalientSaturated(p) => {
+            let p = p.machine;
             assert_eq!(p.h, 4.975);
             assert_eq!(p.ra, 0.004);
             assert_eq!(p.xd, 0.75);
@@ -255,31 +262,50 @@ fn both_generator_libraries_map() {
     }
 }
 
-/// Saturation is stated as an exponential characteristic here and as a pair of
-/// points in PSS/E — two incompatible representations of the same physics, and
-/// a divergence between tools. Neither is
-/// modelled, and both are reported.
+/// Saturation, the step-up transformer and the limits all reach the models: the
+/// case states nothing about its generators that is dropped.
 #[test]
-fn saturation_and_limits_are_reported() {
+fn saturation_step_up_and_limits_are_read() {
     let (dyd, par) = documents();
+    let (units, warnings) = dyd::to_units(&dyd, &par, &bus_of(&dyd), 100.0).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    let unit = |id: &str| units.iter().find(|u| u.id == id).expect("mapped");
+    match unit("GEN____1_SM").machine {
+        MachineSpec::GenRoundSaturated(p) => {
+            let s = p.saturation;
+            assert_eq!((s.md, s.mq, s.nd, s.nq), (0.215, 0.215, 6.995, 6.995));
+            assert_eq!(p.machine.xd, 2.22, "the step-up is stated apart");
+        }
+        ref other => panic!("expected a saturating machine, got {other:?}"),
+    }
+    // Generator 8 states `md = 0`, and 6 has no transformer.
+    assert!(matches!(
+        unit("GEN____8_SM").machine,
+        MachineSpec::GenSalient(_)
+    ));
+    assert_eq!(unit("GEN____1_SM").step_up, Some(StepUp { r: 0.0, x: 0.1 }));
+    assert_eq!(unit("GEN____6_SM").step_up, None);
+}
+
+/// A step-up whose ratio is off nominal, or a field voltage in another per unit,
+/// is said rather than silently read as the usual one.
+#[test]
+fn what_is_not_read_of_a_generator_is_reported() {
+    let (dyd, mut par) = documents();
+    let set = par.sets.get_mut("Generator1").unwrap();
+    set.insert("generator_UNomHV".into(), "72.45".into());
+    set.insert("generator_ExcitationPu".into(), "2".into());
     let (_, warnings) = dyd::to_units(&dyd, &par, &bus_of(&dyd), 100.0).unwrap();
-
-    let saturation: Vec<&DydWarning> = warnings
-        .iter()
-        .filter(|w| matches!(w, DydWarning::SaturationIgnored { .. }))
-        .collect();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings.iter().any(
+        |w| matches!(w, DydWarning::RatioIgnored { ratio, .. } if (ratio - 1.05).abs() < 1e-12)
+    ));
     assert!(
-        !saturation.is_empty(),
-        "the vendored case states nonzero md/mq"
+        warnings
+            .iter()
+            .any(|w| matches!(w, DydWarning::FieldVoltageBase { base, .. } if *base == 2.0))
     );
-    assert!(saturation[0].to_string().contains("exponential saturation"));
-
-    // Limits are carried, not dropped, so nothing warns about them.
-    let limits = warnings
-        .iter()
-        .filter(|w| matches!(w, DydWarning::LimitsIgnored { .. }))
-        .count();
-    assert_eq!(limits, 0, "limits reach the models now");
 }
 
 /// A `staticId` with no bus is refused by name — the reader does not invent the
@@ -352,7 +378,7 @@ fn a_whole_case_loads_from_its_two_halves() {
         format!("{DIR}/IEEE14.iidm"),
         format!("{DIR}/IEEE14.dyd"),
         format!("{DIR}/IEEE14.par"),
-        50.0,
+        Default::default(),
     )
     .expect("the case loads");
 
@@ -370,21 +396,7 @@ fn a_whole_case_loads_from_its_two_halves() {
     );
     assert!(system.network_residual_norm() < 1e-11);
 
-    // What it cannot model, it names: saturation on every machine, and the
-    // tap-changing load models it treats as static.
-    // Four of the five machines state a nonzero saturation characteristic;
-    // `Generator8` states `md = 0`, so there is nothing to drop and nothing to
-    // warn about. Reporting only what was actually discarded is the point —
-    // a warning on a machine with no saturation would be noise a reader learns
-    // to ignore.
-    let saturation = warnings
-        .iter()
-        .filter(|w| matches!(w, DydWarning::SaturationIgnored { .. }))
-        .count();
-    assert_eq!(
-        saturation, 4,
-        "four of the five machines state nonzero saturation"
-    );
+    // What it cannot model, it names: the tap-changing loads it treats as static.
     let skipped: Vec<&DydWarning> = warnings
         .iter()
         .filter(|w| matches!(w, DydWarning::UnsupportedLib { .. }))
@@ -412,7 +424,7 @@ fn a_machine_sharing_its_bus_with_a_load_still_initializes() {
         format!("{DIR}/IEEE14.iidm"),
         format!("{DIR}/IEEE14.dyd"),
         format!("{DIR}/IEEE14.par"),
-        50.0,
+        Default::default(),
     )
     .unwrap();
 

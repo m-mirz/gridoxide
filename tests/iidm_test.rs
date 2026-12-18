@@ -563,6 +563,43 @@ const PHASE_STEPS: &str = r#"      <iidm:step rho="1.0" alpha="-5.0" r="0" x="0"
       <iidm:step rho="1.0" alpha="0.0" r="0" x="0" g="0" b="0"/>
       <iidm:step rho="1.0" alpha="5.0" r="0" x="0" g="0" b="0"/>"#;
 
+/// A ratio tap raises side 2, as IIDM has it, and a shunt bank is read from the
+/// schema that states its susceptance on the `shunt` element.
+///
+/// Dynawo's IEEE 14 has three transformers off nominal and one bank, and states
+/// the voltages its network solves to, so the file checks itself: with the taps
+/// the wrong way round buses are off by up to 3.5 %, without the bank by 1.8 %.
+/// The stated values are rounded, which is what the tolerance is for.
+#[test]
+fn ratio_taps_give_the_voltages_the_file_states() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/benchmark-grids/dynawo/ieee14_fault/IEEE14.iidm"
+    );
+    let net = iidm::read(path).unwrap();
+    let text = std::fs::read_to_string(path).unwrap();
+    let (solved, status) = solve_iidm(&net);
+    assert_eq!(status, SolveStatus::Converged);
+
+    let attribute = |line: &str, name: &str| -> String {
+        let from = line.find(&format!(" {name}=\"")).unwrap() + name.len() + 3;
+        line[from..from + line[from..].find('"').unwrap()].to_string()
+    };
+    let mut seen = 0;
+    for line in text.lines().filter(|l| l.contains("<iidm:bus ")) {
+        let id = attribute(line, "id");
+        let stated: f64 = attribute(line, "v").parse().unwrap();
+        let bus = net.bus_labels.iter().position(|l| *l == id).unwrap();
+        let got = solved.0[&id].0 * net.buses[bus].u_rated / 1e3;
+        assert!(
+            (got / stated - 1.0).abs() < 2e-3,
+            "{id}: {got:.3} kV against the file's {stated:.3}"
+        );
+        seen += 1;
+    }
+    assert_eq!(seen, 14);
+}
+
 /// A regulating `ratioTapChanger` becomes a voltage control, per-unit against
 /// the bus it holds. Until this was read, IIDM supplied the tap table and no
 /// statement of what it was for.

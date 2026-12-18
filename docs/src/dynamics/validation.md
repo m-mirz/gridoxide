@@ -107,6 +107,47 @@ all, is derived from the power form. A run that wants Dynawo's answer asks for D
 This is what an external gate is for: a difference invisible to every self-consistency check,
 because both formulations are internally perfect.
 
+## Two of Dynawo's fault cases, network and all
+
+Kundur's example was chosen for what it leaves out. Dynawo's `WSCC9_Fault` and `IEEE14_Fault` put it
+back: three and five machines with saturation, step-up transformers, regulators that reach their
+ceilings, and loads that follow the voltage by 1.5 and 2.5. Both are read from Dynawo's own files,
+and a bolted fault at bus 2 lasts 100 ms.
+
+The field voltage each machine starts at needs no solver. IEEE 14's five come within 2.3e-3 pu of
+the recorded ones, between 1.1 and 1.5 pu. Then the curves,
+at a step of 2 ms:
+
+| largest difference | WSCC 9 | IEEE 14 |
+|---|---|---|
+| Voltages during the fault | 6e-7 pu | 1.7e-4 pu |
+| Voltages in the second after it | 6e-4 pu | 5.8e-4 pu |
+| Voltages later | 1.3e-3 pu | 1.1e-3 pu |
+| Rotor speeds | 1.7e-4 pu | 6.0e-4 pu |
+
+WSCC 9's recording has the voltage of bus 2 and the speed of its generator; IEEE 14's has every bus
+and every machine.
+
+What each part of the model is worth, as the largest voltage difference after the fault is cleared
+when it alone is left out:
+
+| left out | WSCC 9 | IEEE 14 |
+|---|---|---|
+| nothing | 1.3e-3 | 1.1e-3 |
+| speed voltages | 2.6e-3 | 2.2e-3 |
+| the loads' exponents (2 and 2 instead) | 4.3e-3 | 1.1e-3 |
+| saturation | 1.7e-2 | 8.6e-3 |
+| step-up transformers | 6.2e-2 | 4.4e-2 |
+
+**What remains is mostly Dynawo's step.** Its solver ran at a tolerance of 1e-4, and its steps grow to
+65 ms by the fourth second. A second-order method at such steps stretches a 0.7 s swing by some 6 %,
+and that is how much slower the recorded swing of IEEE 14's generator 6 gets, at the same amplitude,
+while here it keeps its period. Quartering the step here moves none of the figures after the fault.
+
+The same comparison found two errors in how gridoxide read IIDM networks: a ratio tap changer was
+applied upside down, and a shunt bank in schema 1.0 was dropped. Neither showed in the power-flow
+gates, whose networks have ratio taps at nominal only and state their banks as later schemas do.
+
 ## The two-area system, against ANDES
 
 Kundur's two-area system is the second external reference: eleven buses and four classical machines

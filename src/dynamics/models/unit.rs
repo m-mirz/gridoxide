@@ -63,6 +63,10 @@ pub struct GeneratingUnit {
     e_fd0: f64,
     /// Mechanical power held constant when there is no governor.
     p_m0: f64,
+    /// What lies between the machine's stator, whose voltage the exciter reads,
+    /// and its bus; zero when the two are one. See
+    /// [`with_step_up`](Self::with_step_up).
+    step_up: Complex<f64>,
     names: Vec<&'static str>,
     n_m: usize,
     n_a: usize,
@@ -90,6 +94,8 @@ struct Scratch {
     pss_dfdx: Vec<f64>,
     pss_dfdu: Vec<f64>,
     pss_dydx: Vec<f64>,
+    /// The measured voltage's slope by each machine state.
+    dvt_dx: Vec<f64>,
 }
 
 /// The signals one forward pass over the graph produces.
@@ -133,6 +139,7 @@ impl GeneratingUnit {
             pss,
             e_fd0: 0.0,
             p_m0: 0.0,
+            step_up: Complex::new(0.0, 0.0),
             names,
             n_m,
             n_a,
@@ -155,14 +162,36 @@ impl GeneratingUnit {
                 pss_dfdx: vec![0.0; n_p * n_p],
                 pss_dfdu: vec![0.0; n_p],
                 pss_dydx: vec![0.0; n_p],
+                dvt_dx: vec![0.0; n_m],
             }),
         }
+    }
+
+    /// The exciter reads the voltage on the far side of `z`, per unit on the
+    /// network base: a machine modelled together with its step-up transformer
+    /// regulates its stator's voltage, not its bus's.
+    ///
+    /// Only the measurement moves here. The machine itself has to carry `z` in
+    /// its stator resistance and reactances already.
+    pub fn with_step_up(mut self, z: Complex<f64>) -> Self {
+        self.step_up = z;
+        self
+    }
+
+    /// The voltage the exciter reads.
+    fn measured(&self, x: &[f64], v: Complex<f64>) -> Complex<f64> {
+        if self.step_up.norm_sqr() == 0.0 {
+            return v;
+        }
+        let x = &x[..self.n_m];
+        let current = self.machine.injection(x, v) - self.machine.norton_admittance() * v;
+        v + self.step_up * current
     }
 
     /// One forward pass over the signal graph. Acyclic, so one pass suffices.
     fn signals(&self, x: &[f64], v: Complex<f64>) -> Signals {
         let d_omega = x[self.omega_col] - 1.0;
-        let v_t = v.norm();
+        let v_t = self.measured(x, v).norm();
 
         let v_s = match &self.pss {
             Some(c) => c.output(&x[self.off_p..self.off_p + self.n_p], d_omega),
@@ -283,11 +312,27 @@ impl DynamicModel for GeneratingUnit {
         // ∂|V|/∂V is the unit vector along V. At |V| = 0 it is undefined; zero
         // is the only finite choice, and a machine terminal at exactly zero
         // volts is already outside what any of these models describe.
-        let (dvt_re, dvt_im) = if sig.v_t > 0.0 {
+        let (mut dvt_re, mut dvt_im) = if sig.v_t > 0.0 {
             (v.re / sig.v_t, v.im / sig.v_t)
         } else {
             (0.0, 0.0)
         };
+        s.dvt_dx.fill(0.0);
+        if self.step_up.norm_sqr() > 0.0 && sig.v_t > 0.0 {
+            // Behind the step-up the voltage follows the current too, and so
+            // every state of the machine: d|u| = Re(conj(u)/|u|·du).
+            let along = self.measured(x, v).conj() / sig.v_t;
+            let m = &s.machine;
+            let (y, j) = (self.machine.norton_admittance(), Complex::new(0.0, 1.0));
+            let by_re = Complex::new(m.didv[0], m.didv[2]) - y;
+            let by_im = Complex::new(m.didv[1], m.didv[3]) - j * y;
+            dvt_re = (along * (1.0 + self.step_up * by_re)).re;
+            dvt_im = (along * (j + self.step_up * by_im)).re;
+            for k in 0..self.n_m {
+                let di = Complex::new(s.machine.didx[k], s.machine.didx[self.n_m + k]);
+                s.dvt_dx[k] = (along * self.step_up * di).re;
+            }
+        }
 
         // --- each control's own blocks and output sensitivities ---
         let mut dvs_du = 0.0;
@@ -349,7 +394,8 @@ impl DynamicModel for GeneratingUnit {
         // --- machine rows ---
         for i in 0..self.n_m {
             for j in 0..self.n_m {
-                out.dfdx[i * n + j] = s.machine.dfdx[i * self.n_m + j];
+                out.dfdx[i * n + j] =
+                    s.machine.dfdx[i * self.n_m + j] - s.machine.dfde[i] * defd_du * s.dvt_dx[j];
             }
             let (fe, fp) = (s.machine.dfde[i], s.machine.dfdp[i]);
             out.dfdx[i * n + self.omega_col] += fe * defd_dw + fp * dpm_du;
@@ -373,6 +419,9 @@ impl DynamicModel for GeneratingUnit {
                 out.dfdx[row * n + self.off_a + j] = s.avr_dfdx[i * self.n_a + j];
             }
             let fu = s.avr_dfdu[i];
+            for j in 0..self.n_m {
+                out.dfdx[row * n + j] = -fu * s.dvt_dx[j];
+            }
             out.dfdx[row * n + self.omega_col] += fu * dvs_du;
             for j in 0..self.n_p {
                 out.dfdx[row * n + self.off_p + j] += fu * s.pss_dydx[j];
@@ -462,7 +511,8 @@ impl DynamicModel for GeneratingUnit {
         }
         let mut avr_states = Vec::new();
         if let Some(c) = &mut self.avr {
-            avr_states = c.initialize(init.e_fd, -v.norm())?;
+            let v_t = (v + self.step_up * (s / v).conj()).norm();
+            avr_states = c.initialize(init.e_fd, -v_t)?;
         }
         let mut gov_states = Vec::new();
         if let Some(c) = &mut self.gov {

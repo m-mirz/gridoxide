@@ -10,7 +10,9 @@
 //!
 //! A constant-*power* load is the pessimistic end of the same axis, and real
 //! loads sit somewhere between. [`ZipLoad`] puts the choice in the caller's
-//! hands, as three fractions summing to one.
+//! hands, as three fractions summing to one. [`ExponentialLoad`] is the other
+//! common form: active and reactive power each as a power of the voltage, with
+//! exponents that need not be whole.
 //!
 //! # The low-voltage problem, and the cutoff
 //!
@@ -175,6 +177,100 @@ impl DynamicModel for ZipLoad {
         for k in 0..3 {
             self.s_conj[k] = (s * self.fractions[k]).conj();
         }
+        Ok(Vec::new())
+    }
+}
+
+/// A static load whose active and reactive power follow the voltage by an
+/// exponent each: `P = P₀(|V|/V₀)^α` and `Q = Q₀(|V|/V₀)^β`.
+///
+/// Dynawo's `LoadAlphaBeta`. Exponents of two, one and zero are constant
+/// impedance, current and power; `1.5` and `2.5`, say, are no mix of those.
+/// Below `cutoff` it is a constant impedance, as [`ZipLoad`] is and for the
+/// same reason.
+#[derive(Clone, Debug)]
+pub struct ExponentialLoad {
+    /// `(α, β)`.
+    exponents: [f64; 2],
+    cutoff: f64,
+    /// Latched at initialization: the reference voltage magnitude, and the
+    /// conjugated injection, active and reactive part apart.
+    v0: f64,
+    s_conj: [Complex<f64>; 2],
+}
+
+impl ExponentialLoad {
+    pub fn new(alpha: f64, beta: f64, cutoff: f64) -> Result<Self, InitError> {
+        if cutoff <= 0.0 {
+            return Err(InitError::NonPositiveParameter {
+                name: "load cutoff",
+                value: cutoff,
+            });
+        }
+        Ok(Self {
+            exponents: [alpha, beta],
+            cutoff,
+            v0: 1.0,
+            s_conj: [Complex::new(0.0, 0.0); 2],
+        })
+    }
+
+    /// Each part's current per unit of voltage and of injection,
+    /// `(m/V₀)^n/m²` with `m = max(|V|, cutoff)`, and its slope by `|V|`.
+    fn weights(&self, v_mag: f64) -> [(f64, f64); 2] {
+        let m = v_mag.max(self.cutoff);
+        self.exponents.map(|n| {
+            let w = (m / self.v0).powf(n) / (m * m);
+            let dw = if v_mag <= self.cutoff {
+                0.0
+            } else {
+                (n - 2.0) * w / m
+            };
+            (w, dw)
+        })
+    }
+}
+
+impl DynamicModel for ExponentialLoad {
+    fn n_states(&self) -> usize {
+        0
+    }
+
+    fn state_names(&self) -> &[&'static str] {
+        &NO_STATES
+    }
+
+    fn norton_admittance(&self) -> Option<Complex<f64>> {
+        // As for a ZipLoad: it is all in the injection.
+        None
+    }
+
+    fn derivatives(&self, _x: &[f64], _v: Complex<f64>, _out: &mut [f64]) {}
+
+    fn injection(&self, _x: &[f64], v: Complex<f64>) -> Complex<f64> {
+        let w = self.weights(v.norm());
+        (self.s_conj[0] * w[0].0 + self.s_conj[1] * w[1].0) * v
+    }
+
+    fn jacobian(&self, _x: &[f64], v: Complex<f64>, out: &mut ModelJacobian) {
+        let v_mag = v.norm();
+        let w = self.weights(v_mag);
+        let c = self.s_conj[0] * w[0].0 + self.s_conj[1] * w[1].0;
+        // At the origin the weights are constant, so the direction of |V|,
+        // undefined there, does not matter.
+        let dc = self.s_conj[0] * w[0].1 + self.s_conj[1] * w[1].1;
+        let towards = if v_mag > 0.0 { v / v_mag } else { v };
+        let d_re = c + v * dc * towards.re;
+        let d_im = c * Complex::new(0.0, 1.0) + v * dc * towards.im;
+        out.didv = [d_re.re, d_im.re, d_re.im, d_im.im];
+    }
+
+    fn initialize(&mut self, v: Complex<f64>, s: Complex<f64>) -> Result<Vec<f64>, InitError> {
+        self.v0 = v.norm();
+        if self.v0 == 0.0 {
+            return Err(InitError::ZeroTerminalVoltage);
+        }
+        self.s_conj = [Complex::new(s.re, 0.0), Complex::new(0.0, -s.im)];
         Ok(Vec::new())
     }
 }

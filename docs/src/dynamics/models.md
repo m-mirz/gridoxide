@@ -131,6 +131,29 @@ implementation artifact.
 **The cutoff changes answers.** It is a modelling parameter, not a numerical tolerance, and it
 should be reported alongside a result that depended on it.
 
+`ExponentialLoad` gives active and reactive power an exponent each, `P = P₀·(|V|/V₀)^α` and
+`Q = Q₀·(|V|/V₀)^β`, for laws that no mix of the three parts makes. Its cutoff works the same way.
+
+## Saturation
+
+`GenSaturated`, round-rotor or salient-pole, is the subtransient or the fifth-order machine with
+magnetizing reactances that fall as the iron saturates. Its characteristic is Dynawo's: a
+coefficient and an exponent per axis, `m_d = X_md/(1 + md·ψ^nd)` at an air-gap flux `ψ`, with the
+two axes blended by the direction of the flux.
+
+It is written in winding fluxes rather than in EMFs, because an EMF has the magnetizing reactance
+inside it. The flux sets the reactances that set the flux, so each evaluation solves two equations
+for it, and the Jacobian follows from the same two by the implicit function theorem. With a
+characteristic of zero it is the unsaturated machine to 1e-8 through a fault, and at no load its
+field voltage is the open-circuit characteristic itself.
+
+## A step-up transformer inside the unit
+
+A unit may state the transformer between its machine and its bus, for data whose network does not
+have it as a branch. Its impedance adds to the machine's stator, and the exciter reads the voltage
+on the machine's side. That second part matters as much as the first: behind 0.1 pu, a regulator
+holding the stator sees a fault at the bus as a much smaller drop.
+
 ## Limits, and why they are non-windup
 
 An exciter ceiling, a governor valve limit and a stabilizer output clamp are all implemented, and
@@ -166,8 +189,6 @@ decides whether a machine can arrest a frequency excursion at all.
 The two compose in one order and not the other. The rate limit clips the derivative first; the
 position limit then decides whether the valve may move at all. Reversing them would let a valve
 pinned at its ceiling still "travel" at its rate limit, which is nothing.
-
-What remains genuinely absent is saturation — see the readers.
 
 ## Every model is checked against an oracle
 

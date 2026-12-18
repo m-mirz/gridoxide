@@ -62,13 +62,25 @@
 //! ceiling stated in that base sound. The power pair is stated in MW and
 //! divides by the network base.
 //!
-//! # Saturation, again
+//! # The step-up transformer is inside the machine
 //!
-//! Dynawo states saturation as `generator_md`, `mq`, `nd`, `nq` — an
-//! exponential characteristic, and *not* PSS/E's `S(1.0)`/`S(1.2)` pair. Two
-//! incompatible representations of the same physics is precisely the
-//! reason neither reader picks one before a reference states saturation to
-//! compare against. Nonzero values are reported.
+//! A Dynawo generator carries its transformer as parameters, `generator_XTfPu`
+//! and its fellows, and attaches to the high-voltage bus. Its regulator reads
+//! the stator's voltage, on the other side. [`StepUp`] is exactly that. A ratio
+//! off nominal is not read, and reported.
+//!
+//! # Saturation
+//!
+//! Dynawo states it as `generator_md`, `mq`, `nd`, `nq`, the characteristic
+//! [`saturated`](crate::dynamics::models::saturated) implements. It is *not*
+//! PSS/E's `S(1.0)`/`S(1.2)` pair, which the `.dyr` reader still reports.
+//!
+//! # Loads
+//!
+//! `LoadAlphaBeta` is [`ExponentialLoad`](crate::dynamics::models::ExponentialLoad).
+//! Dynawo has no low-voltage cutoff on it, so the reader puts one where it
+//! decides nothing. Every other dynamic load is reported, and its static data
+//! stays in the network as a constant admittance.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -83,9 +95,10 @@ use crate::solver::SolveStatus;
 use crate::types::{Bus, Line, Transformer};
 
 use super::init::{DeviceSpec, SystemSpec, build};
-use super::json::{AvrSpec, GovSpec, MachineSpec, UnitSpec};
+use super::json::{AvrSpec, GovSpec, LoadSpec, MachineSpec, StepUp, UnitSpec};
 use super::models::Limits;
 use super::models::machine::{GenRoundParams, GenSalientParams};
+use super::models::saturated::{GenRoundSaturatedParams, GenSalientSaturatedParams, Saturation};
 
 /// One `blackBoxModel` entry.
 #[derive(Clone, Debug, PartialEq)]
@@ -211,15 +224,12 @@ impl std::error::Error for DydError {}
 pub enum DydWarning {
     /// A `lib` this reader does not implement.
     UnsupportedLib { id: String, lib: String },
-    /// A nonzero exponential saturation characteristic, which no model here
-    /// uses.
-    SaturationIgnored {
-        id: String,
-        md: f64,
-        mq: f64,
-        nd: f64,
-        nq: f64,
-    },
+    /// A step-up transformer whose ratio is not its base voltages' own. Its
+    /// impedance is kept.
+    RatioIgnored { id: String, ratio: f64 },
+    /// A field voltage stated in another per unit than the one giving nominal
+    /// voltage at no load, which the regulator's gain and limits are read in.
+    FieldVoltageBase { id: String, base: f64 },
     /// A limit this reader carries through but that the model does not use.
     /// Kept for anything that gains a limit the library still cannot represent.
     LimitsIgnored { id: String, detail: String },
@@ -231,10 +241,14 @@ impl std::fmt::Display for DydWarning {
             DydWarning::UnsupportedLib { id, lib } => {
                 write!(f, "{id}: `{lib}` is not implemented; skipped")
             }
-            DydWarning::SaturationIgnored { id, md, mq, nd, nq } => write!(
+            DydWarning::RatioIgnored { id, ratio } => write!(
                 f,
-                "{id}: exponential saturation (md = {md}, mq = {mq}, nd = {nd}, nq = {nq}) \
-                 is not modelled and was dropped"
+                "{id}: its step-up transformer's ratio of {ratio} per unit is taken as 1"
+            ),
+            DydWarning::FieldVoltageBase { id, base } => write!(
+                f,
+                "{id}: the field voltage's base (generator_ExcitationPu = {base}) is taken as the \
+                 no-load one"
             ),
             DydWarning::LimitsIgnored { id, detail } => {
                 write!(f, "{id}: {detail} is not modelled and was dropped")
@@ -462,8 +476,16 @@ pub fn to_units(
         // salient-pole rotor has no q-axis transient to have a time constant
         // for. That absence *is* the model, so the reader keys on the library
         // name rather than on which parameters happen to be present.
+        let number = |name: &str| par.number(&set, name).unwrap_or(0.0);
+        let saturation = Saturation {
+            md: number("generator_md"),
+            mq: number("generator_mq"),
+            nd: number("generator_nd"),
+            nq: number("generator_nq"),
+        };
+        let saturates = saturation.md != 0.0 || saturation.mq != 0.0;
         let machine = if is_three_windings(&model.lib) {
-            MachineSpec::GenSalient(GenSalientParams {
+            let machine = GenSalientParams {
                 h: g("generator_H")?,
                 d: g("generator_DPu")?,
                 ra: g("generator_RaPu")?,
@@ -477,9 +499,17 @@ pub fn to_units(
                 td0pp: g("generator_Tppd0")?,
                 tq0pp: g("generator_Tppq0")?,
                 mbase: g("generator_SNom")?,
-            })
+            };
+            if saturates {
+                MachineSpec::GenSalientSaturated(GenSalientSaturatedParams {
+                    machine,
+                    saturation,
+                })
+            } else {
+                MachineSpec::GenSalient(machine)
+            }
         } else {
-            MachineSpec::GenRound(GenRoundParams {
+            let machine = GenRoundParams {
                 h: g("generator_H")?,
                 d: g("generator_DPu")?,
                 ra: g("generator_RaPu")?,
@@ -495,27 +525,45 @@ pub fn to_units(
                 td0pp: g("generator_Tppd0")?,
                 tq0pp: g("generator_Tppq0")?,
                 mbase: g("generator_SNom")?,
-            })
+            };
+            if saturates {
+                MachineSpec::GenRoundSaturated(GenRoundSaturatedParams {
+                    machine,
+                    saturation,
+                })
+            } else {
+                MachineSpec::GenRound(machine)
+            }
         };
 
-        let (md, mq, nd, nq) = (
-            par.number(&set, "generator_md").unwrap_or(0.0),
-            par.number(&set, "generator_mq").unwrap_or(0.0),
-            par.number(&set, "generator_nd").unwrap_or(0.0),
-            par.number(&set, "generator_nq").unwrap_or(0.0),
-        );
-        if md != 0.0 || mq != 0.0 {
-            warnings.push(DydWarning::SaturationIgnored {
-                id: model.id.clone(),
-                md,
-                mq,
-                nd,
-                nq,
-            });
-        }
+        // Its impedance is on the transformer's own rating and the network side's
+        // base voltage; the machine wants it on the machine's.
+        let (r, x) = (number("generator_RTfPu"), number("generator_XTfPu"));
+        let step_up = if r > 0.0 || x > 0.0 {
+            let hv = g("generator_UNomHV")? / g("generator_UBaseHV")?;
+            let lv = g("generator_UNomLV")? / g("generator_UBaseLV")?;
+            if (hv / lv - 1.0).abs() > 1e-9 {
+                warnings.push(DydWarning::RatioIgnored {
+                    id: model.id.clone(),
+                    ratio: hv / lv,
+                });
+            }
+            let k = hv * hv * g("generator_SNom")? / g("generator_SnTfo")?;
+            Some(StepUp { r: r * k, x: x * k })
+        } else {
+            None
+        };
 
         let (mut avr, mut gov) = (None, None);
         if has_proportional_regulations(&model.lib) {
+            let base = par.number(&set, "generator_ExcitationPu");
+            if let Some(base) = base.filter(|b| *b != NO_LOAD_BASE) {
+                warnings.push(DydWarning::FieldVoltageBase {
+                    id: model.id.clone(),
+                    base,
+                });
+            }
+
             // The field-voltage ceiling is carried straight through: gridoxide's
             // own initialization reproduces Dynawo's `efdPu` exactly, so the two
             // agree on what a per-unit field voltage is. See
@@ -552,10 +600,88 @@ pub fn to_units(
             avr,
             gov,
             pss: None,
+            step_up,
         });
     }
 
     Ok((units, warnings))
+}
+
+/// `generator_ExcitationPu` for a field voltage of one per unit giving nominal
+/// voltage at no load, without saturation: the per unit used here.
+const NO_LOAD_BASE: f64 = 1.0;
+
+/// The voltage a `LoadAlphaBeta` becomes a constant impedance below, per unit.
+/// Dynawo has none; a bus this low is faulted, and what its load draws is
+/// nothing beside the fault.
+const LOAD_CUTOFF: f64 = 1e-3;
+
+/// The dynamic loads among `dyd`'s models, each at the bus of the static load it
+/// names. Their terminal power is the static load's.
+fn to_loads(
+    dyd: &DydDocument,
+    par: &ParDocument,
+    loads: &[StaticLoad],
+) -> Result<Vec<(LoadSpec, Complex<f64>)>, DydError> {
+    let mut out = Vec::new();
+    for model in dyd.models.iter().filter(|m| m.lib == LOAD_ALPHA_BETA) {
+        let id = model.id.clone();
+        let set = (model.par_id.clone()).ok_or(DydError::NoParameterSet { id: id.clone() })?;
+        if !par.sets.contains_key(&set) {
+            return Err(DydError::UnknownParameterSet { id, par_id: set });
+        }
+        let static_id = model.static_id.as_ref().unwrap_or(&model.id);
+        let Some(load) = loads.iter().find(|l| l.id == *static_id) else {
+            let static_id = static_id.clone();
+            return Err(DydError::UnknownStaticId { id, static_id });
+        };
+        let exponents = [
+            need(par, &id, &set, "load_alpha")?,
+            need(par, &id, &set, "load_beta")?,
+        ];
+        let spec = LoadSpec {
+            id,
+            bus: load.bus,
+            p: Some(load.s.re),
+            q: Some(load.s.im),
+            zip: None,
+            exponents: Some(exponents),
+            cutoff: LOAD_CUTOFF,
+        };
+        out.push((spec, load.s));
+    }
+    Ok(out)
+}
+
+const LOAD_ALPHA_BETA: &str = "LoadAlphaBeta";
+
+/// How to run a Dynawo case.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaseOptions {
+    /// Nominal frequency, Hz.
+    pub f_nom: f64,
+    /// Carry the rotor speed on the machines' speed-voltage terms, as Dynawo's
+    /// own machines always do. See
+    /// [`machine`](crate::dynamics::models::machine).
+    pub speed_voltages: bool,
+}
+
+impl Default for CaseOptions {
+    fn default() -> Self {
+        Self {
+            f_nom: 50.0,
+            speed_voltages: true,
+        }
+    }
+}
+
+/// A load as the static network states it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StaticLoad {
+    pub id: String,
+    pub bus: usize,
+    /// What it injects, per unit: negative for one that draws power.
+    pub s: Complex<f64>,
 }
 
 /// The static network a Dynawo case's dynamic models attach to, in whatever
@@ -570,9 +696,9 @@ pub struct StaticNetwork<'a> {
     /// Generator id → its bus. The `staticId` on a `blackBoxModel` names a
     /// generator, not a bus, so this is the map a dynamic model is placed by.
     pub generators: HashMap<String, usize>,
-    /// Every stated load as `(bus, p + jq)`, per unit — what comes off a bus's
-    /// solved injection to leave its machine's.
-    pub loads: Vec<(usize, Complex<f64>)>,
+    /// Every stated load: what comes off a bus's solved injection to leave its
+    /// machine's.
+    pub loads: Vec<StaticLoad>,
 }
 
 /// Builds a system ready to integrate from a case's static network and its
@@ -601,14 +727,13 @@ pub struct StaticNetwork<'a> {
 ///
 /// # What is not carried over
 ///
-/// Tap changers, whose dynamics this library does not model, and saturation.
-/// A case that depends on either is known in advance to diverge — which is a
-/// better position than discovering it during a comparison.
+/// Tap changers, whose dynamics this library does not model. A case that depends
+/// on one is known in advance to diverge, and the warnings say so.
 pub fn case_from_network(
     network: &StaticNetwork,
     dyd: &DydDocument,
     par: &ParDocument,
-    f_nom: f64,
+    opts: CaseOptions,
 ) -> Result<(super::DynamicSystem, Vec<DydWarning>), DydError> {
     let (units, mut warnings) = to_units(dyd, par, &network.generators, network.base_mva)?;
 
@@ -620,7 +745,7 @@ pub fn case_from_network(
     for model in dyd
         .models
         .iter()
-        .filter(|m| m.static_id.is_some() && !is_generator(&m.lib))
+        .filter(|m| m.static_id.is_some() && !is_generator(&m.lib) && m.lib != LOAD_ALPHA_BETA)
     {
         warnings.push(DydWarning::UnsupportedLib {
             id: model.id.clone(),
@@ -653,9 +778,9 @@ pub fn case_from_network(
             .entry(unit.bus)
             .or_insert_with(|| Complex::new(p_calc[unit.bus], q_calc[unit.bus]));
     }
-    for &(bus, s) in &network.loads {
-        if let Some(share) = machine_share.get_mut(&bus) {
-            *share -= s;
+    for load in &network.loads {
+        if let Some(share) = machine_share.get_mut(&load.bus) {
+            *share -= load.s;
         }
     }
 
@@ -676,12 +801,21 @@ pub fn case_from_network(
     for unit in units {
         let model = unit
             .clone()
-            .into_model(network.base_mva, f_nom)
+            .into_model(network.base_mva, opts.f_nom, opts.speed_voltages)
             .map_err(|e| DydError::Build(e.to_string()))?;
         devices.push(DeviceSpec {
             id: unit.id.clone(),
             bus: unit.bus,
             s: machine_share[&unit.bus],
+            model,
+        });
+    }
+    for (load, s) in to_loads(dyd, par, &network.loads)? {
+        let model = load.build().map_err(|e| DydError::Build(e.to_string()))?;
+        devices.push(DeviceSpec {
+            id: load.id,
+            bus: load.bus,
+            s,
             model,
         });
     }

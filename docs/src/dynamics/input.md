@@ -50,6 +50,11 @@ time at all: see [Events and Discontinuities](./events.md).
 `speed_voltages` (default `false`) chooses the machine formulation for the whole case — see
 [The Model Library](./models.md).
 
+A load states either `zip` or `exponents`, the latter as `[α, β]` for active and reactive power. A
+unit may carry a `step_up` of `{ "r": 0.0, "x": 0.1 }`, per unit on its machine's rating. The
+machines `gen_round_saturated` and `gen_salient_saturated` take `md`, `mq`, `nd` and `nq` beside the
+parameters of the ones without.
+
 `fixed_buses` names buses held at constant voltage for the whole run — an infinite bus, represented
 *exactly* rather than approximated by a large inertia or a small source impedance. It is optional: a
 system with no fixed bus is perfectly well posed, since every machine's rotor angle is an absolute
@@ -104,6 +109,17 @@ salient-pole machine — its parameter set carries no `XpqPu` and no `Tpq0`, so 
 **library name** rather than on which parameters happen to be present, which is the difference
 between reading a model and guessing one from its data.
 
+Two things a generator's set states are easy to pass over, and neither shows as a missing parameter:
+
+- **Its step-up transformer**, `generator_RTfPu` and `generator_XTfPu`. Dynawo has it inside the
+  generator, so the network does not, and the regulator controls the voltage on the machine's side.
+  Only its nominal ratio is read; another one is reported.
+- **Its saturation**, `md`, `mq`, `nd` and `nq`, for which the machine is the saturating one.
+
+`LoadAlphaBeta` keeps its two exponents. Dynawo's has no low-voltage cutoff; one of 1e-3 pu is added
+here, below any voltage a fault leaves. The machines carry their [speed voltages](./validation.md)
+unless `CaseOptions` says otherwise, as Dynawo's always do.
+
 ### A whole case, in one call
 
 `iidm::dynamics::load_case` reads both halves together — the IIDM network through
@@ -126,7 +142,7 @@ self-consistent and therefore silent. **Two machines on one bus** is the case it
 their share of the bus's solved reactive power is genuinely not in the file, only the total is, so
 it is refused by name.
 
-Tap-changing load models, and anything else attached to a static element that is not a generator,
+Loads that restore themselves or sit behind a tap changer, and anything else attached to a static element that is not a generator,
 are treated as static and **named** — the network is right, but their dynamics are not there.
 
 **One conversion is inferred rather than read**, and is flagged in the source: `governor_KGover` is a
@@ -172,6 +188,6 @@ initialization reproduces Dynawo's `efdPu` exactly.
 
 PSS/E gives two points on a curve, `S(1.0)` and `S(1.2)`. Dynawo gives an exponential
 characteristic, `md`/`mq`/`nd`/`nq`. The two are not convertible without committing to a curve
-shape, and no model here implements saturation. Both readers parse it, neither uses it, and both
-**report a nonzero value** — because ignoring it changes answers, and a silent drop is exactly what
+shape. Dynawo's is the one [implemented](./models.md), so its reader uses it; the PSS/E and CGMES
+readers parse theirs and **report a nonzero value** — because ignoring it changes answers, and a silent drop is exactly what
 surfaces later as a small unexplained disagreement with a reference.

@@ -9,7 +9,8 @@ use num_complex::Complex;
 
 use crate::dynamics::DynamicSystem;
 use crate::dynamics::dyd::{
-    DydError, DydWarning, StaticNetwork, case_from_network, read_dyd, read_par,
+    CaseOptions, DydError, DydWarning, StaticLoad, StaticNetwork, case_from_network, read_dyd,
+    read_par,
 };
 
 /// Reads a whole Dynawo case — the IIDM network and the `.dyd`/`.par` pair —
@@ -23,7 +24,7 @@ pub fn load_case(
     iidm_path: impl AsRef<Path>,
     dyd_path: impl AsRef<Path>,
     par_path: impl AsRef<Path>,
-    f_nom: f64,
+    opts: CaseOptions,
 ) -> Result<(DynamicSystem, Vec<DydWarning>), DydError> {
     let network = super::read(iidm_path).map_err(|e| DydError::Iidm(e.to_string()))?;
     let dyd = read_dyd(dyd_path)?;
@@ -39,7 +40,11 @@ pub fn load_case(
         .injections
         .iter()
         .filter(|i| !i.generator)
-        .map(|i| (i.bus, Complex::new(i.p, i.q)))
+        .map(|i| StaticLoad {
+            id: i.id.clone(),
+            bus: i.bus,
+            s: Complex::new(i.p, i.q),
+        })
         .collect();
 
     case_from_network(
@@ -54,6 +59,6 @@ pub fn load_case(
         },
         &dyd,
         &par,
-        f_nom,
+        opts,
     )
 }

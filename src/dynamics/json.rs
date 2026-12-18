@@ -62,12 +62,13 @@ use super::events::{Event, EventKind, Relay};
 use super::init::{BuildError, DeviceSpec, SystemSpec, build};
 use super::models::avr::{Sexs, SexsParams, VrProportional};
 use super::models::gov::{GoverProportional, Tgov1, Tgov1Params};
-use super::models::load::ZipLoad;
+use super::models::load::{ExponentialLoad, ZipLoad};
 use super::models::machine::{
     GenCls, GenClsParams, GenRound, GenRoundParams, GenSalient, GenSalientParams, GenTransient,
     GenTransientParams, Machine,
 };
 use super::models::pss::{Stab1, Stab1Params};
+use super::models::saturated::{GenRoundSaturatedParams, GenSalientSaturatedParams, GenSaturated};
 use super::models::{Control, DynamicModel, GeneratingUnit, InitError, Limits};
 
 /// A network document that also carries dynamic data.
@@ -147,9 +148,25 @@ pub struct UnitSpec {
     pub gov: Option<GovSpec>,
     #[serde(default)]
     pub pss: Option<PssSpec>,
+    /// The transformer between the machine and its bus, where the network does
+    /// not have it as a branch of its own.
+    #[serde(default)]
+    pub step_up: Option<StepUp>,
 }
 
-/// A voltage-dependent load.
+/// A machine's step-up transformer: its series impedance, per unit on the
+/// machine's own MVA rating, at nominal ratio.
+///
+/// It adds to the machine's stator resistance and reactances, and puts the
+/// voltage the exciter reads on the machine's side of it.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+pub struct StepUp {
+    #[serde(default)]
+    pub r: f64,
+    pub x: f64,
+}
+
+/// A voltage-dependent load: either `zip` or `exponents`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct LoadSpec {
     pub id: String,
@@ -160,7 +177,11 @@ pub struct LoadSpec {
     pub q: Option<f64>,
     /// Constant-impedance, constant-current and constant-power fractions, in
     /// that order. Must sum to one.
-    pub zip: [f64; 3],
+    #[serde(default)]
+    pub zip: Option<[f64; 3]>,
+    /// The exponents active and reactive power follow the voltage by.
+    #[serde(default)]
+    pub exponents: Option<[f64; 2]>,
     #[serde(default = "default_cutoff")]
     pub cutoff: f64,
 }
@@ -174,6 +195,9 @@ pub enum MachineSpec {
     GenRound(GenRoundParams),
     /// Fifth order: a salient-pole machine, with one `q`-axis damper.
     GenSalient(GenSalientParams),
+    /// The two above with a saturation characteristic.
+    GenRoundSaturated(GenRoundSaturatedParams),
+    GenSalientSaturated(GenSalientSaturatedParams),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -364,6 +388,59 @@ pub fn parse(text: &str) -> Result<DynamicsDocument, DynamicsError> {
 }
 
 impl MachineSpec {
+    /// The machine with `by` added to its stator, and `by` on the network base.
+    fn behind(mut self, by: StepUp, s_base: f64) -> (Self, Complex<f64>) {
+        let StepUp { r, x } = by;
+        let round = |p: &mut GenRoundParams| {
+            p.ra += r;
+            for reactance in [
+                &mut p.xl,
+                &mut p.xd,
+                &mut p.xq,
+                &mut p.xdp,
+                &mut p.xqp,
+                &mut p.xdpp,
+                &mut p.xqpp,
+            ] {
+                *reactance += x;
+            }
+            p.mbase
+        };
+        let salient = |p: &mut GenSalientParams| {
+            p.ra += r;
+            for reactance in [
+                &mut p.xl,
+                &mut p.xd,
+                &mut p.xq,
+                &mut p.xdp,
+                &mut p.xdpp,
+                &mut p.xqpp,
+            ] {
+                *reactance += x;
+            }
+            p.mbase
+        };
+        let mbase = match &mut self {
+            MachineSpec::GenCls(p) => {
+                p.ra += r;
+                p.xdp += x;
+                p.mbase
+            }
+            MachineSpec::GenTransient(p) => {
+                p.ra += r;
+                for reactance in [&mut p.xd, &mut p.xq, &mut p.xdp, &mut p.xqp] {
+                    *reactance += x;
+                }
+                p.mbase
+            }
+            MachineSpec::GenRound(p) => round(p),
+            MachineSpec::GenSalient(p) => salient(p),
+            MachineSpec::GenRoundSaturated(p) => round(&mut p.machine),
+            MachineSpec::GenSalientSaturated(p) => salient(&mut p.machine),
+        };
+        (self, Complex::new(r, x) * s_base / mbase)
+    }
+
     pub(crate) fn build(
         self,
         s_base: f64,
@@ -383,6 +460,12 @@ impl MachineSpec {
             MachineSpec::GenSalient(p) => {
                 Box::new(GenSalient::new(p, s_base, f_nom)?.with_speed_voltages(speed_voltages))
             }
+            MachineSpec::GenRoundSaturated(p) => {
+                Box::new(GenSaturated::round(p, s_base, f_nom)?.with_speed_voltages(speed_voltages))
+            }
+            MachineSpec::GenSalientSaturated(p) => Box::new(
+                GenSaturated::salient(p, s_base, f_nom)?.with_speed_voltages(speed_voltages),
+            ),
         })
     }
 }
@@ -428,13 +511,36 @@ impl UnitSpec {
     /// Builds this unit's model. Exposed so a reader that assembles a case its
     /// own way — the Dynawo one, which gets its network from IIDM — does not
     /// have to reimplement the composition.
-    pub fn into_model(self, s_base: f64, f_nom: f64) -> Result<Box<dyn DynamicModel>, InitError> {
-        Ok(Box::new(GeneratingUnit::new(
-            self.machine.build(s_base, f_nom, false)?,
+    pub fn into_model(
+        self,
+        s_base: f64,
+        f_nom: f64,
+        speed_voltages: bool,
+    ) -> Result<Box<dyn DynamicModel>, InitError> {
+        let (machine, z) = match self.step_up {
+            Some(by) => self.machine.behind(by, s_base),
+            None => (self.machine, Complex::new(0.0, 0.0)),
+        };
+        let unit = GeneratingUnit::new(
+            machine.build(s_base, f_nom, speed_voltages)?,
             self.avr.map(|a| a.build()).transpose()?,
             self.gov.map(|g| g.build()).transpose()?,
             self.pss.map(|p| p.build()).transpose()?,
-        )))
+        );
+        Ok(Box::new(unit.with_step_up(z)))
+    }
+}
+
+impl LoadSpec {
+    pub(crate) fn build(&self) -> Result<Box<dyn DynamicModel>, InitError> {
+        match (self.zip, self.exponents) {
+            (Some([z, i, p]), None) => Ok(Box::new(ZipLoad::new(z, i, p, self.cutoff)?)),
+            (None, Some([alpha, beta])) => {
+                Ok(Box::new(ExponentialLoad::new(alpha, beta, self.cutoff)?))
+            }
+            (None, None) => Err(InitError::LoadCharacteristic { given: 0 }),
+            (Some(_), Some(_)) => Err(InitError::LoadCharacteristic { given: 2 }),
+        }
     }
 }
 
@@ -491,36 +597,30 @@ impl DynamicsDocument {
         let (s_base, f_nom) = (self.dynamics.s_base, self.dynamics.f_nom);
         let mut devices = Vec::with_capacity(placed.len());
         for (i, spec) in self.dynamics.units.iter().enumerate() {
-            let model = GeneratingUnit::new(
-                spec.machine
-                    .build(s_base, f_nom, self.dynamics.speed_voltages)
-                    .map_err(|source| DynamicsError::Model {
-                        id: spec.id.clone(),
-                        source,
-                    })?,
-                option_build(spec.avr, |a| a.build(), &spec.id)?,
-                option_build(spec.gov, |g| g.build(), &spec.id)?,
-                option_build(spec.pss, |p| p.build(), &spec.id)?,
-            );
+            let model = spec
+                .clone()
+                .into_model(s_base, f_nom, self.dynamics.speed_voltages)
+                .map_err(|source| DynamicsError::Model {
+                    id: spec.id.clone(),
+                    source,
+                })?;
             devices.push(DeviceSpec {
                 id: spec.id.clone(),
                 bus: spec.bus,
                 s: resolved[i],
-                model: Box::new(model),
+                model,
             });
         }
         for (j, spec) in self.dynamics.loads.iter().enumerate() {
-            let load = ZipLoad::new(spec.zip[0], spec.zip[1], spec.zip[2], spec.cutoff).map_err(
-                |source| DynamicsError::Model {
-                    id: spec.id.clone(),
-                    source,
-                },
-            )?;
+            let load = spec.build().map_err(|source| DynamicsError::Model {
+                id: spec.id.clone(),
+                source,
+            })?;
             devices.push(DeviceSpec {
                 id: spec.id.clone(),
                 bus: spec.bus,
                 s: resolved[self.dynamics.units.len() + j],
-                model: Box::new(load) as Box<dyn DynamicModel>,
+                model: load,
             });
         }
 
@@ -548,23 +648,6 @@ fn complex_or_none(p: Option<f64>, q: Option<f64>) -> Option<Complex<f64>> {
     match (p, q) {
         (None, None) => None,
         (p, q) => Some(Complex::new(p.unwrap_or(0.0), q.unwrap_or(0.0))),
-    }
-}
-
-fn option_build<T: Copy, F>(
-    spec: Option<T>,
-    make: F,
-    id: &str,
-) -> Result<Option<Box<dyn Control>>, DynamicsError>
-where
-    F: Fn(T) -> Result<Box<dyn Control>, InitError>,
-{
-    match spec {
-        None => Ok(None),
-        Some(s) => make(s).map(Some).map_err(|source| DynamicsError::Model {
-            id: id.to_string(),
-            source,
-        }),
     }
 }
 
