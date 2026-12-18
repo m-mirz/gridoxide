@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:cim="http://iec.ch/TC57/CIM100#" xmlns:md="http://iec.ch/TC57/61970-552/ModelDescription/1#">
+  <md:FullModel rdf:about="urn:uuid:0449a22f-98a9-518c-813c-5747cbdc24c6">
+    <md:Model.created>2026-12-18T00:00:00Z</md:Model.created>
+    <md:Model.scenarioTime>2026-12-18T00:00:00Z</md:Model.scenarioTime>
+    <md:Model.description>kundur13, a test grid for dynamics</md:Model.description>
+    <md:Model.version>1</md:Model.version>
+    <md:Model.modelingAuthoritySet>https://github.com/m-mirz/gridoxide</md:Model.modelingAuthoritySet>
+    <md:Model.profile>http://iec.ch/TC57/ns/CIM/Topology-EU/3.0</md:Model.profile>
+    <md:Model.DependentOn rdf:resource="urn:uuid:fb7f1eae-2250-59b9-8654-baceaba00a5a"/>
+  </md:FullModel>
+  <cim:ConnectivityNode rdf:about="#_7d233595-d36e-5795-bcf1-f38cfdf9c1e6">
+    <cim:ConnectivityNode.TopologicalNode rdf:resource="#_13d6f7ec-97a3-539e-92a2-f04877659485"/>
+  </cim:ConnectivityNode>
+  <cim:TopologicalNode rdf:ID="_13d6f7ec-97a3-539e-92a2-f04877659485">
+    <cim:IdentifiedObject.mRID>13d6f7ec-97a3-539e-92a2-f04877659485</cim:IdentifiedObject.mRID>
+    <cim:IdentifiedObject.name>Infinite bus</cim:IdentifiedObject.name>
+    <cim:TopologicalNode.BaseVoltage rdf:resource="#_27c72cde-0bcc-5c6a-9fbd-3cf854d2ab95"/>
+    <cim:TopologicalNode.ConnectivityNodeContainer rdf:resource="#_daeb57dc-35eb-51ac-960c-ba5e0995691b"/>
+  </cim:TopologicalNode>
+  <cim:ConnectivityNode rdf:about="#_8921ae09-7c88-5cf0-9bca-a9d36c17f587">
+    <cim:ConnectivityNode.TopologicalNode rdf:resource="#_663dd2d9-a3d8-5861-b9b3-d3195bfe6ecf"/>
+  </cim:ConnectivityNode>
+  <cim:TopologicalNode rdf:ID="_663dd2d9-a3d8-5861-b9b3-d3195bfe6ecf">
+    <cim:IdentifiedObject.mRID>663dd2d9-a3d8-5861-b9b3-d3195bfe6ecf</cim:IdentifiedObject.mRID>
+    <cim:IdentifiedObject.name>HT</cim:IdentifiedObject.name>
+    <cim:TopologicalNode.BaseVoltage rdf:resource="#_27c72cde-0bcc-5c6a-9fbd-3cf854d2ab95"/>
+    <cim:TopologicalNode.ConnectivityNodeContainer rdf:resource="#_469f2bd9-3193-53da-8512-21c3a98c4451"/>
+  </cim:TopologicalNode>
+  <cim:ConnectivityNode rdf:about="#_e9e14480-cd6d-5160-930c-fc4c3502c1b1">
+    <cim:ConnectivityNode.TopologicalNode rdf:resource="#_6eade615-3e46-5577-b073-34858ffeecf2"/>
+  </cim:ConnectivityNode>
+  <cim:TopologicalNode rdf:ID="_6eade615-3e46-5577-b073-34858ffeecf2">
+    <cim:IdentifiedObject.mRID>6eade615-3e46-5577-b073-34858ffeecf2</cim:IdentifiedObject.mRID>
+    <cim:IdentifiedObject.name>LT</cim:IdentifiedObject.name>
+    <cim:TopologicalNode.BaseVoltage rdf:resource="#_a9bb9ddd-fd1a-5673-9b9a-2b9e92c23a52"/>
+    <cim:TopologicalNode.ConnectivityNodeContainer rdf:resource="#_46df224b-1b88-55bf-8bee-9e5fe5ee2707"/>
+  </cim:TopologicalNode>
+  <cim:Terminal rdf:about="#_1312298b-7554-58c7-9c11-217cccf178bc">
+    <cim:Terminal.TopologicalNode rdf:resource="#_13d6f7ec-97a3-539e-92a2-f04877659485"/>
+  </cim:Terminal>
+  <cim:Terminal rdf:about="#_a52348f7-bcb9-57c7-9ca0-d49b278d4ccf">
+    <cim:Terminal.TopologicalNode rdf:resource="#_663dd2d9-a3d8-5861-b9b3-d3195bfe6ecf"/>
+  </cim:Terminal>
+  <cim:Terminal rdf:about="#_e331116b-076f-57ee-93b8-0550deec9d94">
+    <cim:Terminal.TopologicalNode rdf:resource="#_13d6f7ec-97a3-539e-92a2-f04877659485"/>
+  </cim:Terminal>
+  <cim:Terminal rdf:about="#_64a01fe0-f6bd-516e-bfec-b62330196aa3">
+    <cim:Terminal.TopologicalNode rdf:resource="#_663dd2d9-a3d8-5861-b9b3-d3195bfe6ecf"/>
+  </cim:Terminal>
+  <cim:Terminal rdf:about="#_efd284f6-a3b6-5471-b411-1f12e43ee206">
+    <cim:Terminal.TopologicalNode rdf:resource="#_663dd2d9-a3d8-5861-b9b3-d3195bfe6ecf"/>
+  </cim:Terminal>
+  <cim:Terminal rdf:about="#_a9214f6f-2982-54eb-9912-31ccbea67ccb">
+    <cim:Terminal.TopologicalNode rdf:resource="#_6eade615-3e46-5577-b073-34858ffeecf2"/>
+  </cim:Terminal>
+  <cim:Terminal rdf:about="#_abf00781-4681-5c03-83ec-4e0d99dc9595">
+    <cim:Terminal.TopologicalNode rdf:resource="#_13d6f7ec-97a3-539e-92a2-f04877659485"/>
+  </cim:Terminal>
+  <cim:Terminal rdf:about="#_cb7becf6-df3e-535f-9945-f96bb904e9c6">
+    <cim:Terminal.TopologicalNode rdf:resource="#_6eade615-3e46-5577-b073-34858ffeecf2"/>
+  </cim:Terminal>
+</rdf:RDF>

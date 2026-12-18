@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:cim="http://iec.ch/TC57/CIM100#" xmlns:md="http://iec.ch/TC57/61970-552/ModelDescription/1#">
+  <md:FullModel rdf:about="urn:uuid:6a26ddec-469c-5782-adb1-804b4352f07d">
+    <md:Model.created>2026-12-18T00:00:00Z</md:Model.created>
+    <md:Model.scenarioTime>2026-12-18T00:00:00Z</md:Model.scenarioTime>
+    <md:Model.description>kundur13, a test grid for dynamics</md:Model.description>
+    <md:Model.version>1</md:Model.version>
+    <md:Model.modelingAuthoritySet>https://github.com/m-mirz/gridoxide</md:Model.modelingAuthoritySet>
+    <md:Model.profile>http://iec.ch/TC57/ns/CIM/SteadyStateHypothesis-EU/3.0</md:Model.profile>
+    <md:Model.DependentOn rdf:resource="urn:uuid:fb7f1eae-2250-59b9-8654-baceaba00a5a"/>
+  </md:FullModel>
+  <cim:Terminal rdf:about="#_1312298b-7554-58c7-9c11-217cccf178bc">
+    <cim:ACDCTerminal.connected>true</cim:ACDCTerminal.connected>
+  </cim:Terminal>
+  <cim:Terminal rdf:about="#_a52348f7-bcb9-57c7-9ca0-d49b278d4ccf">
+    <cim:ACDCTerminal.connected>true</cim:ACDCTerminal.connected>
+  </cim:Terminal>
+  <cim:ACLineSegment rdf:about="#_57a13044-1416-5939-81e9-c403b6681b82">
+    <cim:Equipment.inService>true</cim:Equipment.inService>
+  </cim:ACLineSegment>
+  <cim:Terminal rdf:about="#_e331116b-076f-57ee-93b8-0550deec9d94">
+    <cim:ACDCTerminal.connected>true</cim:ACDCTerminal.connected>
+  </cim:Terminal>
+  <cim:Terminal rdf:about="#_64a01fe0-f6bd-516e-bfec-b62330196aa3">
+    <cim:ACDCTerminal.connected>true</cim:ACDCTerminal.connected>
+  </cim:Terminal>
+  <cim:ACLineSegment rdf:about="#_d756f9d4-7367-5e88-80b6-5955f52f386b">
+    <cim:Equipment.inService>true</cim:Equipment.inService>
+  </cim:ACLineSegment>
+  <cim:Terminal rdf:about="#_efd284f6-a3b6-5471-b411-1f12e43ee206">
+    <cim:ACDCTerminal.connected>true</cim:ACDCTerminal.connected>
+  </cim:Terminal>
+  <cim:Terminal rdf:about="#_a9214f6f-2982-54eb-9912-31ccbea67ccb">
+    <cim:ACDCTerminal.connected>true</cim:ACDCTerminal.connected>
+  </cim:Terminal>
+  <cim:PowerTransformer rdf:about="#_51642b08-9347-502a-90d6-e454b85c6af6">
+    <cim:Equipment.inService>true</cim:Equipment.inService>
+  </cim:PowerTransformer>
+  <cim:Terminal rdf:about="#_abf00781-4681-5c03-83ec-4e0d99dc9595">
+    <cim:ACDCTerminal.connected>true</cim:ACDCTerminal.connected>
+  </cim:Terminal>
+  <cim:RegulatingControl rdf:about="#_c012601c-b467-5369-9296-dede4b3e9dcf">
+    <cim:RegulatingControl.discrete>false</cim:RegulatingControl.discrete>
+    <cim:RegulatingControl.enabled>true</cim:RegulatingControl.enabled>
+    <cim:RegulatingControl.targetValue>360.324</cim:RegulatingControl.targetValue>
+    <cim:RegulatingControl.targetValueUnitMultiplier rdf:resource="http://iec.ch/TC57/CIM100#UnitMultiplier.k"/>
+  </cim:RegulatingControl>
+  <cim:ExternalNetworkInjection rdf:about="#_87a4460d-21df-57ce-be38-67bb286f597e">
+    <cim:Equipment.inService>true</cim:Equipment.inService>
+    <cim:RegulatingCondEq.controlEnabled>true</cim:RegulatingCondEq.controlEnabled>
+    <cim:ExternalNetworkInjection.p>0</cim:ExternalNetworkInjection.p>
+    <cim:ExternalNetworkInjection.q>0</cim:ExternalNetworkInjection.q>
+    <cim:ExternalNetworkInjection.referencePriority>1</cim:ExternalNetworkInjection.referencePriority>
+  </cim:ExternalNetworkInjection>
+  <cim:ThermalGeneratingUnit rdf:about="#_4ff2e8e7-6afd-5afa-afe1-7a32c749e4ce">
+    <cim:Equipment.inService>true</cim:Equipment.inService>
+    <cim:GeneratingUnit.normalPF>1</cim:GeneratingUnit.normalPF>
+  </cim:ThermalGeneratingUnit>
+  <cim:Terminal rdf:about="#_cb7becf6-df3e-535f-9945-f96bb904e9c6">
+    <cim:ACDCTerminal.connected>true</cim:ACDCTerminal.connected>
+  </cim:Terminal>
+  <cim:RegulatingControl rdf:about="#_412f9d05-ca28-550e-b681-cec62a132150">
+    <cim:RegulatingControl.discrete>false</cim:RegulatingControl.discrete>
+    <cim:RegulatingControl.enabled>true</cim:RegulatingControl.enabled>
+    <cim:RegulatingControl.targetValue>24</cim:RegulatingControl.targetValue>
+    <cim:RegulatingControl.targetValueUnitMultiplier rdf:resource="http://iec.ch/TC57/CIM100#UnitMultiplier.k"/>
+  </cim:RegulatingControl>
+  <cim:SynchronousMachine rdf:about="#_0ab94a4f-44eb-5725-9866-f63db6de305d">
+    <cim:Equipment.inService>true</cim:Equipment.inService>
+    <cim:RegulatingCondEq.controlEnabled>true</cim:RegulatingCondEq.controlEnabled>
+    <cim:RotatingMachine.p>-1998</cim:RotatingMachine.p>
+    <cim:RotatingMachine.q>0</cim:RotatingMachine.q>
+    <cim:SynchronousMachine.operatingMode rdf:resource="http://iec.ch/TC57/CIM100#SynchronousMachineOperatingMode.generator"/>
+    <cim:SynchronousMachine.referencePriority>0</cim:SynchronousMachine.referencePriority>
+  </cim:SynchronousMachine>
+</rdf:RDF>

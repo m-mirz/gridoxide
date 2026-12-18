@@ -364,7 +364,7 @@ pub fn parse(text: &str) -> Result<DynamicsDocument, DynamicsError> {
 }
 
 impl MachineSpec {
-    fn build(
+    pub(crate) fn build(
         self,
         s_base: f64,
         f_nom: f64,

@@ -39,6 +39,9 @@ mod cgmes_area_test;
 #[cfg(feature = "cgmes")]
 #[path = "cgmes_dispatch_test.rs"]
 mod cgmes_dispatch_test;
+#[cfg(all(feature = "cgmes", feature = "dynamics"))]
+#[path = "cgmes_dynamics_test.rs"]
+mod cgmes_dynamics_test;
 #[cfg(feature = "cgmes")]
 #[path = "cgmes_fullgrid_test.rs"]
 mod cgmes_fullgrid_test;

@@ -1,11 +1,11 @@
 # Reading Dynamic Data
 
-Three readers, all producing the same internal representation. Nothing downstream of them knows
+Four readers, all producing the same internal representation. Nothing downstream of them knows
 which format a case arrived in.
 
 ## gridoxide JSON
 
-The native format, and the one the other two target. A `dynamics` section alongside the ordinary
+The native format, and the one the others target. A `dynamics` section alongside the ordinary
 `buses` and `lines`:
 
 ```json
@@ -132,6 +132,32 @@ are treated as static and **named** — the network is right, but their dynamics
 **One conversion is inferred rather than read**, and is flagged in the source: `governor_KGover` is a
 gain on the machine's own `governor_PNom`, while the proportional governor wants one on the network
 base, so the reader applies `k = KGover · PNom / s_base`.
+
+## CGMES, with a DY profile
+
+`cgmes::dynamics::cgmes_to_dynamics` takes a CGMES model, its converted network and the buses of its
+solved power flow, and returns the system at that operating point. Machines are matched by
+`SynchronousMachineDynamics.SynchronousMachine`:
+
+| DY class | model |
+|---|---|
+| `SynchronousMachineSimplified` | classical; its reactance is in `statorLeakageReactance`, where that class keeps it |
+| `SynchronousMachineTimeConstantReactance`, `roundRotor` | sixth order |
+| `SynchronousMachineTimeConstantReactance`, `salientPole` | fifth order |
+
+Everything per unit is on `RotatingMachine.ratedS`. An `ExternalNetworkInjection` is an infinite bus:
+its voltage and frequency are held, so a generator tripped in a model with one shows no lasting
+frequency dip. All that is not a machine is a constant admittance.
+
+**What is refused**: a machine in service without data, or of a class with no model here; and two
+machines on one node, for the same reason as above. **What is reported**: exciters, governors and
+stabilizers, none of which are read yet, so a machine keeps the field voltage and mechanical power of
+its operating point; saturation; machines at an infinite bus; generation that is not a machine, such
+as a boundary injection, which as an admittance grows with the square of the voltage; and islands
+without a machine, whose voltages are held.
+
+The frequency and the [speed voltages](./validation.md) are options, as the DY profile states
+neither.
 
 ## Limits are carried through
 

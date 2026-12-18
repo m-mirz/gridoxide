@@ -26,6 +26,8 @@ use crate::network::ShuntAdm;
 use crate::types::{Bus, BusType, Line, RegulatingMachine, Transformer};
 
 pub mod analogs;
+#[cfg(feature = "dynamics")]
+pub mod dynamics;
 #[cfg(feature = "opf")]
 pub mod opf;
 pub mod sc;
@@ -79,6 +81,9 @@ pub enum CgmesError {
     Measurement(String),
     /// An OPF cannot be set up on the model: no costs, or nothing to dispatch.
     Opf(String),
+    /// A dynamic system cannot be built on the model: machines without dynamic data, or an
+    /// operating point that is not one.
+    Dynamics(String),
 }
 
 impl std::fmt::Display for CgmesError {
@@ -126,7 +131,9 @@ impl std::fmt::Display for CgmesError {
             CgmesError::DcNetworkDidNotConverge => {
                 write!(f, "DC network solve did not converge")
             }
-            CgmesError::Measurement(what) | CgmesError::Opf(what) => f.write_str(what),
+            CgmesError::Measurement(what) | CgmesError::Opf(what) | CgmesError::Dynamics(what) => {
+                f.write_str(what)
+            }
         }
     }
 }
@@ -3887,6 +3894,29 @@ const DC_SWITCH_R: f64 = 1e-4;
 /// technically converging, even though the solved voltages were already
 /// correct to 6 decimal places by iteration 3 at this looser tolerance).
 const DC_SOLVE_TOL: f64 = 1e-6;
+
+/// Each equipment's terminals in `sequenceNumber` order.
+#[cfg(any(feature = "opf", feature = "dynamics"))]
+fn equipment_terminals(ds: &CimDataset) -> HashMap<&str, Vec<&str>> {
+    let mut by_equipment: HashMap<&str, Vec<(i64, &str)>> = HashMap::new();
+    for mrid in by_type(ds, "Terminal") {
+        if let Some(t) = get(ds, mrid, "Terminal")
+            && let Some(equipment) = t.get_ref("Terminal.ConductingEquipment")
+        {
+            by_equipment
+                .entry(equipment)
+                .or_default()
+                .push((t.get_i64("ACDCTerminal.sequenceNumber").unwrap_or(1), mrid));
+        }
+    }
+    by_equipment
+        .into_iter()
+        .map(|(equipment, mut terminals)| {
+            terminals.sort();
+            (equipment, terminals.into_iter().map(|(_, t)| t).collect())
+        })
+        .collect()
+}
 
 fn equipment_in_service(in_service: Option<bool>, normally_in_service: Option<bool>) -> bool {
     in_service.or(normally_in_service).unwrap_or(true)
