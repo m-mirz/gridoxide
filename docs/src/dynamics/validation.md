@@ -110,9 +110,9 @@ because both formulations are internally perfect.
 ## The two-area system, against ANDES
 
 Kundur's two-area system is the second external reference: eleven buses and four classical machines
-at 60 Hz, read from CGMES with a DY profile (`tests/data/dynamics/cgmes/two_area`). A fault at the
-middle bus is cleared after 100 ms by tripping one of the two lines to the second area, and the
-machines swing for ten seconds. Largest differences from ANDES 2.0.0, every 50 ms:
+at 60 Hz, read from CGMES with a DY profile (`tests/data/benchmark-grids/cgmes-dynamics/two_area`).
+A fault at the middle bus is cleared after 100 ms by tripping one of the two lines to the second
+area, and the machines swing for ten seconds. Largest differences from ANDES 2.0.0, every 50 ms:
 
 | | difference |
 |---|---|

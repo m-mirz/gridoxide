@@ -1,5 +1,5 @@
 //! A CGMES model with a DY profile as a dynamic system (`cgmes::dynamics`), on two small grids
-//! written for it (`tests/data/dynamics/cgmes`).
+//! written for it (benchmark-grids' `cgmes-dynamics`).
 //!
 //! `kundur13` is the case `dynamics_reference_test.rs` checks against Dynawo, so here it only
 //! has to come out the same through CGMES. `two_area` is checked against ANDES, whose curves are
@@ -22,7 +22,7 @@ use gridoxide::types::{Bus, BusType, Line};
 use gridoxide::{PowerFlowOptions, TapData, run_power_flow};
 use num_complex::Complex;
 
-const DIR: &str = "tests/data/dynamics/cgmes";
+const DIR: &str = "tests/data/benchmark-grids/cgmes-dynamics";
 
 const KUNDUR13: CgmesDynamicsOptions = CgmesDynamicsOptions {
     s_base_va: 100e6,
@@ -277,7 +277,7 @@ fn the_two_area_grid_swings_as_in_andes() {
     ];
     let report = run(&mut dynamics, events, 10.0, 0.001);
 
-    let csv = std::fs::read_to_string(format!("{DIR}/two_area_andes.csv")).unwrap();
+    let csv = std::fs::read_to_string(format!("{DIR}/two_area/two_area_andes.csv")).unwrap();
     let mut lines = csv.lines();
     let names: Vec<&str> = lines.next().unwrap().split(';').collect();
     let rows: Vec<Vec<f64>> = lines
