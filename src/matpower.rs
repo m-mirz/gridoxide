@@ -85,9 +85,7 @@ const BS: usize = 5;
 const VA: usize = 8;
 const BASE_KV: usize = 9;
 const BUS_COLUMNS: usize = 10;
-#[cfg(feature = "opf")]
 const VMAX: usize = 11;
-#[cfg(feature = "opf")]
 const VMIN: usize = 12;
 
 const GEN_BUS: usize = 0;
@@ -98,9 +96,7 @@ const QMIN: usize = 4;
 const VG: usize = 5;
 const GEN_STATUS: usize = 7;
 const GEN_COLUMNS: usize = 8;
-#[cfg(feature = "opf")]
 const PMAX: usize = 8;
-#[cfg(feature = "opf")]
 const PMIN: usize = 9;
 
 const F_BUS: usize = 0;
@@ -112,23 +108,15 @@ const TAP: usize = 8;
 const SHIFT: usize = 9;
 const BR_STATUS: usize = 10;
 const BRANCH_COLUMNS: usize = 11;
-#[cfg(feature = "opf")]
 const RATE_A: usize = 5;
-#[cfg(feature = "opf")]
 const ANGMIN: usize = 11;
-#[cfg(feature = "opf")]
 const ANGMAX: usize = 12;
 
 // From MATPOWER's `idx_cost`.
-#[cfg(feature = "opf")]
 const MODEL: usize = 0;
-#[cfg(feature = "opf")]
 const NCOST: usize = 3;
-#[cfg(feature = "opf")]
 const COST: usize = 4;
-#[cfg(feature = "opf")]
 const PW_LINEAR: f64 = 1.0;
-#[cfg(feature = "opf")]
 const POLYNOMIAL: f64 = 2.0;
 
 const PQ: f64 = 1.0;
@@ -548,6 +536,177 @@ pub fn to_network(case: &MatpowerCase) -> Result<MatpowerNetwork, MatpowerError>
         generation,
         notes,
     })
+}
+
+/// The case as a [`Model`](crate::model::Model): everything the file says about buses, generators,
+/// branches and costs, isolated and out-of-service ones included.
+///
+/// - **Ids** are the matrix and the bus number or the 1-based row: `bus 7`, `load 7`, `shunt 7`,
+///   `gen 3`, `branch 3`.
+/// - **Physical units** need a nominal voltage: a bus with `BASE_KV` 0, which some cases have, is
+///   taken to be at 1 kV, and its set-points and limits then read as per unit.
+/// - **Branches** with a ratio or a shift, or between buses of different nominal voltage, are
+///   transformers, the others lines.
+/// - **Generators** hold their `VG` at a PV or reference bus; at a PQ bus they feed in `QG`, as
+///   `runpf` has it.
+/// - **Costs** that cannot be read leave the generator without one, with a note, since only an
+///   optimal power flow needs them.
+pub fn to_model(case: &MatpowerCase) -> Result<crate::model::Model, MatpowerError> {
+    use crate::model::{Generator, Load, Model, Node, Shunt};
+
+    let mut model = Model::new(case.base_mva);
+    let base = case.base_mva;
+    let limit = |row: &[f64], column: usize| row.get(column).copied().filter(|v| v.is_finite());
+
+    let mut without_kv = 0;
+    let mut held = std::collections::HashSet::new();
+    for (row, b) in case.bus.iter().enumerate() {
+        let number = bus_number(b[BUS_I]).ok_or_else(|| MatpowerError::Parse {
+            line: 0,
+            message: format!("mpc.bus row {} has bus number {}", row + 1, b[BUS_I]),
+        })?;
+        let kv = if b[BASE_KV] > 0.0 {
+            b[BASE_KV]
+        } else {
+            without_kv += 1;
+            1.0
+        };
+        let id = format!("bus {number}");
+        let node = Node {
+            v_min: limit(b, VMIN).map(|v| v * kv),
+            v_max: limit(b, VMAX).map(|v| v * kv),
+            reference: (b[BUS_TYPE] == REF).then_some(b[VA]),
+            in_service: b[BUS_TYPE] != NONE,
+            ..Node::new(kv)
+        };
+        if model.nodes.insert(&id, node).is_some() {
+            return Err(MatpowerError::Unsupported(format!(
+                "mpc.bus defines bus {number} twice"
+            )));
+        }
+        if b[BUS_TYPE] == PV || b[BUS_TYPE] == REF {
+            held.insert(number);
+        }
+        if b[PD] != 0.0 || b[QD] != 0.0 {
+            model
+                .loads
+                .insert(format!("load {number}"), Load::new(&id, b[PD], b[QD]));
+        }
+        if b[GS] != 0.0 || b[BS] != 0.0 {
+            model.shunts.insert(
+                format!("shunt {number}"),
+                Shunt {
+                    name: None,
+                    node: id,
+                    in_service: true,
+                    g: b[GS] / (kv * kv),
+                    b: b[BS] / (kv * kv),
+                    zero: None,
+                },
+            );
+        }
+    }
+    if without_kv > 0 {
+        model.notes.push(format!(
+            "{without_kv} bus(es) without a nominal voltage taken to be at 1 kV"
+        ));
+    }
+    let node = |matrix: &'static str, row: usize, value: f64| {
+        bus_number(value)
+            .and_then(|number| {
+                let id = format!("bus {number}");
+                let kv = model.nodes.get(&id)?.kv;
+                Some((number, id, kv))
+            })
+            .ok_or(MatpowerError::UnknownBus {
+                matrix,
+                row: row + 1,
+                bus: value,
+            })
+    };
+
+    let mut notes = Vec::new();
+    let costs = match &case.gencost {
+        None => None,
+        Some(_) => active_costs(case)
+            .map_err(|e| notes.push(format!("no costs read: {e}")))
+            .ok(),
+    };
+    let mut generators = crate::model::Table::default();
+    for (row, g) in case.gens.iter().enumerate() {
+        let (number, at, kv) = node("gen", row, g[GEN_BUS])?;
+        let cost = costs.and_then(|costs| {
+            cost_curve(&costs[row], row)
+                .map_err(|e| notes.push(format!("gen {} has no cost: {e}", row + 1)))
+                .ok()
+        });
+        generators.insert(
+            format!("gen {}", row + 1),
+            Generator {
+                in_service: g[GEN_STATUS] > 0.0,
+                voltage: held.contains(&number).then_some(g[VG] * kv),
+                p_min: limit(g, PMIN),
+                p_max: limit(g, PMAX),
+                q_min: limit(g, QMIN),
+                q_max: limit(g, QMAX),
+                cost,
+                ..Generator::new(at, g[PG], g[QG])
+            },
+        );
+    }
+
+    let mut lines = crate::model::Table::default();
+    let mut transformers = crate::model::Table::default();
+    for (row, br) in case.branch.iter().enumerate() {
+        let (_, from, kv_from) = node("branch", row, br[F_BUS])?;
+        let (_, to, kv_to) = node("branch", row, br[T_BUS])?;
+        let id = format!("branch {}", row + 1);
+        let ohm = kv_to * kv_to / base;
+        let (r, x, b) = (br[BR_R] * ohm, br[BR_X] * ohm, br[BR_B] / ohm);
+        let in_service = (br[BR_STATUS] != 0.0).into();
+        let rating_mva = limit(br, RATE_A).filter(|rate| *rate > 0.0);
+        let (angle_min, angle_max) = angle_range(br);
+        if br[TAP] == 0.0 && br[SHIFT] == 0.0 && kv_from == kv_to {
+            lines.insert(
+                id,
+                crate::model::Line {
+                    in_service,
+                    b,
+                    rating_mva,
+                    angle_min,
+                    angle_max,
+                    ..crate::model::Line::new(from, to, r, x)
+                },
+            );
+        } else {
+            let ratio = if br[TAP] == 0.0 { 1.0 } else { br[TAP] };
+            transformers.insert(
+                id,
+                crate::model::Transformer {
+                    name: None,
+                    from,
+                    to,
+                    in_service,
+                    rated_kv: [kv_from * ratio, kv_to],
+                    r,
+                    x,
+                    g: 0.0,
+                    b,
+                    shift: br[SHIFT],
+                    tap: None,
+                    windings: None,
+                    rating_mva,
+                    angle_min,
+                    angle_max,
+                },
+            );
+        }
+    }
+    model.generators = generators;
+    model.lines = lines;
+    model.transformers = transformers;
+    model.notes.extend(notes);
+    Ok(model)
 }
 
 /// A bus number as MATPOWER writes it: a positive whole number.
@@ -1086,7 +1245,6 @@ pub fn ac_opf_network(case: &MatpowerCase) -> Result<MatpowerOpf, MatpowerError>
 
 /// A branch row's `ANGMIN` and `ANGMAX`, degrees, where they limit: a side that is 0 or at ±360
 /// degrees or beyond does not, as `makeAang` reads it.
-#[cfg(feature = "opf")]
 fn angle_range(br: &[f64]) -> (Option<f64>, Option<f64>) {
     let side = |column: usize, limits: fn(f64) -> bool| {
         br.get(column)
@@ -1193,7 +1351,6 @@ fn described(ds: &crate::cgmes::CimDataset, id: &str, what: &str) -> Option<usiz
 }
 
 /// `mpc.gencost`, its rows checked to be one active-power cost per generator.
-#[cfg(feature = "opf")]
 fn active_costs(case: &MatpowerCase) -> Result<&[Vec<f64>], MatpowerError> {
     let gencost = case
         .gencost
@@ -1212,9 +1369,8 @@ fn active_costs(case: &MatpowerCase) -> Result<&[Vec<f64>], MatpowerError> {
 }
 
 /// A `gencost` row as a cost in MW, ascending coefficients.
-#[cfg(feature = "opf")]
-fn cost_curve(row: &[f64], gen_row: usize) -> Result<crate::opf::model::CostCurve, MatpowerError> {
-    use crate::opf::model::CostCurve;
+fn cost_curve(row: &[f64], gen_row: usize) -> Result<crate::cost::CostCurve, MatpowerError> {
+    use crate::cost::CostCurve;
 
     let count = row[NCOST];
     let values = |n: usize| {

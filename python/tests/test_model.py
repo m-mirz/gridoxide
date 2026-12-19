@@ -1,0 +1,149 @@
+"""`gridoxide.Model`: load once, change, and analyse again."""
+
+from pathlib import Path
+
+import pytest
+
+import gridoxide
+
+PGM = Path(__file__).parents[2] / "tests/data/pgm/powerflow"
+
+# A MATPOWER case of three buses: two generators with costs, one line with a rating.
+CASE = """function mpc = three
+mpc.version = '2';
+mpc.baseMVA = 100;
+mpc.bus = [
+  1 3 0  0  0 0 1 1 0 110 1 1.1 0.9;
+  2 2 0  0  0 0 1 1 0 110 1 1.1 0.9;
+  3 1 90 30 0 5 1 1 0 110 1 1.1 0.9;
+];
+mpc.gen = [
+  1 0  0 80 -80 1.02 100 1 200 0;
+  2 40 0 60 -60 1.01 100 1 100 0;
+];
+mpc.branch = [
+  1 2 0.01 0.08 0.02 0  0 0 0 0 1 -360 360;
+  2 3 0.02 0.10 0.02 60 0 0 0 0 1 -360 360;
+  1 3 0.02 0.12 0.02 0  0 0 0 0 1 -360 360;
+];
+mpc.gencost = [
+  2 0 0 3 0.01 20 0;
+  2 0 0 3 0.02 10 0;
+];
+"""
+
+
+@pytest.fixture
+def model(tmp_path):
+    path = tmp_path / "three.m"
+    path.write_text(CASE)
+    return gridoxide.Model.load(path)
+
+
+def test_a_change_is_in_the_next_power_flow(model):
+    before = model.power_flow()
+    assert before.v_pu["bus 1"] == pytest.approx(1.02)
+    assert before.v_kv["bus 1"] == pytest.approx(1.02 * 110)
+
+    model.loads["load 3"].p = 150
+    after = model.power_flow()
+    assert after.v_pu["bus 3"] < before.v_pu["bus 3"]
+    # The generator at the reference covers it, and what more is lost.
+    assert after.generators["gen 1"][0] - before.generators["gen 1"][0] > 60
+    assert after.generators["gen 2"][0] == pytest.approx(40)
+
+
+def test_a_copy_is_a_model_of_its_own(model):
+    variant = model.copy()
+    variant.lines["branch 2"].in_service = False
+    assert model.lines["branch 2"].in_service is True
+    assert variant.power_flow().lines["branch 2"] == ((0.0, 0.0), (0.0, 0.0))
+    assert model.power_flow().lines["branch 2"][0][0] > 10
+
+
+def test_equipment_is_added_and_removed(model):
+    with pytest.raises(ValueError, match="missing field `node`"):
+        model.loads.add("new", p=10)
+    load = model.loads.add("new", node="bus 2", p=10, q=2)
+    assert load.id == "new" and load.q == 2
+    with pytest.raises(ValueError, match="there is one already"):
+        model.loads.add("new", node="bus 2")
+    assert list(model.loads) == ["load 3", "new"]
+    more = model.power_flow().generators["gen 1"][0]
+    del model.loads["new"]
+    assert "new" not in model.loads
+    assert more - model.power_flow().generators["gen 1"][0] == pytest.approx(10, abs=0.5)
+    with pytest.raises(RuntimeError, match="no longer in the model"):
+        load.p
+
+
+def test_what_is_wrong_is_said(model):
+    load = model.loads["load 3"]
+    with pytest.raises(AttributeError, match='a load has no "power"; it has .*node'):
+        load.power = 3
+    with pytest.raises(ValueError, match='load "load 3": p'):
+        load.p = "much"
+    with pytest.raises(ValueError, match="not a value"):
+        load.p = float("nan")
+    with pytest.raises(KeyError, match="load 4"):
+        model.loads["load 4"]
+    assert load.p == 90
+
+    load.node = "bus 9"
+    with pytest.raises(ValueError, match='load "load 3": there is no node "bus 9"'):
+        model.power_flow()
+
+
+def test_nested_values_cannot_be_changed_in_place(model):
+    cost = model.generators["gen 1"].cost
+    with pytest.raises(TypeError):
+        cost["coefficients"] = [0, 1]
+    model.generators["gen 1"].cost = {**cost, "coefficients": [0, 1]}
+    assert model.generators["gen 1"].cost["coefficients"] == (0, 1)
+
+
+def test_the_optimal_power_flow_follows_a_change(model):
+    if not hasattr(gridoxide, "ac_opf"):
+        with pytest.raises(RuntimeError, match="`opf` feature"):
+            model.optimal_power_flow()
+        return
+    before = model.optimal_power_flow()
+    assert sum(p for p, _ in before.generators.values()) > 90
+    # The cheap generator is behind this line, and has to give way to the other.
+    model.lines["branch 2"].rating_mva = 50
+    after = model.optimal_power_flow()
+    assert after.cost > before.cost
+    assert after.generators["gen 2"][0] < before.generators["gen 2"][0] - 5
+    assert max(abs(complex(*end)) for end in after.lines["branch 2"]) < 50.001
+
+    model.generators["gen 2"].cost = None
+    with pytest.raises(ValueError, match='costs.*generator "gen 2"'):
+        model.optimal_power_flow()
+
+
+def test_phases_are_solved_apart():
+    model = gridoxide.Model.load(PGM / "asymmetric/asym_load/input.json")
+    loads = [load for load in model.loads.values() if isinstance(load.p, tuple)]
+    assert loads
+    result = model.power_flow(three_phase=True)
+    assert all(len(v) == 3 for v in result.v_pu.values())
+    one = model.power_flow()
+    assert all(isinstance(v, float) for v in one.v_pu.values())
+
+    loads[0].p = [5 * p for p in loads[0].p]
+    assert model.power_flow(three_phase=True).v_pu != result.v_pu
+    with pytest.raises(ValueError, match="balanced"):
+        model.power_flow(three_phase=True, tol=1e-9)
+
+
+def test_three_phases_need_the_zero_sequence(model):
+    model.generators["gen 1"].voltage = None
+    model.generators["gen 2"].voltage = None
+    model.external_grids.add("grid", node="bus 1", voltage=112)
+    with pytest.raises(ValueError, match='missing for line "branch 1"'):
+        model.power_flow(three_phase=True)
+    for line in model.lines.values():
+        line.zero = {"r": 3 * line.r, "x": 3 * line.x}
+    model.shunts["shunt 3"].zero = [0, 0]
+    result = model.power_flow(three_phase=True)
+    assert result.v_kv["bus 1"] == pytest.approx((112, 112, 112))

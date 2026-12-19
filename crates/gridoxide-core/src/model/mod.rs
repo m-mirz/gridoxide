@@ -1,0 +1,266 @@
+//! A grid as its equipment: to load once from any format, change, and analyse in several ways.
+//!
+//! A [`Model`] holds loads, lines, transformers and so on by id, in physical units. It knows no
+//! file format; importers fill it. The solvers work on numbered buses in per unit instead, which
+//! [`balanced`] and [`phases`] make from the model: for one equivalent phase, and for phases a, b
+//! and c. A model may hold per-phase data and still be solved as balanced, and the other way round.
+//!
+//! The network made for a balanced analysis is kept until the model changes, so that several
+//! analyses share it.
+//!
+//! ```
+//! use gridoxide_core::PowerFlowOptions;
+//! use gridoxide_core::model::{ExternalGrid, Line, Load, Model, Node};
+//!
+//! let mut model = Model::default();
+//! model.nodes.insert("a", Node::new(10.0));
+//! model.nodes.insert("b", Node::new(10.0));
+//! model.external_grids.insert("grid", ExternalGrid::ideal("a", 10.0));
+//! model.lines.insert("line", Line::new("a", "b", 0.1, 0.2));
+//! model.loads.insert("load", Load::new("b", 2.0, 0.5));
+//! let before = model.power_flow(PowerFlowOptions::default())?;
+//!
+//! model.loads.get_mut("load").unwrap().p = 4.0.into();
+//! let after = model.power_flow(PowerFlowOptions::default())?;
+//! assert!(after.voltages.get("b").unwrap().kv < before.voltages.get("b").unwrap().kv);
+//! # Ok::<(), gridoxide_core::model::ModelError>(())
+//! ```
+
+use std::sync::{Arc, Mutex};
+
+pub mod balanced;
+mod equipment;
+pub mod phases;
+mod result;
+mod table;
+mod topology;
+
+pub use balanced::BalancedNetwork;
+pub use equipment::{
+    Ends, ExternalGrid, Generator, Line, Load, Node, Power, Shunt, Switch, TapChanger, Transformer,
+    Transformer3, Winding, ZeroSequence,
+};
+pub use phases::PhaseNetwork;
+pub use result::{Flow, PowerFlow, Voltage};
+pub use table::Table;
+pub use topology::Topology;
+
+use crate::PowerFlowOptions;
+
+/// Why a model cannot be analysed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModelError {
+    /// An element says something that cannot be, as `line "a": …`.
+    Invalid(String),
+    /// The analysis needs data these elements do not have.
+    Missing {
+        what: &'static str,
+        elements: Vec<String>,
+    },
+    /// The analysis has no way to take an element as it is.
+    Unsupported(String),
+}
+
+impl std::fmt::Display for ModelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ModelError::Invalid(what) | ModelError::Unsupported(what) => write!(f, "{what}"),
+            ModelError::Missing { what, elements } => {
+                const NAMED: usize = 5;
+                let named = elements[..elements.len().min(NAMED)].join(", ");
+                write!(f, "{what} missing for {named}")?;
+                match elements.len().saturating_sub(NAMED) {
+                    0 => Ok(()),
+                    more => write!(f, " and {more} more"),
+                }
+            }
+        }
+    }
+}
+
+impl std::error::Error for ModelError {}
+
+/// A grid: see the [module](self).
+#[derive(Clone, Debug)]
+pub struct Model {
+    pub name: String,
+    /// The base of the per-unit values the solvers work in, MVA.
+    pub base_mva: f64,
+    pub nodes: Table<Node>,
+    pub switches: Table<Switch>,
+    pub lines: Table<Line>,
+    pub transformers: Table<Transformer>,
+    pub transformers3: Table<Transformer3>,
+    pub loads: Table<Load>,
+    pub generators: Table<Generator>,
+    pub external_grids: Table<ExternalGrid>,
+    pub shunts: Table<Shunt>,
+    /// What the importer decided or left out.
+    pub notes: Vec<String>,
+    kept: Kept,
+}
+
+impl Default for Model {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            base_mva: 100.0,
+            nodes: Table::default(),
+            switches: Table::default(),
+            lines: Table::default(),
+            transformers: Table::default(),
+            transformers3: Table::default(),
+            loads: Table::default(),
+            generators: Table::default(),
+            external_grids: Table::default(),
+            shunts: Table::default(),
+            notes: Vec::new(),
+            kept: Kept::default(),
+        }
+    }
+}
+
+/// What a model's networks depend on: the revision of every table, and the base.
+type Revision = ([u64; 9], u64);
+
+/// The balanced network, with the revision of the model it was made from.
+#[derive(Debug, Default)]
+struct Kept(Mutex<Option<(Revision, Arc<BalancedNetwork>)>>);
+
+impl Kept {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<(Revision, Arc<BalancedNetwork>)>> {
+        // What is kept is replaced as a whole, so a panic elsewhere leaves it usable.
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Clone for Kept {
+    fn clone(&self) -> Self {
+        Kept(Mutex::new(self.lock().clone()))
+    }
+}
+
+impl Model {
+    /// A model without equipment, its per-unit values on this base, MVA.
+    pub fn new(base_mva: f64) -> Self {
+        Self {
+            base_mva,
+            ..Default::default()
+        }
+    }
+
+    fn revision(&self) -> Revision {
+        (
+            [
+                self.nodes.revision(),
+                self.switches.revision(),
+                self.lines.revision(),
+                self.transformers.revision(),
+                self.transformers3.revision(),
+                self.loads.revision(),
+                self.generators.revision(),
+                self.external_grids.revision(),
+                self.shunts.revision(),
+            ],
+            self.base_mva.to_bits(),
+        )
+    }
+
+    /// The network of a balanced analysis, made anew only if the model changed since the last one.
+    pub fn balanced(&self) -> Result<Arc<BalancedNetwork>, ModelError> {
+        let revision = self.revision();
+        if let Some((of, network)) = &*self.kept.lock()
+            && *of == revision
+        {
+            return Ok(network.clone());
+        }
+        let network = Arc::new(BalancedNetwork::new(self)?);
+        *self.kept.lock() = Some((revision, network.clone()));
+        Ok(network)
+    }
+
+    /// Solves the balanced power flow. A per-phase load or generator counts with its total.
+    ///
+    /// A solve that does not converge is not an error: [`PowerFlow::converged`] says so.
+    pub fn power_flow(&self, options: PowerFlowOptions) -> Result<PowerFlow<f64>, ModelError> {
+        self.balanced()?.solve(self, options)
+    }
+
+    /// Solves the power flow of the three phases. A balanced load or generator has a third in each.
+    ///
+    /// Lines, transformers and shunts need their zero sequence, and no generator may hold a
+    /// voltage: an error names those in the way.
+    pub fn power_flow_3ph(&self) -> Result<PowerFlow<[f64; 3]>, ModelError> {
+        PhaseNetwork::new(self)?.solve(self)
+    }
+}
+
+impl Line {
+    /// A line of this impedance, in ohm, with everything else left out.
+    pub fn new(from: impl Into<String>, to: impl Into<String>, r: f64, x: f64) -> Self {
+        Self {
+            name: None,
+            from: from.into(),
+            to: to.into(),
+            in_service: Ends::default(),
+            r,
+            x,
+            g: 0.0,
+            b: 0.0,
+            zero: None,
+            rating_mva: None,
+            angle_min: None,
+            angle_max: None,
+        }
+    }
+}
+
+impl Load {
+    /// A load of constant power, MW and MVAr.
+    pub fn new(node: impl Into<String>, p: impl Into<Power>, q: impl Into<Power>) -> Self {
+        Self {
+            name: None,
+            node: node.into(),
+            in_service: true,
+            p: p.into(),
+            q: q.into(),
+            kind: crate::types::ZipKind::ConstPower,
+        }
+    }
+}
+
+impl Generator {
+    /// A generator that feeds in this power, MW and MVAr, and holds no voltage.
+    pub fn new(node: impl Into<String>, p: impl Into<Power>, q: impl Into<Power>) -> Self {
+        Self {
+            name: None,
+            node: node.into(),
+            in_service: true,
+            p: p.into(),
+            q: q.into(),
+            voltage: None,
+            p_min: None,
+            p_max: None,
+            q_min: None,
+            q_max: None,
+            cost: None,
+            kind: crate::types::ZipKind::ConstPower,
+        }
+    }
+}
+
+impl ExternalGrid {
+    /// A grid that holds this voltage, in kV, at the node itself.
+    pub fn ideal(node: impl Into<String>, voltage: f64) -> Self {
+        Self {
+            name: None,
+            node: node.into(),
+            in_service: true,
+            voltage,
+            angle: 0.0,
+            short_circuit_mva: None,
+            r_over_x: 0.1,
+            z0_over_z1: 1.0,
+        }
+    }
+}

@@ -21,6 +21,12 @@ Grids are loaded from [power-grid-model (PGM)](https://github.com/PowerGridModel
 JSON input files. `python/README.md` in the repository is the package's own PyPI landing page and
 carries a full worked example of that input format.
 
+## One grid, several analyses
+
+`gridoxide.Model` loads a grid once, from a MATPOWER case or a PGM JSON file, to be changed by the ids of
+its equipment and analysed again: see [The Model](./model.md). The classes below each read a file for
+one kind of analysis, and work by index and in per unit.
+
 ## API
 
 - `PowerFlowModel.from_pgm_json(path, backend="scalar", tol=1e-6, max_iter=20, s_base_va=1e6,

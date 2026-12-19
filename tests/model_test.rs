@@ -1,0 +1,553 @@
+//! The model against what its formats' own paths give, the reference outputs of power-grid-model,
+//! and itself after a change.
+
+#[path = "common/mod.rs"]
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use gridoxide::matpower::{self, MatpowerCase};
+use gridoxide::model::{
+    ExternalGrid, Generator, Line, Load, Model, ModelError, Node, Power, PowerFlow, Switch,
+    Transformer, Winding, ZeroSequence,
+};
+use gridoxide::opf::OptStatus;
+use gridoxide::opf::ac::AcOpfOptions;
+use gridoxide::opf::from_model;
+use gridoxide::pgm::model::to_model;
+use gridoxide::pgm::{PgmInput, PgmNodeAsymOutput, PgmNodeOutput, PgmOutputData};
+use gridoxide::types::ZipKind;
+use gridoxide::{PowerFlowOptions, TapData, run_power_flow};
+
+fn data(rel: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(rel)
+}
+
+fn case(rel: &str) -> MatpowerCase {
+    let path = data("benchmark-grids").join(rel);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "{}: {e} — run `git submodule update --init tests/data/benchmark-grids`",
+            path.display()
+        )
+    });
+    matpower::parse(&text).unwrap()
+}
+
+fn options() -> PowerFlowOptions {
+    PowerFlowOptions {
+        tol: 1e-9,
+        max_iter: 30,
+        ..Default::default()
+    }
+}
+
+fn solved(model: &Model) -> PowerFlow<f64> {
+    let result = model.power_flow(options()).unwrap();
+    assert!(result.converged);
+    result
+}
+
+/// The largest difference in voltage between two results, per unit and degrees.
+fn difference(a: &PowerFlow<f64>, b: &PowerFlow<f64>) -> f64 {
+    assert_eq!(a.voltages.ids(), b.voltages.ids());
+    a.voltages
+        .iter()
+        .zip(b.voltages.iter())
+        .map(|((_, a), (_, b))| (a.pu - b.pu).abs().max((a.angle - b.angle).abs()))
+        .fold(0.0, f64::max)
+}
+
+/// Ratios, shifts, shunts, buses without a nominal voltage, branches and generators out of service,
+/// a reference angle that is not zero: solved as the case's own path solves them.
+#[test]
+fn a_matpower_case_solves_as_without_the_model() {
+    for name in [
+        "matpower/case14.m",
+        "matpower/case118.m",
+        "matpower/case300.m",
+        "matpower/case_ACTIVSg200.m",
+        "matpower/case1354pegase.m",
+        "matpower/case3120sp.m",
+        "matpower-plain/case33bw.m",
+        "matpower-plain/case141.m",
+    ] {
+        let case = case(name);
+        let direct = matpower::to_network(&case).unwrap();
+        let report = run_power_flow(
+            direct.buses,
+            &direct.lines,
+            &direct.transformers,
+            &direct.shunts,
+            TapData::none(),
+            options(),
+        );
+        let result = solved(&matpower::to_model(&case).unwrap());
+        for (bus, number) in report.buses.iter().zip(&direct.bus_numbers) {
+            let Some(v) = result.voltages.get(&format!("bus {number}")) else {
+                assert_eq!(bus.voltage_mag, 0.0, "{name}: bus {number} has a voltage");
+                continue;
+            };
+            assert!(
+                (v.pu - bus.voltage_mag).abs() < 1e-8
+                    && (v.angle - bus.voltage_ang.to_degrees()).abs() < 1e-6,
+                "{name}: bus {number} is at {v:?}, not {} pu, {}°",
+                bus.voltage_mag,
+                bus.voltage_ang.to_degrees()
+            );
+        }
+    }
+}
+
+/// What feeds in equals what is drawn and lost, so the output of the generators at the reference
+/// and of those that hold a voltage is the solve's.
+#[test]
+fn the_generators_feed_what_the_grid_takes() {
+    for name in ["matpower/case14.m", "matpower/case118.m"] {
+        let model = matpower::to_model(&case(name)).unwrap();
+        let result = solved(&model);
+        let (mut p, mut q) = (0.0, 0.0);
+        for (_, g) in result.generators.iter() {
+            p += g.p;
+            q += g.q;
+        }
+        for (_, l) in model.loads.iter() {
+            p -= l.p.total();
+            q -= l.q.total();
+        }
+        for (_, s) in model.shunts.iter() {
+            let kv = result.voltages.get(&s.node).unwrap().kv;
+            p -= s.g * kv * kv;
+            q += s.b * kv * kv;
+        }
+        for [from, to] in result
+            .lines
+            .iter()
+            .chain(result.transformers.iter())
+            .map(|(_, ends)| *ends)
+        {
+            p -= from.p + to.p;
+            q -= from.q + to.q;
+        }
+        assert!(p.abs() < 1e-5 && q.abs() < 1e-5, "{name}: {p} MW, {q} MVAr");
+    }
+}
+
+#[test]
+fn the_optimal_power_flow_reaches_pglibs_costs() {
+    for (name, published) in [
+        ("pglib/pglib_opf_case5_pjm.m", 1.7552e4),
+        ("pglib/pglib_opf_case14_ieee.m", 2.1781e3),
+        ("pglib/sad/pglib_opf_case14_ieee__sad.m", 2.7768e3),
+        ("pglib/pglib_opf_case118_ieee.m", 9.7214e4),
+        ("pglib/api/pglib_opf_case118_ieee__api.m", 2.4961e5),
+        ("pglib/pglib_opf_case300_ieee.m", 5.6522e5),
+    ] {
+        let model = matpower::to_model(&case(name)).unwrap();
+        let result = from_model::solve(&model, AcOpfOptions::default()).unwrap();
+        assert_eq!(result.status, OptStatus::Optimal, "{name}");
+        assert!(
+            (result.cost / published - 1.0).abs() < 1e-4,
+            "{name}: {} per hour, published {published}",
+            result.cost
+        );
+        assert!(
+            result.notes.is_empty(),
+            "{name}: something was assumed: {:?}",
+            result.notes
+        );
+    }
+}
+
+/// A change to the model is the change to the case: also right after a solve, whose network is
+/// kept.
+#[test]
+fn a_changed_model_solves_as_the_changed_case() {
+    const P: usize = 2;
+    const STATUS_OF_GENERATOR: usize = 7;
+    const STATUS_OF_BRANCH: usize = 10;
+    let mut case = case("matpower/case118.m");
+    let mut model = matpower::to_model(&case).unwrap();
+    let mut last = solved(&model);
+    let mut check = |model: &Model, case: &MatpowerCase, what: &str| {
+        let result = solved(model);
+        let anew = solved(&matpower::to_model(case).unwrap());
+        assert!(difference(&result, &anew) < 1e-9, "{what}");
+        assert!(difference(&result, &last) > 1e-4, "{what}: nothing changed");
+        last = result;
+    };
+
+    let row = case.bus.iter().position(|b| b[0] == 59.0).unwrap();
+    case.bus[row][P] = 50.0;
+    model.loads.get_mut("load 59").unwrap().p = 50.0.into();
+    check(&model, &case, "a load");
+
+    case.branch[7][STATUS_OF_BRANCH] = 0.0;
+    let of_branch = match model.lines.get_mut("branch 8") {
+        Some(line) => &mut line.in_service,
+        None => &mut model.transformers.get_mut("branch 8").unwrap().in_service,
+    };
+    *of_branch = false.into();
+    check(&model, &case, "a branch");
+
+    case.gens[4][STATUS_OF_GENERATOR] = 0.0;
+    model.generators.get_mut("gen 5").unwrap().in_service = false;
+    check(&model, &case, "a generator that holds a voltage");
+}
+
+#[test]
+fn a_copy_changes_apart_from_the_model() {
+    let model = matpower::to_model(&case("matpower/case14.m")).unwrap();
+    let before = solved(&model);
+    let mut copy = model.clone();
+    copy.loads.get_mut("load 3").unwrap().in_service = false;
+    assert!(difference(&before, &solved(&copy)) > 1e-3);
+    assert_eq!(difference(&before, &solved(&model)), 0.0);
+}
+
+/// Every scenario of a power-grid-model fixture: its document with the updates of each.
+fn scenarios(dir: &Path) -> Vec<PgmInput> {
+    let updates = dir.join("update_batch.json");
+    if !updates.exists() {
+        return vec![common::load_pgm_input(&dir.join("input.json"))];
+    }
+    let input = common::load_json(&dir.join("input.json"));
+    common::load_json(&updates)["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|update| common::apply_batch_scenario(&input, update))
+        .collect()
+}
+
+fn expected<N: serde::de::DeserializeOwned>(dir: &Path, kind: &str) -> Vec<PgmOutputData<N>> {
+    let one = dir.join(format!("{kind}_output.json"));
+    if one.exists() {
+        return vec![common::load_output(&one).data];
+    }
+    common::load_batch_output(&dir.join(format!("{kind}_output_batch.json"))).data
+}
+
+fn degrees_apart(a: f64, b: f64) -> f64 {
+    let turn = (a - b).rem_euclid(360.0);
+    turn.min(360.0 - turn)
+}
+
+#[test]
+fn balanced_results_are_power_grid_models() {
+    for (name, tolerance) in [
+        ("symmetric/node", 1e-5),
+        ("symmetric/basic-node", 1e-5),
+        ("symmetric/line", 1e-5),
+        ("symmetric/source", 1e-5),
+        ("symmetric/shunt", 1e-5),
+        ("symmetric/sym_load", 1e-5),
+        ("symmetric/sym_gen", 1e-5),
+        ("symmetric/transformer", 1e-3),
+        ("symmetric/three_winding_transformer", 1e-3),
+        ("symmetric/distribution-case", 1e-5),
+        ("symmetric/transmission-case", 1e-5),
+        ("link/dummy-test", 1e-5),
+    ] {
+        let dir = data("pgm/powerflow").join(name);
+        let expected = expected::<PgmNodeOutput>(&dir, "sym");
+        let inputs = scenarios(&dir);
+        assert_eq!(inputs.len(), expected.len(), "{name}");
+        for (k, (input, expected)) in inputs.iter().zip(&expected).enumerate() {
+            let result = solved(&to_model(input, 50.0).unwrap());
+            for node in &expected.node {
+                let Some(v) = result.voltages.get(&node.id.to_string()) else {
+                    assert_eq!(node.u_pu, 0.0, "{name} {k}: node {}", node.id);
+                    continue;
+                };
+                assert!(
+                    (v.pu - node.u_pu).abs() < tolerance
+                        && degrees_apart(v.angle, node.u_angle.to_degrees())
+                            < tolerance.to_degrees(),
+                    "{name} {k}: node {} at {v:?}, not {} pu, {} rad",
+                    node.id,
+                    node.u_pu,
+                    node.u_angle
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn three_phase_results_are_power_grid_models() {
+    for (name, tolerance) in [
+        ("asymmetric/node", 1e-5),
+        ("asymmetric/line", 1e-5),
+        ("asymmetric/source", 1e-5),
+        ("asymmetric/shunt", 1e-5),
+        ("asymmetric/sym_load", 1e-5),
+        ("asymmetric/asym_load", 1e-5),
+        ("asymmetric/sym_gen", 1e-5),
+        ("asymmetric/asym_gen", 1e-5),
+        ("asymmetric/transformer", 1e-3),
+        ("asymmetric/three-winding-transformer", 1e-5),
+        ("asymmetric/distribution-case", 1e-5),
+        ("asymmetric/transmission-case", 1e-5),
+    ] {
+        let dir = data("pgm/powerflow").join(name);
+        let expected = expected::<PgmNodeAsymOutput>(&dir, "asym");
+        let inputs = scenarios(&dir);
+        assert_eq!(inputs.len(), expected.len(), "{name}");
+        for (k, (input, expected)) in inputs.iter().zip(&expected).enumerate() {
+            let result = to_model(input, 50.0).unwrap().power_flow_3ph().unwrap();
+            assert!(result.converged, "{name} {k}");
+            for node in &expected.node {
+                let Some(v) = result.voltages.get(&node.id.to_string()) else {
+                    assert_eq!(node.u_pu, [0.0; 3], "{name} {k}: node {}", node.id);
+                    continue;
+                };
+                for phase in 0..3 {
+                    assert!(
+                        (v.pu[phase] - node.u_pu[phase]).abs() < tolerance
+                            && degrees_apart(v.angle[phase], node.u_angle[phase].to_degrees())
+                                < tolerance.to_degrees(),
+                        "{name} {k}: node {} at {v:?}, not {node:?}",
+                        node.id
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn load_at(node: &str) -> Load {
+    Load::new(node, 6.0, 1.5)
+}
+
+/// A grid at 110 kV, a transformer, and two lines at 10 kV to a load.
+fn small() -> Model {
+    let mut model = Model::new(10.0);
+    model.nodes.insert("hv", Node::new(110.0));
+    for id in ["mv", "far", "spare"] {
+        model.nodes.insert(id, Node::new(10.0));
+    }
+    let grid = ExternalGrid {
+        short_circuit_mva: Some(2000.0),
+        ..ExternalGrid::ideal("hv", 112.0)
+    };
+    model.external_grids.insert("grid", grid);
+    model.transformers.insert(
+        "t",
+        Transformer {
+            name: None,
+            from: "hv".into(),
+            to: "mv".into(),
+            in_service: true.into(),
+            rated_kv: [110.0, 10.5],
+            r: 0.02,
+            x: 0.5,
+            g: 1e-5,
+            b: -1e-4,
+            shift: 150.0,
+            tap: None,
+            windings: Some([Winding::Delta, Winding::WyeGrounded]),
+            rating_mva: None,
+            angle_min: None,
+            angle_max: None,
+        },
+    );
+    for (id, to) in [("l1", "far"), ("l2", "spare")] {
+        model.lines.insert(
+            id,
+            Line {
+                b: 1e-4,
+                zero: Some(ZeroSequence {
+                    r: 0.9,
+                    x: 1.2,
+                    g: 0.0,
+                    b: 5e-5,
+                }),
+                ..Line::new("mv", to, 0.3, 0.35)
+            },
+        );
+    }
+    model.switches.insert(
+        "s",
+        Switch {
+            name: None,
+            from: "far".into(),
+            to: "spare".into(),
+            open: true,
+        },
+    );
+    model.loads.insert("load", load_at("far"));
+    model
+}
+
+/// Balanced data give the same in each phase as the balanced solve, also where the voltage decides
+/// the load, and the phases' power adds up to the total.
+#[test]
+fn balanced_data_give_balanced_phases() {
+    for kind in [
+        ZipKind::ConstPower,
+        ZipKind::ConstCurrent,
+        ZipKind::ConstImpedance,
+    ] {
+        for behind_impedance in [true, false] {
+            let mut model = small();
+            model.loads.get_mut("load").unwrap().kind = kind;
+            if !behind_impedance {
+                let grid = model.external_grids.get_mut("grid").unwrap();
+                grid.short_circuit_mva = None;
+            }
+            let one = solved(&model);
+            let three = model.power_flow_3ph().unwrap();
+            for (id, v) in one.voltages.iter() {
+                let phases = three.voltages.get(id).unwrap();
+                for (k, turn) in [0.0, -120.0, 120.0].into_iter().enumerate() {
+                    assert!(
+                        (phases.pu[k] - v.pu).abs() < 1e-7,
+                        "{id}: {phases:?}, {v:?}"
+                    );
+                    assert!(degrees_apart(phases.angle[k], v.angle + turn) < 1e-5);
+                }
+            }
+            let pairs = [
+                (
+                    one.lines.get("l1").unwrap()[0],
+                    three.lines.get("l1").unwrap()[0],
+                ),
+                (
+                    one.transformers.get("t").unwrap()[1],
+                    three.transformers.get("t").unwrap()[1],
+                ),
+                (
+                    *one.external_grids.get("grid").unwrap(),
+                    *three.external_grids.get("grid").unwrap(),
+                ),
+            ];
+            for (one, three) in pairs {
+                assert!((one.p - three.p.iter().sum::<f64>()).abs() < 1e-5);
+                assert!((one.q - three.q.iter().sum::<f64>()).abs() < 1e-5);
+            }
+            assert!(one.external_grids.get("grid").unwrap().p > 5.0);
+        }
+    }
+}
+
+/// One phase loaded: the phases differ, and a balanced analysis of the same model takes the total.
+#[test]
+fn a_load_on_one_phase_lowers_that_phase() {
+    let mut model = small();
+    model
+        .loads
+        .insert("load", Load::new("far", [3.0, 0.0, 0.0], 0.0));
+    let v = *model.power_flow_3ph().unwrap().voltages.get("far").unwrap();
+    assert!(
+        v.pu[0] < v.pu[1] - 0.01 && v.pu[0] < v.pu[2] - 0.01,
+        "{v:?}"
+    );
+
+    let as_total = solved(&model);
+    model.loads.insert("load", Load::new("far", 3.0, 0.0));
+    assert!(difference(&as_total, &solved(&model)) < 1e-12);
+}
+
+#[test]
+fn a_closed_switch_makes_two_nodes_one_bus() {
+    let mut model = small();
+    let open = solved(&model);
+    assert_ne!(
+        open.voltages.get("far").unwrap().pu,
+        open.voltages.get("spare").unwrap().pu
+    );
+    model.switches.get_mut("s").unwrap().open = false;
+    let closed = solved(&model);
+    assert_eq!(closed.voltages.get("far"), closed.voltages.get("spare"));
+    // Both lines carry the load now, in equal parts.
+    let into = |id: &str| closed.lines.get(id).unwrap()[0].p;
+    assert!((into("l1") - into("l2")).abs() < 1e-9 && into("l1") > 2.9);
+}
+
+#[test]
+fn what_is_cut_off_has_no_voltage() {
+    let mut model = small();
+    model.lines.get_mut("l1").unwrap().in_service = false.into();
+    let result = solved(&model);
+    assert!(result.voltages.get("far").is_none());
+    assert!(result.voltages.get("mv").is_some());
+    assert_eq!(result.lines.get("l1").unwrap()[0].p, 0.0);
+    assert!(
+        model
+            .power_flow_3ph()
+            .unwrap()
+            .voltages
+            .get("far")
+            .is_none()
+    );
+}
+
+#[test]
+fn what_is_missing_is_named() {
+    let mut model = small();
+    model.lines.get_mut("l2").unwrap().zero = None;
+    model.transformers.get_mut("t").unwrap().windings = None;
+    match model.power_flow_3ph() {
+        Err(ModelError::Missing { elements, .. }) => {
+            assert_eq!(elements, ["line \"l2\"", "transformer \"t\""])
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let mut held = small();
+    let generator = Generator {
+        voltage: Some(10.2),
+        ..Generator::new("far", 1.0, 0.0)
+    };
+    held.generators.insert("g", generator);
+    let error = held.power_flow_3ph().unwrap_err().to_string();
+    assert!(error.contains("generator \"g\" holds a voltage"), "{error}");
+
+    let mut case = matpower::to_model(&case("pglib/pglib_opf_case5_pjm.m")).unwrap();
+    case.generators.get_mut("gen 2").unwrap().cost = None;
+    let error = from_model::solve(&case, AcOpfOptions::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("costs") && error.contains("\"gen 2\""),
+        "{error}"
+    );
+
+    let mut lost = small();
+    lost.loads.insert("stray", load_at("nowhere"));
+    let error = lost.power_flow(options()).unwrap_err().to_string();
+    assert_eq!(error, "load \"stray\": there is no node \"nowhere\"");
+}
+
+/// An optimal power flow after a change: cutting the cheap generator costs more, and a grid in two
+/// pieces is refused.
+#[test]
+fn the_optimal_power_flow_follows_a_change() {
+    let mut model = matpower::to_model(&case("pglib/pglib_opf_case5_pjm.m")).unwrap();
+    let cost = |model: &Model| {
+        let result = from_model::solve(model, AcOpfOptions::default()).unwrap();
+        assert_eq!(result.status, OptStatus::Optimal);
+        result.cost
+    };
+    let before = cost(&model);
+    model.loads.get_mut("load 2").unwrap().p = Power::Balanced(250.0);
+    assert!(cost(&model) < before);
+
+    let at = model.loads.get("load 2").unwrap().node.clone();
+    let lines: Vec<String> = model
+        .lines
+        .iter()
+        .filter(|(_, l)| l.from == at || l.to == at)
+        .map(|(id, _)| id.to_string())
+        .collect();
+    for id in &lines {
+        model.lines.get_mut(id).unwrap().in_service = false.into();
+    }
+    let error = from_model::solve(&model, AcOpfOptions::default())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("\"bus 2\" has no connection"), "{error}");
+}

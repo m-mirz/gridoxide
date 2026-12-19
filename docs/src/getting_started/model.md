@@ -1,0 +1,120 @@
+# The Model
+
+A `Model` is a grid as its equipment: loads, generators, lines, transformers, switches. Load it once,
+change it, and run several analyses on it.
+
+```python
+import gridoxide
+
+m = gridoxide.Model.load("case14.m")
+before = m.power_flow()
+
+m.loads["load 9"].p = 50                        # MW
+m.lines["branch 1"].in_service = False
+after = m.power_flow()
+print(after.v_pu["bus 9"] - before.v_pu["bus 9"])
+
+variant = m.copy()                              # changes apart from m
+variant.generators["gen 2"].p_max = 60
+print(variant.optimal_power_flow().cost)        # needs the `opf` feature
+```
+
+In Rust it is `gridoxide::model::Model`, and `gridoxide::load::model` reads a file into one.
+
+## What it reads
+
+| Format | Ids |
+|---|---|
+| MATPOWER case, `.m` | the matrix and the bus number or 1-based row: `bus 7`, `load 7`, `gen 3`, `branch 3` |
+| power-grid-model input, `.json` | the document's number, as text: `"4"` |
+
+Both are read with everything they say about the equipment, also what is out of service. What had to
+be decided on the way is in `m.notes`. Of a power-grid-model input, sensors and faults are not read,
+and its capacitances are taken at 50 Hz.
+
+A model depends on no format. One can also be built from nothing: `Model()`, then
+`m.nodes.add("a", kv=10)` and so on.
+
+## Equipment
+
+`nodes`, `switches`, `lines`, `transformers`, `transformers3` (three windings), `loads`, `generators`,
+`external_grids` and `shunts` hold the elements by id. They work as a `dict` does, with `add(id, ...)`
+to add an element and `del` to remove one. `print(m.loads["load 9"])` shows an element's fields.
+
+Values are physical: MW and MVAr, kV line to line, ohm, siemens, degrees. A MATPOWER bus without a
+nominal voltage is taken to be at 1 kV, so its voltages read as per unit.
+
+- **A node** is a place equipment connects to. Nodes joined by closed switches are one bus.
+- **`in_service`** of a branch is `True` or `False`, or one of them per end. A line open at one end
+  still draws its charging current at the other.
+- **A generator's `voltage`** is what it holds at its node, with the reactive power that takes.
+  `None` means it feeds in `q`.
+- **The angle reference** is a node whose `reference` has an angle, while a generator there holds its
+  voltage, or an external grid.
+- **An external grid** is a fixed voltage behind the impedance its `short_circuit_mva` gives, or at
+  the node itself if that is `None`.
+- **Lists and dicts** read from an element cannot be changed in place. Set the field as a whole:
+  `t.tap = {**t.tap, "position": 3}`.
+
+## Balanced and three-phase
+
+`p` and `q` of a load or generator are a total, or a value for each of phases a, b and c:
+
+```python
+m.loads["4"].p = 0.9                            # 0.3 MW in each phase
+m.loads["4"].p = [0.5, 0.2, 0.2]
+m.power_flow()                                  # balanced
+m.power_flow(three_phase=True)                  # a tuple per value
+```
+
+Which analysis runs is independent of how the data is given. The balanced one solves one equivalent
+phase and takes the total of a per-phase value. The three-phase one solves the phases with their
+coupling, and takes a third of a total in each.
+
+The coupling follows from the **zero sequence**, so the three-phase power flow needs it:
+
+- a line's `zero`, with `r`, `x`, `g` and `b`;
+- a shunt's `zero`, its conductance and susceptance;
+- a transformer's `windings`: how each is connected decides where zero-sequence current can flow. Its
+  zero-sequence impedance is the positive-sequence one.
+
+An element without it is named in an error. No value is assumed, as the result would depend on it: the
+zero-sequence reactance of an overhead line is typically two to four times the positive-sequence one,
+and that of a cable can differ more. MATPOWER cases have no zero sequence.
+
+A generator that holds a voltage is refused in a three-phase power flow, since nothing says which
+phases' voltage it holds or how its reactive power divides over them.
+
+## Results
+
+A power flow's results are dicts by id: `v_pu`, `v_kv` and `angle` by node; `lines` and `transformers`
+with `(p, q)` into the branch at each end; `generators` and `external_grids` with `(p, q)` fed in.
+`unsupplied` lists the nodes in service that have no connection to a source.
+
+Generators that hold one bus's voltage together share its reactive power in proportion to their
+ranges, and the first one at the reference takes up the active power that balances the grid. These are
+MATPOWER's rules.
+
+## Optimal power flow
+
+`m.optimal_power_flow()` finds the cheapest dispatch within the limits in the model: `p_min` to
+`q_max` of the generators, `v_min` and `v_max` of the nodes, `rating_mva`, `angle_min` and `angle_max`
+of the branches. Every generator in service needs its limits and a `cost`, per hour over its output in
+MW:
+
+```python
+g.cost = {"model": "polynomial", "coefficients": [0, 20, 0.01]}      # 20 p + 0.01 p²
+g.cost = {"model": "piecewise_linear", "points": [[0, 0], [50, 900], [100, 2100]]}
+```
+
+Nodes without voltage limits are kept within 0.9 and 1.1 per unit, which `notes` then says. The grid
+has to be in one piece, with one angle reference and no external grid. See
+[Optimal Power Flow](../opf/index.md) for the method.
+
+## Changes and speed
+
+The solvers work on numbered buses in per unit, with the power at each bus as one sum. That network is
+made from the model for an analysis, and the balanced one is kept until the model changes, so several
+analyses of an unchanged model share it. After any change it is made anew as a whole, in memory. For
+thousands of scenarios on one grid, the batch methods of
+[`PowerFlowModel`](./python.md#reusing-factorization-across-repeated-solves) are faster.
