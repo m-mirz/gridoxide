@@ -83,3 +83,10 @@ A converter to CGMES loses the costs and the angle limits, which CGMES cannot ho
 `matpower::gridox_file` makes of them the [`.gridox.json` file](../cgmes/gridox_json.md) that belongs
 to the converted model. It finds what each row became by the descriptions cimoxide's converter
 writes, `MATPOWER gen 3` for the third row of `mpc.gen`.
+
+`gridox import` does both steps, the conversion with cimoxide's converter and the file beside it:
+
+```bash
+gridox import pglib_opf_case14_ieee.m --out case14/
+gridox opf case14/ --mva-ratings      # with the case's own costs
+```

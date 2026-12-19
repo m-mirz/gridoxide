@@ -16,6 +16,9 @@ mod cli_estimate_test;
 #[cfg(feature = "matpower")]
 #[path = "cli_formats_test.rs"]
 mod cli_formats_test;
+#[cfg(feature = "import")]
+#[path = "cli_import_test.rs"]
+mod cli_import_test;
 #[cfg(feature = "opf")]
 #[path = "cli_opf_test.rs"]
 mod cli_opf_test;

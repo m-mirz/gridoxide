@@ -39,6 +39,24 @@ pub enum Command {
     Rao(RaoArgs),
     CgmesSecurity(CgmesSecurityArgs),
     Switches(SwitchesArgs),
+    Import(ImportArgs),
+}
+
+/// Convert a MATPOWER case (.m) or a UCTE-DEF file (.uct) to a CGMES model.
+///
+/// Writes the EQ, SSH and TP profiles, and SV from a case with a state. A
+/// MATPOWER case's costs and limits on angle differences, which CGMES has no
+/// place for, go beside them into a `.gridox.json` file, where `gridox opf`
+/// finds them. Converting a case again gives its objects the same mRIDs. Needs
+/// the `import` feature.
+#[derive(Args)]
+pub struct ImportArgs {
+    /// The file to convert: .m or .uct
+    pub file: String,
+    /// The directory to write the model to; made if missing, and refused if it
+    /// has files in it
+    #[arg(long, value_name = "DIR")]
+    pub out: String,
 }
 
 /// Run an AC power flow, optionally with the outer loops that make a control a
