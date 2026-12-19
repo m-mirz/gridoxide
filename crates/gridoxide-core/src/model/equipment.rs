@@ -174,6 +174,9 @@ pub struct Line {
     pub zero: Option<ZeroSequence>,
     /// Apparent power allowed at either end, MVA.
     pub rating_mva: Option<f64>,
+    /// Current allowed at each end for good, A. Where `rating_mva` is given too, both hold.
+    #[serde(default)]
+    pub rating_a: [Option<f64>; 2],
     /// Limits on the angle at `from` less the one at `to`, degrees.
     pub angle_min: Option<f64>,
     pub angle_max: Option<f64>,
@@ -325,6 +328,9 @@ pub struct Transformer {
     pub windings: Option<[Winding; 2]>,
     /// Apparent power allowed at either end, MVA.
     pub rating_mva: Option<f64>,
+    /// Current allowed at each end for good, A. Where `rating_mva` is given too, both hold.
+    #[serde(default)]
+    pub rating_a: [Option<f64>; 2],
     /// Limits on the angle at `from` less the one at `to`, degrees.
     pub angle_min: Option<f64>,
     pub angle_max: Option<f64>,
@@ -356,6 +362,9 @@ pub struct Transformer3 {
     #[serde(default)]
     pub taps: Vec<TapChanger>,
     pub windings: Option<[Winding; 3]>,
+    /// Current allowed at each winding for good, A.
+    #[serde(default)]
+    pub rating_a: [Option<f64>; 3],
 }
 
 fn constant_power() -> ZipKind {

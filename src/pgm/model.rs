@@ -139,6 +139,7 @@ pub fn to_model(input: &PgmInput, frequency: f64) -> Result<Model, ModelError> {
                     .zip(winding(t.winding_to))
                     .map(|(from, to)| [from, to]),
                 rating_mva: None,
+                rating_a: [None; 2],
                 angle_min: None,
                 angle_max: None,
             },
@@ -268,5 +269,6 @@ fn three_winding(t: &PgmThreeWindingTransformer) -> Transformer3 {
             [Some(a), Some(b), Some(c)] => Some([a, b, c]),
             _ => None,
         },
+        rating_a: [None; 3],
     }
 }

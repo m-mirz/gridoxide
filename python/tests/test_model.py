@@ -1,5 +1,7 @@
 """`gridoxide.Model`: load once, change, and analyse again."""
 
+import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -116,9 +118,43 @@ def test_the_optimal_power_flow_follows_a_change(model):
     assert after.generators["gen 2"][0] < before.generators["gen 2"][0] - 5
     assert max(abs(complex(*end)) for end in after.lines["branch 2"]) < 50.001
 
+    # Without a cost it keeps the 40 MW it has, and without any there is nothing to find.
     model.generators["gen 2"].cost = None
-    with pytest.raises(ValueError, match='costs.*generator "gen 2"'):
+    held = model.optimal_power_flow()
+    assert held.generators["gen 2"][0] == pytest.approx(40, abs=1e-3)
+    assert any("without a cost" in note for note in held.notes)
+    model.generators["gen 1"].cost = None
+    with pytest.raises(ValueError, match='costs.*generator "gen 1"'):
         model.optimal_power_flow()
+
+
+def test_costs_are_read_beside_the_cgmes_files(tmp_path):
+    folder = Path(__file__).parents[2] / "tests/data/benchmark-grids/cgmes-dynamics/ieee14"
+    if not folder.exists():
+        pytest.skip("the benchmark-grids submodule is not there")
+    if not hasattr(gridoxide, "ac_opf"):
+        pytest.skip("built without the opf feature")
+    for file in folder.glob("*.xml"):
+        shutil.copy(file, tmp_path)
+    try:
+        machines = list(gridoxide.Model.load(tmp_path).generators)
+    except ValueError as e:
+        if "a model is read from" in str(e):
+            pytest.skip("built without the cgmes feature")
+        raise
+    costs = [
+        {"machine": id.lstrip("_"), "model": "polynomial", "coefficients": [0, 10 + k]}
+        for k, id in enumerate(machines)
+    ]
+    document = {"format": "gridox", "version": 1, "costs": costs}
+    (tmp_path / "costs.gridox.json").write_text(json.dumps(document))
+    m = gridoxide.Model.load(tmp_path)
+    assert m.generators[machines[1]].cost["coefficients"] == (0, 11)
+    assert m.optimal_power_flow().cost > 0
+
+    (tmp_path / "more.gridox.json").write_text(json.dumps(document))
+    with pytest.raises(ValueError, match="2 .gridox.json files"):
+        gridoxide.Model.load(tmp_path)
 
 
 def test_phases_are_solved_apart():

@@ -351,6 +351,7 @@ fn small() -> Model {
             tap: None,
             windings: Some([Winding::Delta, Winding::WyeGrounded]),
             rating_mva: None,
+            rating_a: [None; 2],
             angle_min: None,
             angle_max: None,
         },
@@ -509,10 +510,20 @@ fn what_is_missing_is_named() {
     assert!(error.contains("generator \"g\" holds a voltage"), "{error}");
 
     let mut case = matpower::to_model(&case("pglib/pglib_opf_case5_pjm.m")).unwrap();
-    case.generators.get_mut("gen 2").unwrap().cost = None;
-    let error = from_model::solve(&case, AcOpfOptions::default())
-        .unwrap_err()
-        .to_string();
+    let refused = |model: &Model| {
+        let error = from_model::solve(model, AcOpfOptions::default());
+        error.unwrap_err().to_string()
+    };
+    case.generators.get_mut("gen 2").unwrap().p_max = None;
+    let error = refused(&case);
+    assert!(
+        error.contains("p_max") && error.contains("\"gen 2\""),
+        "{error}"
+    );
+    for id in case.generators.ids().to_vec() {
+        case.generators.get_mut(&id).unwrap().cost = None;
+    }
+    let error = refused(&case);
     assert!(
         error.contains("costs") && error.contains("\"gen 2\""),
         "{error}"
@@ -614,6 +625,7 @@ fn a_tap_table_is_equal_steps_written_out() {
         tap: Some(tap),
         windings: None,
         rating_mva: None,
+        rating_a: [None; 2],
         angle_min: None,
         angle_max: None,
     };
@@ -691,6 +703,7 @@ fn three_windings(position: i32) -> Model {
             shift: [0.0, 0.0],
             taps: vec![tap],
             windings: None,
+            rating_a: [None; 3],
         },
     );
     model
@@ -798,6 +811,7 @@ fn a_phase_shifter_holds_the_power_into_a_line() {
         }),
         windings: None,
         rating_mva: None,
+        rating_a: [None; 2],
         angle_min: None,
         angle_max: None,
     };
@@ -818,4 +832,71 @@ fn a_phase_shifter_holds_the_power_into_a_line() {
     let error = |r: Result<PowerFlow<f64>, ModelError>| r.unwrap_err().to_string();
     assert!(error(solve("nothing", 0)).contains("no line or transformer \"nothing\""));
     assert!(error(solve("direct", 2)).contains("no end 2"));
+}
+
+/// A generator without a cost keeps its output, and what is apart without power is left out.
+#[test]
+fn an_optimal_power_flow_holds_what_has_no_cost() {
+    let solve = |model: &Model| {
+        let result = from_model::solve(model, AcOpfOptions::default()).unwrap();
+        assert_eq!(result.status, OptStatus::Optimal);
+        result
+    };
+    let mut model = matpower::to_model(&case("pglib/pglib_opf_case5_pjm.m")).unwrap();
+    let free = solve(&model);
+    let g = model.generators.get_mut("gen 3").unwrap();
+    (g.cost, g.p) = (None, 200.0.into());
+    let held = solve(&model);
+    assert!((held.generators.get("gen 3").unwrap().p - 200.0).abs() < 1e-4);
+    assert!((free.generators.get("gen 3").unwrap().p - 200.0).abs() > 10.0);
+    assert!(
+        held.notes
+            .iter()
+            .any(|n| n.contains("1 generator(s) without a cost"))
+    );
+
+    let g = model.generators.get_mut("gen 3").unwrap();
+    (g.voltage, g.q) = (None, 30.0.into());
+    let fixed = solve(&model);
+    let output = fixed.generators.get("gen 3").unwrap();
+    assert_eq!((output.p, output.q), (200.0, 30.0));
+
+    // A line to it, open there, is still charged from the other end.
+    model
+        .nodes
+        .insert("apart", Node::new(model.nodes.get("bus 1").unwrap().kv));
+    let mut line = model.lines.get("branch 1").unwrap().clone();
+    (line.from, line.to) = ("bus 1".into(), "apart".into());
+    line.in_service = Ends([true, false]);
+    line.b *= 10.0;
+    let charging = line.b;
+    model.lines.insert("stub", line);
+    let stub = solve(&model);
+    assert!(stub.voltages.get("apart").is_none());
+    let kv = stub.voltages.get("bus 1").unwrap().kv;
+    let q = stub.lines.get("stub").unwrap()[0].q;
+    assert!((q / (-charging * kv * kv) - 1.0).abs() < 0.05, "{q}");
+    assert!(
+        stub.notes.iter().any(|n| n.contains("left out")),
+        "{:?}",
+        stub.notes
+    );
+}
+
+/// A rating in amperes bounds the current at its own end.
+#[test]
+fn an_optimal_power_flow_keeps_to_a_current() {
+    let mut model = matpower::to_model(&case("pglib/pglib_opf_case5_pjm.m")).unwrap();
+    let amps = |result: &from_model::OptimalPowerFlow, model: &Model| {
+        let line = model.lines.get("branch 1").unwrap();
+        let s = result.lines.get("branch 1").unwrap()[1];
+        s.p.hypot(s.q) * 1e3 / (3f64.sqrt() * result.voltages.get(&line.to).unwrap().kv)
+    };
+    let free = from_model::solve(&model, AcOpfOptions::default()).unwrap();
+    let allowed = 0.7 * amps(&free, &model);
+    model.lines.get_mut("branch 1").unwrap().rating_a = [None, Some(allowed)];
+    let result = from_model::solve(&model, AcOpfOptions::default()).unwrap();
+    assert_eq!(result.status, OptStatus::Optimal);
+    assert!((amps(&result, &model) / allowed - 1.0).abs() < 1e-4);
+    assert!(result.cost > free.cost);
 }

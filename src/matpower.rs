@@ -697,6 +697,7 @@ pub fn to_model(case: &MatpowerCase) -> Result<crate::model::Model, MatpowerErro
                     tap: None,
                     windings: None,
                     rating_mva,
+                    rating_a: [None; 2],
                     angle_min,
                     angle_max,
                 },

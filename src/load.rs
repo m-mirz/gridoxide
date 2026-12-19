@@ -490,8 +490,34 @@ fn profiles(dir: &Path) -> Result<Vec<std::path::PathBuf>, String> {
     Ok(profiles)
 }
 
+/// The `.gridox.json` file in a directory, if there is one.
+#[cfg(all(feature = "cgmes", feature = "opf"))]
+fn gridox_file(dir: &Path) -> Result<Option<crate::gridox_file::GridoxFile>, String> {
+    use crate::gridox_file::{EXTENSION, GridoxFile};
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("reading {}: {e}", dir.display()))?;
+    let found: Vec<_> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.to_string_lossy().ends_with(EXTENSION))
+        .collect();
+    let path = match found.as_slice() {
+        [] => return Ok(None),
+        [one] => one,
+        _ => {
+            return Err(format!(
+                "{} {EXTENSION} files in {}: which one belongs to the model is not known",
+                found.len(),
+                dir.display()
+            ));
+        }
+    };
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file = GridoxFile::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(Some(file))
+}
+
 /// Reads a grid into a [`Model`](crate::model::Model): a MATPOWER case (`.m`), a power-grid-model
-/// input document (`.json`), or a directory of CGMES profiles.
+/// input document (`.json`), or a directory of CGMES profiles, with the costs and angle limits of the
+/// `.gridox.json` file in it.
 pub fn model(path: &Path) -> Result<crate::model::Model, String> {
     let extension = path
         .extension()
@@ -504,8 +530,15 @@ pub fn model(path: &Path) -> Result<crate::model::Model, String> {
             let profiles = profiles(path)?;
             let refs: Vec<&Path> = profiles.iter().map(|p| p.as_path()).collect();
             let ds = crate::cgmes::load_profiles(&refs).map_err(|e| e.to_string())?;
-            crate::cgmes::model::to_model(&ds, crate::cgmes::CgmesTopologyMode::Auto)
-                .map_err(|e| format!("{}: {e}", path.display()))?
+            let mode = crate::cgmes::CgmesTopologyMode::Auto;
+            #[allow(unused_mut)]
+            let mut model = crate::cgmes::model::to_model(&ds, mode)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            #[cfg(feature = "opf")]
+            if let Some(file) = gridox_file(path)? {
+                crate::cgmes::model::add_gridox(&mut model, &ds, &file);
+            }
+            model
         }
         #[cfg(feature = "matpower")]
         Some("m") => crate::matpower::parse(&read()?)

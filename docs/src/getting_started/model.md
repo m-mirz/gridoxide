@@ -57,7 +57,13 @@ by_name = {load.name: id for id, load in m.loads.items()}
 m.loads[by_name["Load A"]].p = 250
 ```
 
-Not read yet: HVDC converters, operational limits and the zero sequence.
+- **Limits** of machines come from their `GeneratingUnit`s and capability curves, those of nodes from
+  their `VoltageLimit`s or voltage levels, and those of branches from their permanent
+  `CurrentLimit`s. Temporary ones are not read.
+- **Costs** and angle limits come from a [`.gridox.json` file](../cgmes/gridox_json.md) in the
+  directory, as CGMES has no place for them.
+
+Not read yet: HVDC converters and the zero sequence.
 
 A model depends on no format. One can also be built from nothing: `Model()`, then
 `m.nodes.add("a", kv=10)` and so on.
@@ -150,17 +156,21 @@ MATPOWER's rules.
 ## Optimal power flow
 
 `m.optimal_power_flow()` finds the cheapest dispatch within the limits in the model: `p_min` to
-`q_max` of the generators, `v_min` and `v_max` of the nodes, `rating_mva`, `angle_min` and `angle_max`
-of the branches. Every generator in service needs its limits and a `cost`, per hour over its output in
-MW:
+`q_max` of the generators, `v_min` and `v_max` of the nodes, `rating_mva` or `rating_a`, `angle_min`
+and `angle_max` of the branches. `rating_a` is the current allowed at each end. A generator with a
+`cost`, per hour over its output in MW, is dispatched between `p_min` and `p_max`, which it has to have:
 
 ```python
 g.cost = {"model": "polynomial", "coefficients": [0, 20, 0.01]}      # 20 p + 0.01 p²
 g.cost = {"model": "piecewise_linear", "points": [[0, 0], [50, 900], [100, 2100]]}
 ```
 
-Nodes without voltage limits are kept within 0.9 and 1.1 per unit, which `notes` then says. The grid
-has to be in one piece, with one angle reference and no external grid. See
+One without a cost keeps its active power, and its reactive power is free within its limits if it holds
+a voltage. At least one needs a cost, as any dispatch would be the cheapest otherwise. Nodes without
+voltage limits are kept within 0.9 and 1.1 per unit. The result's `notes` say where either was so.
+
+Everything that feeds in or draws power has to be connected, with one angle reference and no external
+grid. See
 [Optimal Power Flow](../opf/index.md) for the method.
 
 ## Changes and speed

@@ -215,6 +215,7 @@ impl Line {
             b: 0.0,
             zero: None,
             rating_mva: None,
+            rating_a: [None; 2],
             angle_min: None,
             angle_max: None,
         }

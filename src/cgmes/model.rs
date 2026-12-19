@@ -16,10 +16,14 @@
 //!   there is no generator either, an external grid holds it.
 //! - **IGMs merged at their boundary** bring a reference each, and one is kept: see
 //!   [`super::assemble_merged_references`].
+//! - **Limits**: of a machine's power from its `GeneratingUnit` and its capability curve, of a
+//!   node's voltage from its `VoltageLimit`s or its voltage level, and of a branch's current from
+//!   its permanent `CurrentLimit`s.
 //! - **HVDC converters** are left out, which the notes say.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use super::limits::{self, Bounds};
 use super::*;
 use crate::model::{
     Ends, ExternalGrid, Generator, Line, Load, Model, Node, Shunt, Switch, TapChanger, TapControl,
@@ -58,6 +62,7 @@ pub fn to_model(ds: &CimDataset, mode: CgmesTopologyMode) -> Result<Model, Cgmes
         terminals,
         without_node: 0,
         droops: HashSet::new(),
+        flow_ends: HashMap::new(),
     };
     reader.nodes();
     reader.switches()?;
@@ -68,6 +73,8 @@ pub fn to_model(ds: &CimDataset, mode: CgmesTopologyMode) -> Result<Model, Cgmes
     reader.shunts()?;
     reader.missing_voltages();
     reader.references()?;
+    reader.voltage_limits();
+    reader.ratings()?;
 
     let mut model = reader.model;
     if reader.without_node > 0 {
@@ -85,6 +92,49 @@ pub fn to_model(ds: &CimDataset, mode: CgmesTopologyMode) -> Result<Model, Cgmes
         }
     }
     Ok(model)
+}
+
+/// Gives `model`, made from `ds`, the costs and the angle limits of a `.gridox.json` file. Entries
+/// for what the model does not have are named in its notes.
+#[cfg(feature = "opf")]
+pub fn add_gridox(model: &mut Model, ds: &CimDataset, file: &crate::gridox_file::GridoxFile) {
+    let (file, _) = super::gridox::fit(file, ds);
+    let mut unused = Vec::new();
+    for entry in file.costs {
+        match model.generators.get_mut(&entry.machine) {
+            Some(g) => g.cost = Some(entry.cost),
+            None => unused.push(format!(
+                "the cost of \"{}\" is not used: there is no such generator",
+                entry.machine
+            )),
+        }
+    }
+    let terminals_of = equipment_terminals(ds);
+    for limit in file.angle_limits {
+        let id = limit.branch.as_str();
+        if let Some(line) = model.lines.get_mut(id) {
+            (line.angle_min, line.angle_max) = (limit.min, limit.max);
+        } else if let Some(t) = model.transformers.get_mut(id) {
+            // The file has the first terminal's angle less the second's, and the model that at
+            // `from`, which is end 2.
+            let first = terminals_of.get(id).and_then(|t| t.first()).copied();
+            let from_is_first = by_type(ds, "PowerTransformerEnd")
+                .iter()
+                .filter_map(|end| get(ds, end, "PowerTransformerEnd"))
+                .find(|end| first.is_some() && end.get_ref("TransformerEnd.Terminal") == first)
+                .is_some_and(|end| end.get_i64("TransformerEnd.endNumber") == Some(2));
+            (t.angle_min, t.angle_max) = match from_is_first {
+                true => (limit.min, limit.max),
+                false => (limit.max.map(|a| -a), limit.min.map(|a| -a)),
+            };
+        } else {
+            unused.push(format!(
+                "the angle limits of \"{id}\" are not used: there is no such line or two-winding \
+                 transformer"
+            ));
+        }
+    }
+    model.notes.extend(unused);
 }
 
 fn name(e: &Element) -> Option<String> {
@@ -226,9 +276,11 @@ struct Reader<'a> {
     without_node: usize,
     /// The compensators whose voltage droops below the one they are set to.
     droops: HashSet<String>,
+    /// The transformer each terminal is of, and which end of it: 0 is `from`.
+    flow_ends: HashMap<&'a str, (&'a str, usize)>,
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
     fn nodes(&mut self) {
         let ds = self.ds;
         for (id, tn) in &self.terminals.nodes {
@@ -303,9 +355,24 @@ impl Reader<'_> {
         Ok(())
     }
 
+    /// How many machines in service each `GeneratingUnit` has.
+    fn machines_of_units(&self) -> Result<HashMap<&'a str, usize>, CgmesError> {
+        let mut count = HashMap::new();
+        for id in by_type(self.ds, "SynchronousMachine") {
+            let unit =
+                own(self.ds, id, "SynchronousMachine")?.get_ref("RotatingMachine.GeneratingUnit");
+            if let Some(unit) = unit.filter(|_| self.terminals.at(id, 0).is_some_and(|at| at.1)) {
+                *count.entry(unit).or_default() += 1;
+            }
+        }
+        Ok(count)
+    }
+
     /// In the order [`super::cgmes_to_network_with`] reads them in, as the last of several that
     /// hold one node at different voltages decides.
     fn generators(&mut self) -> Result<(), CgmesError> {
+        let machines_of = self.machines_of_units()?;
+        let mut assumed: BTreeMap<String, usize> = BTreeMap::new();
         for (class, p, q, q_min, q_max) in [
             (
                 "PowerElectronicsConnection",
@@ -368,8 +435,31 @@ impl Reader<'_> {
                     g.voltage = Some(kv);
                     g.voltage_node = (holds != g.node).then_some(holds);
                 }
+                let mut notes = Vec::new();
+                let p_range = match class {
+                    "SynchronousMachine" => {
+                        let share = (e.get_ref("RotatingMachine.GeneratingUnit"))
+                            .and_then(|unit| machines_of.get(unit).copied())
+                            .unwrap_or(1);
+                        let finite = |q: f64| Some(q).filter(|q| q.is_finite());
+                        let (low, high) = limits::machine_q_range(self.ds, e, &mut Vec::new());
+                        (g.q_min, g.q_max) = (finite(low), finite(high));
+                        limits::machine_p_range(self.ds, e, share, &mut notes).ok()
+                    }
+                    "ExternalNetworkInjection" => limits::injection_p_range(e).ok(),
+                    _ => None,
+                };
+                if let Some((low, high)) = p_range {
+                    (g.p_min, g.p_max) = (Some(low), Some(high));
+                }
+                for note in notes.into_iter().filter(|_| in_service) {
+                    *assumed.entry(note).or_default() += 1;
+                }
                 self.model.generators.insert(id, g);
             }
+        }
+        for (note, count) in assumed {
+            self.model.notes.push(format!("{count} machine(s): {note}"));
         }
         Ok(())
     }
@@ -458,7 +548,6 @@ impl Reader<'_> {
                 .ok_or_else(|| missing("PowerTransformerEnd", id, "PowerTransformer"))?;
             ends_of.entry(of).or_default().push(end);
         }
-        let mut flow_ends = HashMap::new();
         let mut windings = Vec::new();
         for (id, mut ends) in ends_of {
             ends.sort_by_key(|e| e.get_i64("TransformerEnd.endNumber").unwrap_or(0));
@@ -505,24 +594,19 @@ impl Reader<'_> {
             let two = ends.len() == 2;
             for (k, (end, terminal)) in ends.iter().zip(&terminals).enumerate() {
                 let winding = if two { 1 - k } else { k };
-                flow_ends.insert(*terminal, (id, winding));
+                self.flow_ends.insert(*terminal, (id, winding));
                 windings.push((id, winding, end.mrid()));
             }
         }
-        self.tap_controls(&changers, &flow_ends, &windings);
+        self.tap_controls(&changers, &windings);
         Ok(())
     }
 
     /// What each tap changer holds. After all transformers are read, since it may be the power
     /// into another one.
-    fn tap_controls(
-        &mut self,
-        changers: &TapChangerIndex,
-        flow_ends: &HashMap<&str, (&str, usize)>,
-        windings: &[(&str, usize, &str)],
-    ) {
+    fn tap_controls(&mut self, changers: &TapChangerIndex, windings: &[(&str, usize, &str)]) {
         for &(id, winding, end) in windings {
-            let control = match self.tap_control(changers, flow_ends, end) {
+            let control = match self.tap_control(changers, end) {
                 Ok(Some(control)) => control,
                 Ok(None) => continue,
                 Err(why) => {
@@ -549,7 +633,6 @@ impl Reader<'_> {
     fn tap_control(
         &self,
         changers: &TapChangerIndex,
-        flow_ends: &HashMap<&str, (&str, usize)>,
         end: &str,
     ) -> Result<Option<TapControl>, String> {
         let Some((Some(id), switched_on)) = changers.control_of(self.ds, end) else {
@@ -586,7 +669,7 @@ impl Reader<'_> {
                 }),
                 Some("activePower") => {
                     let (branch, end) = self
-                        .flow_end(flow_ends, terminal)
+                        .flow_end(terminal)
                         .ok_or("its control's terminal is at no line or transformer")?;
                     Ok(TapControl::ActivePower {
                         branch,
@@ -610,12 +693,8 @@ impl Reader<'_> {
     }
 
     /// The line or transformer a terminal is of, and which end of it.
-    fn flow_end(
-        &self,
-        flow_ends: &HashMap<&str, (&str, usize)>,
-        terminal: &str,
-    ) -> Option<(String, usize)> {
-        if let Some(&(id, end)) = flow_ends.get(terminal) {
+    fn flow_end(&self, terminal: &str) -> Option<(String, usize)> {
+        if let Some(&(id, end)) = self.flow_ends.get(terminal) {
             let known =
                 self.model.transformers.contains(id) || self.model.transformers3.contains(id);
             return known.then(|| (id.to_string(), end));
@@ -684,6 +763,7 @@ impl Reader<'_> {
             tap,
             windings: None,
             rating_mva: None,
+            rating_a: [None; 2],
             angle_min: None,
             angle_max: None,
         })
@@ -712,6 +792,7 @@ impl Reader<'_> {
             shift: [0.0; 2],
             taps: Vec::new(),
             windings: None,
+            rating_a: [None; 3],
         };
         for w in 0..3 {
             let terminal = terminals[w];
@@ -805,6 +886,83 @@ impl Reader<'_> {
                 control: None,
             },
         }))
+    }
+
+    /// A side from the `VoltageLimit`s at the node's terminals, else from the voltage level it is
+    /// in.
+    fn voltage_limits(&mut self) {
+        let ds = self.ds;
+        let mut limited: HashMap<&str, Bounds> = HashMap::new();
+        for (terminal, low, high) in limits::terminal_voltage_limits(ds) {
+            if let Some(node) = self.terminals.node_of.get(terminal) {
+                limited.entry(node).or_default().tighten(low, high);
+            }
+        }
+        let mut levels: HashMap<&str, Bounds> = HashMap::new();
+        let mut level = |node, container| {
+            let (low, high) = limits::level_voltage_limits(ds, container);
+            levels.entry(node).or_default().tighten(low, high);
+        };
+        let container = |id: &str| {
+            let node = ds.entries.get(id)?;
+            node.get_ref("ConnectivityNode.ConnectivityNodeContainer")
+                .or_else(|| node.get_ref("TopologicalNode.ConnectivityNodeContainer"))
+        };
+        for (id, tn) in &self.terminals.nodes {
+            level(id.as_str(), container(id));
+            level(id, tn.as_deref().and_then(container));
+        }
+        for (terminal, node) in &self.terminals.node_of {
+            let cn = ds
+                .entries
+                .get(*terminal)
+                .and_then(|t| t.get_ref("Terminal.ConnectivityNode"));
+            level(node, cn.and_then(container));
+        }
+        for (id, level) in levels {
+            let own = limited.get(id).copied().unwrap_or_default();
+            let (low, high) = (own.low.or(level.low), own.high.or(level.high));
+            let Some(node) = self.model.nodes.get_mut(id) else {
+                continue;
+            };
+            if low.zip(high).is_some_and(|(low, high)| low > high) {
+                self.model.notes.push(format!(
+                    "node \"{id}\": its lowest voltage is above its highest, and neither is taken"
+                ));
+                continue;
+            }
+            (node.v_min, node.v_max) = (low, high);
+        }
+    }
+
+    /// The permanent current limits. The temporary ones are not read.
+    fn ratings(&mut self) -> Result<(), CgmesError> {
+        let (limits, _) = cgmes_operational_limits(self.ds)?;
+        for (equipment, limits) in limits {
+            let terminals = self.terminals.of.get(equipment.as_str());
+            for (terminal, rating) in terminals.into_iter().flatten().zip(&limits.terminals) {
+                // Exports write 0 for a limit they don't have.
+                let Some(amps) = rating.patl_a.filter(|a| *a > 0.0) else {
+                    continue;
+                };
+                let Some((id, end)) = self.flow_end(terminal) else {
+                    continue;
+                };
+                let ends = if let Some(line) = self.model.lines.get_mut(&id) {
+                    line.rating_a.as_mut_slice()
+                } else if let Some(t) = self.model.transformers.get_mut(&id) {
+                    t.rating_a.as_mut_slice()
+                } else if let Some(t) = self.model.transformers3.get_mut(&id) {
+                    t.rating_a.as_mut_slice()
+                } else {
+                    continue;
+                };
+                if let Some(at) = ends.get_mut(end) {
+                    *at = Some(amps);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn shunts(&mut self) -> Result<(), CgmesError> {

@@ -525,3 +525,30 @@ fn tap_changers_hold_what_they_do_with_the_network_reader() {
         assert_eq!(here, there, "{dir}");
     }
 }
+
+/// MicroGrid's `GeneratingUnit`s, `VoltageLevel`s and `CurrentLimit`s as the limits of what they are
+/// for.
+#[test]
+fn limits_are_read_with_the_equipment() {
+    let Some(path) = conformity("MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged") else {
+        return;
+    };
+    let model = to_model(&decode(&[path]), BusBranchFromTp).unwrap();
+    for (id, g) in model.generators.iter() {
+        assert!(g.p_min.unwrap() <= g.p_max.unwrap(), "{id}");
+    }
+    let highest = model
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| Some(n.v_max? / n.kv));
+    let highest: Vec<f64> = highest.collect();
+    assert_eq!(highest.len(), 12);
+    assert!(
+        highest.iter().all(|v| (v - 1.1).abs() < 1e-9),
+        "{highest:?}"
+    );
+    let ends = (model.lines.iter().flat_map(|(_, l)| l.rating_a))
+        .chain(model.transformers.iter().flat_map(|(_, t)| t.rating_a))
+        .chain(model.transformers3.iter().flat_map(|(_, t)| t.rating_a));
+    assert!(ends.into_iter().all(|amps| amps.is_some_and(|a| a > 0.0)));
+}

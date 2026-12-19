@@ -29,6 +29,7 @@ pub mod analogs;
 #[cfg(feature = "dynamics")]
 pub mod dynamics;
 pub mod gridox;
+mod limits;
 pub mod model;
 #[cfg(feature = "opf")]
 pub mod opf;
@@ -3907,7 +3908,6 @@ const DC_SWITCH_R: f64 = 1e-4;
 const DC_SOLVE_TOL: f64 = 1e-6;
 
 /// Each equipment's terminals in `sequenceNumber` order.
-#[cfg(any(feature = "opf", feature = "dynamics"))]
 fn equipment_terminals(ds: &CimDataset) -> HashMap<&str, Vec<&str>> {
     let mut by_equipment: HashMap<&str, Vec<(i64, &str)>> = HashMap::new();
     for mrid in by_type(ds, "Terminal") {

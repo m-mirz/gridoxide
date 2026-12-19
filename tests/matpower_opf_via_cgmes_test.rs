@@ -550,3 +550,56 @@ fn a_power_flow_on_the_optimal_dispatch_overloads_nothing() {
     }
     assert!((highest - 1.0).abs() < 1e-5, "{highest}");
 }
+
+/// The same cases through [`gridoxide::model::Model`]: with the current ratings CGMES has, the
+/// optimum of `cgmes_to_opf`, and with them as the MVA they were, PGLib's.
+#[test]
+fn a_model_read_from_the_converted_case_has_its_optimum() {
+    use gridoxide::cgmes::CgmesTopologyMode;
+    use gridoxide::cgmes::model::{add_gridox, to_model};
+    use gridoxide::opf::from_model;
+
+    for name in [
+        "pglib_opf_case14_ieee",
+        "pglib_opf_case14_ieee__api",
+        "pglib_opf_case14_ieee__sad",
+        "pglib_opf_case118_ieee",
+        "pglib_opf_case118_ieee__sad",
+        "pglib_opf_case300_ieee",
+    ] {
+        let (case, ds) = converted(name);
+        let file = gridox_file(&case, &ds);
+        let mut model = to_model(&ds, CgmesTopologyMode::Auto).unwrap();
+        add_gridox(&mut model, &ds, &file);
+        let there = ac(
+            opf(&ds, &file, RatedQuantity::Current).ac,
+            AcOpfFormulation::default(),
+        );
+        let here = from_model::solve(&model, AcOpfOptions::default()).unwrap();
+        assert_eq!(here.status, OptStatus::Optimal, "{name}");
+        let apart = gap(here.cost, there.objective);
+        assert!(apart.abs() < 1e-7, "{name}: {apart:.1e} from the reader");
+
+        let mva = |node: &str, amps: Option<f64>| {
+            Some(3f64.sqrt() * amps? * model.nodes.get(node).unwrap().kv / 1e3)
+        };
+        let tighter =
+            |a: Option<f64>, b: Option<f64>| [a, b].into_iter().flatten().reduce(f64::min);
+        let mut as_mva = model.clone();
+        for (id, l) in model.lines.iter() {
+            let line = as_mva.lines.get_mut(id).unwrap();
+            line.rating_mva = tighter(mva(&l.from, l.rating_a[0]), mva(&l.to, l.rating_a[1]));
+            line.rating_a = [None; 2];
+        }
+        for (id, t) in model.transformers.iter() {
+            let into = as_mva.transformers.get_mut(id).unwrap();
+            into.rating_mva = tighter(mva(&t.from, t.rating_a[0]), mva(&t.to, t.rating_a[1]));
+            into.rating_a = [None; 2];
+        }
+        let published = PUBLISHED.iter().find(|c| c.0 == name).unwrap().2;
+        let result = from_model::solve(&as_mva, AcOpfOptions::default()).unwrap();
+        assert_eq!(result.status, OptStatus::Optimal, "{name}");
+        let apart = gap(result.cost, published);
+        assert!(apart.abs() < 1e-4, "{name}: {apart:.1e} from PGLib");
+    }
+}
