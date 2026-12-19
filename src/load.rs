@@ -7,6 +7,8 @@
 
 use std::path::Path;
 
+use crate::network::{build_ybus, stamp_shunts, without_supply};
+use crate::outerloop::AreaDefinition;
 use crate::types::{Bus, Line, RegulatingMachine, TapChanger, Transformer};
 use crate::{PowerFlowOptions, PowerFlowReport, RemoteControlData, TapData};
 
@@ -63,17 +65,23 @@ pub fn detect(path: &Path) -> Option<Format> {
 pub struct Network {
     pub format: Format,
     pub buses: Vec<Bus>,
+    /// Per bus: its nominal voltage, V. Not its [`Bus::u_rated`], the base of its per-unit values,
+    /// where lines join levels like 380 and 400 kV.
+    pub nominal_v: Vec<f64>,
     pub lines: Vec<Line>,
     pub transformers: Vec<Transformer>,
     pub shunts: Vec<crate::network::ShuntAdm>,
     pub tap_changers: Vec<Option<TapChanger>>,
     pub regulation: Vec<crate::outerloop::TapRegulation>,
-    /// Area index per bus, and what each area is called. Empty when the format
-    /// says nothing about areas.
-    pub areas: (Vec<Option<usize>>, Vec<String>),
-    /// Scheduled net export per area, per-unit. Empty unless the format states
-    /// one — only CGMES does.
-    pub area_targets: Vec<f64>,
+    /// What each area is called. Empty when the format says nothing about areas.
+    pub areas: Vec<String>,
+    /// Whether the file states what the areas are to export.
+    pub areas_scheduled: bool,
+    /// Who is in which area and moves to hold its export; `None` without areas.
+    pub area_definition: Option<AreaDefinition>,
+    /// How many transformer windings have a tap changer, whether or not it holds
+    /// something.
+    pub tap_tables: usize,
     /// Per bus: what to call it. The file's own name for it — MATPOWER bus
     /// number, UCTE node code, IIDM bus id, CGMES `TopologicalNode` name (its
     /// mRID where it has none).
@@ -93,8 +101,8 @@ pub struct Network {
     pub notes: Vec<String>,
     pub s_base_va: f64,
     /// The regulating machines the document declared, where it declares any.
-    /// Only CGMES states per-machine reactive capability; the other importers
-    /// leave this empty and `--dispatch` then has nothing to attribute.
+    /// Empty for UCTE-DEF and IIDM, whose importers give no reactive capability
+    /// per machine: `--dispatch` then has nothing to attribute.
     pub machines: Vec<RegulatingMachine>,
     /// Per-bus reactive injection that is not a regulating machine's.
     pub nonregulating_q: Vec<f64>,
@@ -146,6 +154,14 @@ impl SolveSettings {
 }
 
 impl Network {
+    /// The voltage a power flow found at a bus, as a share of the bus's nominal one.
+    pub fn of_nominal(&self, bus: &Bus) -> f64 {
+        match self.nominal_v[bus.idx] {
+            nominal if nominal > 0.0 => bus.voltage_mag * (bus.u_rated / nominal),
+            _ => bus.voltage_mag,
+        }
+    }
+
     /// An AC power flow with the outer loops `settings` ask for. An error only
     /// for settings the network cannot honour; a solve that does not converge
     /// is a report saying so.
@@ -154,9 +170,13 @@ impl Network {
         let distribution = settings
             .distribute_slack
             .then(|| crate::outerloop::SlackDistribution::uniform(&self.buses));
-        let (of_bus, area_names) = self.areas.clone();
-        let area_definition = if settings.area_interchange {
-            if area_names.is_empty() {
+        let area_definition = match &self.area_definition {
+            _ if !settings.area_interchange => None,
+            Some(areas) => Some(AreaDefinition {
+                max_outer_iter: settings.max_outer,
+                ..areas.clone()
+            }),
+            None => {
                 return Err(
                     "--area-interchange needs an area assignment, and this network states none. \
                      CGMES supplies one through ControlArea/TieFlow and UCTE through its ##Z \
@@ -164,26 +184,13 @@ impl Network {
                         .to_string(),
                 );
             }
-            // Weighted by generation rather than by bus type: a net position is met
-            // by redispatch, and a generator held at a fixed active set-point — a
-            // `PQ` bus here — is exactly the machine an operator redispatches. The
-            // `uniform` policy distributed slack uses would leave such an area with
-            // no participant at all.
-            let mut d = crate::outerloop::AreaDefinition::by_generation(
-                &self.buses,
-                of_bus,
-                area_names.len(),
-            );
-            if !self.area_targets.is_empty() {
-                d.targets = self.area_targets.clone();
-            }
-            d.max_outer_iter = settings.max_outer;
-            Some(d)
-        } else {
-            None
         };
+        let mut ybus = build_ybus(self.buses.len(), &self.lines, &self.transformers);
+        stamp_shunts(&mut ybus, &self.shunts);
+        let mut start = self.buses.clone();
+        without_supply(&mut start, &ybus.finish());
         Ok(crate::run_power_flow_with_remote(
-            self.buses.clone(),
+            start,
             &self.lines,
             &self.transformers,
             &self.shunts,
@@ -210,20 +217,106 @@ impl Network {
     }
 }
 
-/// `from-to` in MATPOWER bus numbers per branch, `#k` on the k-th parallel one.
-#[cfg(feature = "matpower")]
-fn matpower_branch_labels(
-    lines: &[Line],
-    transformers: &[Transformer],
-    numbers: &[u64],
-) -> Vec<String> {
-    let mut seen = std::collections::HashMap::new();
-    let ends = lines
+/// The network of a balanced analysis of `model`, with the names to print.
+#[cfg(any(feature = "cgmes", feature = "matpower"))]
+fn network(model: &crate::model::Model, format: Format) -> Result<Network, String> {
+    let balanced = model.balanced().map_err(|e| e.to_string())?;
+    let n = balanced.buses.len();
+
+    let label = |id: &str, name: &Option<String>| match format {
+        // Its buses are numbers.
+        Format::Matpower => id.trim_start_matches("bus ").to_string(),
+        _ => name.clone().unwrap_or_else(|| id.to_string()),
+    };
+    let mut nominal_v: Vec<f64> = balanced.buses.iter().map(|b| b.u_rated).collect();
+    let (mut bus_ids, mut labels) = (vec![String::new(); n], vec![String::new(); n]);
+    for ((id, node), at) in model.nodes.iter().zip(&balanced.topology.bus_of_node) {
+        if let Some(at) = at.filter(|&at| bus_ids[at].is_empty()) {
+            bus_ids[at] = id.to_string();
+            labels[at] = label(id, &node.name);
+            nominal_v[at] = node.kv * 1e3;
+        }
+    }
+    let (mut branch_ids, mut branch_labels) = (Vec::new(), Vec::new());
+    for (k, (id, winding)) in balanced.branch_ids(model).into_iter().enumerate() {
+        let name = (model.lines.get(id).map(|l| &l.name))
+            .or(model.transformers.get(id).map(|t| &t.name))
+            .or(model.transformers3.get(id).map(|t| &t.name))
+            .or(model.external_grids.get(id).map(|g| &g.name));
+        let name = label(id, name.unwrap_or(&None));
+        // The buses that are no node of the file: a star point, and the voltage behind an
+        // external grid's impedance.
+        let inner = match winding {
+            Some(_) => Some((balanced.transformers[k - balanced.lines.len()].from, "star")),
+            None if model.external_grids.contains(id) => Some((balanced.lines[k].from, "source")),
+            None => None,
+        };
+        if let Some((bus, what)) = inner {
+            bus_ids[bus] = format!("{id} {what}");
+            labels[bus] = format!("{name} {what}");
+        }
+        branch_ids.push(id.to_string());
+        branch_labels.push(match winding {
+            Some(winding) => format!("{name} winding {}", winding + 1),
+            None => name,
+        });
+    }
+    if format == Format::Matpower {
+        // Its branches have no names either, and their row says little.
+        branch_labels = from_to(&balanced.lines, &balanced.transformers, &labels);
+    }
+
+    let mut nonregulating_q: Vec<f64> = balanced.buses.iter().map(|b| b.q_spec).collect();
+    for machine in &balanced.machines {
+        nonregulating_q[machine.at_bus] -= machine.q_scheduled;
+    }
+    let scheduled = model.areas.iter().any(|(_, a)| a.export.is_some());
+    let area_definition = match scheduled {
+        true => Some(model.area_interchange().map_err(|e| e.to_string())?),
+        false => None,
+    };
+    let tap_tables = model
+        .transformers
         .iter()
-        .map(|l| (l.from, l.to))
-        .chain(transformers.iter().map(|t| (t.from, t.to)));
+        .filter(|(_, t)| t.tap.is_some())
+        .count()
+        + (model.transformers3.iter().map(|(_, t)| t.taps.len())).sum::<usize>();
+    Ok(Network {
+        format,
+        nominal_v,
+        buses: balanced.buses.clone(),
+        lines: balanced.lines.clone(),
+        transformers: balanced.transformers.clone(),
+        shunts: balanced.shunts.clone(),
+        tap_changers: balanced.changers.clone(),
+        regulation: balanced.regulation.clone(),
+        areas: model
+            .areas
+            .iter()
+            .map(|(id, a)| label(id, &a.name))
+            .collect(),
+        areas_scheduled: scheduled,
+        area_definition,
+        tap_tables,
+        labels,
+        bus_ids,
+        branch_labels,
+        branch_ids,
+        notes: [&*model.notes, &*balanced.notes].concat(),
+        s_base_va: model.base_mva * 1e6,
+        machines: balanced.machines.clone(),
+        nonregulating_q,
+    })
+}
+
+/// `from-to` by the labels of its buses per branch, `#k` on the k-th parallel one.
+#[cfg(any(feature = "cgmes", feature = "matpower"))]
+fn from_to(lines: &[Line], transformers: &[Transformer], labels: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashMap::new();
+    let ends =
+        (lines.iter().map(|l| (l.from, l.to))).chain(transformers.iter().map(|t| (t.from, t.to)));
     ends.map(|(f, t)| {
-        let base = format!("{}-{}", numbers[f], numbers[t]);
+        let base = format!("{}-{}", labels[f], labels[t]);
         let k = seen.entry(base.clone()).or_insert(0usize);
         *k += 1;
         if *k == 1 { base } else { format!("{base}#{k}") }
@@ -231,25 +324,24 @@ fn matpower_branch_labels(
     .collect()
 }
 
-/// What to call the CGMES object `mrid`: its `IdentifiedObject.name`, else
-/// the mRID. A three-winding transformer's star point, which no document
-/// names, is its transformer's name with ` star`.
-#[cfg(feature = "cgmes")]
-fn cgmes_name(ds: &cimmodel::CimDataset, mrid: &str) -> String {
-    let (object, suffix) = match mrid.strip_suffix("_star") {
-        Some(transformer) => (transformer, " star"),
-        None => (mrid, ""),
-    };
-    match ds
-        .entries
-        .get(object)
-        .and_then(|e| e.get_str("IdentifiedObject.name"))
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-    {
-        Some(name) => format!("{name}{suffix}"),
-        None => mrid.to_string(),
+/// Areas of a format whose importer makes no [`Model`](crate::model::Model) yet. They move by their
+/// buses' generation, whichever type those are: a net position is met by redispatch, and a
+/// generator at a fixed output, a `PQ` bus here, is exactly the machine an operator redispatches.
+#[cfg(any(feature = "ucte", feature = "iidm"))]
+fn areas(
+    buses: &[Bus],
+    of_bus: Vec<Option<usize>>,
+    names: &[String],
+    targets: Vec<f64>,
+) -> Option<AreaDefinition> {
+    if names.is_empty() {
+        return None;
     }
+    let mut areas = AreaDefinition::by_generation(buses, of_bus, names.len());
+    if !targets.is_empty() {
+        areas.targets = targets;
+    }
+    Some(areas)
 }
 
 /// Reads the network at `path`: a `.m`, `.uct`, `.xiidm`, or a directory of
@@ -262,29 +354,7 @@ pub fn load(path: &str) -> Result<Network, String> {
 
     #[cfg(feature = "matpower")]
     if lower.ends_with(".m") {
-        let n = crate::matpower::read(path).map_err(|e| e.to_string())?;
-        let branch_labels = matpower_branch_labels(&n.lines, &n.transformers, &n.bus_numbers);
-        return Ok(Network {
-            format: Format::Matpower,
-            branch_ids: branch_labels.clone(),
-            branch_labels,
-            bus_ids: n.bus_numbers.iter().map(u64::to_string).collect(),
-            buses: n.buses,
-            lines: n.lines,
-            transformers: n.transformers,
-            shunts: n.shunts,
-            // MATPOWER's power flow has no tap control, and its `area` column
-            // states no schedule to hold.
-            tap_changers: Vec::new(),
-            regulation: Vec::new(),
-            areas: (Vec::new(), Vec::new()),
-            area_targets: Vec::new(),
-            labels: n.bus_numbers.iter().map(u64::to_string).collect(),
-            notes: n.notes,
-            s_base_va: n.base_mva * 1e6,
-            machines: Vec::new(),
-            nonregulating_q: Vec::new(),
-        });
+        return network(&model(Path::new(path))?, Format::Matpower);
     }
 
     #[cfg(feature = "ucte")]
@@ -295,7 +365,9 @@ pub fn load(path: &str) -> Result<Network, String> {
         // all of them and identified by its first.
         let m = n.merged();
         let (of_bus, area_names) = n.country_areas();
-        let areas = (m.first(&of_bus), area_names);
+        // UCTE states no scheduled net position anywhere; `##Z<cc>` gives the membership and
+        // nothing else.
+        let area_definition = areas(&m.buses, m.first(&of_bus), &area_names, Vec::new());
         let labels: Vec<String> = m
             .members
             .iter()
@@ -314,16 +386,17 @@ pub fn load(path: &str) -> Result<Network, String> {
         let shunts = m.shunts(&n.shunts);
         let bus_ids = m.first(&n.node_codes);
         return Ok(Network {
+            nominal_v: m.buses.iter().map(|b| b.u_rated).collect(),
             buses: m.buses,
             lines: m.lines,
             transformers: m.transformers,
             shunts,
+            tap_tables: n.tap_changers.iter().flatten().count(),
             tap_changers: n.tap_changers,
             regulation,
-            areas,
-            // UCTE states no scheduled net position anywhere; `##Z<cc>` gives
-            // the membership and nothing else.
-            area_targets: Vec::new(),
+            areas: area_names,
+            areas_scheduled: false,
+            area_definition,
             bus_ids,
             labels,
             branch_labels: n.branch_ids.clone(),
@@ -356,26 +429,23 @@ pub fn load(path: &str) -> Result<Network, String> {
                 r.unassigned_buses
             ));
         }
+        let names: Vec<String> = (n.areas.ids.iter())
+            .map(|(id, name)| match name.trim() {
+                "" => id.clone(),
+                name => name.to_string(),
+            })
+            .collect();
+        let of_bus = n.areas.of_bus.clone();
         return Ok(Network {
+            area_definition: areas(&n.buses, of_bus, &names, n.areas.targets.clone()),
+            areas_scheduled: !names.is_empty(),
+            areas: names,
+            nominal_v: n.buses.iter().map(|b| b.u_rated).collect(),
             buses: n.buses,
             lines: n.lines,
             transformers: n.transformers,
             shunts: n.shunts,
-            areas: (
-                n.areas.of_bus.clone(),
-                n.areas
-                    .ids
-                    .iter()
-                    .map(|(id, name)| {
-                        if name.trim().is_empty() {
-                            id.clone()
-                        } else {
-                            name.trim().to_string()
-                        }
-                    })
-                    .collect(),
-            ),
-            area_targets: n.areas.targets.clone(),
+            tap_tables: n.tap_changers.iter().flatten().count(),
             tap_changers: n.tap_changers,
             regulation: n.regulation,
             bus_ids: n.bus_labels.clone(),
@@ -402,71 +472,30 @@ pub fn load(path: &str) -> Result<Network, String> {
         } else {
             dir.parent().unwrap_or(dir).to_path_buf()
         };
-        let profiles = profiles(&dir)?;
-        let refs: Vec<&std::path::Path> = profiles.iter().map(|p| p.as_path()).collect();
-        let ds = crate::cgmes::load_profiles(&refs).map_err(|e| e.to_string())?;
-        let s_base_va = 100e6;
-        let net = crate::cgmes::cgmes_to_network(&ds, s_base_va).map_err(|e| e.to_string())?;
-        let mut notes = Vec::new();
-        let r = &net.tap_report;
-        notes.push(format!(
-            "{} CGMES profile file(s); tap controls: {} read, {} disabled, {} unattached, \
-             {} without a target, {} in an unmodelled mode, {} with an unresolvable flow",
-            profiles.len(),
-            r.converted,
-            r.disabled,
-            r.unattached,
-            r.without_target,
-            r.unsupported_mode,
-            r.unresolved_flow
-        ));
-        let areas =
-            crate::cgmes::cgmes_control_areas(&ds, &net, s_base_va).map_err(|e| e.to_string())?;
-        if areas.report.areas > 0 {
+        let (model, files) = cgmes(&dir, true)?;
+        let mut network = network(&model, Format::Cgmes)?;
+        let taps = (model
+            .transformers
+            .iter()
+            .filter_map(|(_, t)| t.tap.as_ref()))
+        .chain(model.transformers3.iter().flat_map(|(_, t)| &t.taps));
+        let (enabled, disabled): (Vec<bool>, Vec<bool>) = taps
+            .filter_map(|tap| tap.control.as_ref().map(|c| c.enabled()))
+            .partition(|enabled| *enabled);
+        let mut notes = vec![format!(
+            "{files} CGMES profile file(s); tap controls: {} read, {} disabled",
+            enabled.len(),
+            disabled.len()
+        )];
+        if !model.areas.is_empty() {
             notes.push(format!(
-                "{} control area(s), {} tie flow(s): {} unresolved, {} without a boundary, \
-                 {} without a schedule, {} contested bus(es), {} bus(es) in no area",
-                areas.report.areas,
-                areas.report.tie_flows,
-                areas.report.unresolved_tie_flows,
-                areas.report.without_boundary.len(),
-                areas.report.without_target.len(),
-                areas.report.contested_buses,
-                areas.report.unassigned_buses
+                "{} control area(s), {} node(s) in none",
+                model.areas.len(),
+                model.nodes.iter().filter(|(_, n)| n.area.is_none()).count()
             ));
         }
-        let labels = net.bus_ids.iter().map(|id| cgmes_name(&ds, id)).collect();
-        let branch_labels = net
-            .branch_ids
-            .iter()
-            .map(|id| cgmes_name(&ds, id))
-            .collect();
-        let bus_ids = net.bus_ids;
-        let branch_ids = net.branch_ids;
-        let machines = net.voltage_control.machines;
-        let nonregulating_q = net.voltage_control.nonregulating_q;
-        return Ok(Network {
-            areas: (
-                areas.of_bus,
-                areas.ids.into_iter().map(|(_, n)| n).collect(),
-            ),
-            area_targets: areas.targets,
-            buses: net.buses,
-            lines: net.lines,
-            transformers: net.transformers,
-            shunts: net.shunts,
-            tap_changers: net.tap_changers,
-            regulation: net.regulation,
-            labels,
-            bus_ids,
-            branch_labels,
-            branch_ids,
-            format: Format::Cgmes,
-            notes,
-            s_base_va,
-            machines,
-            nonregulating_q,
-        });
+        network.notes.splice(0..0, notes);
+        return Ok(network);
     }
 
     #[allow(unreachable_code)]
@@ -488,6 +517,32 @@ fn profiles(dir: &Path) -> Result<Vec<std::path::PathBuf>, String> {
         return Err(format!("no CGMES profile .xml files in {}", dir.display()));
     }
     Ok(profiles)
+}
+
+/// The model of a directory of CGMES profiles, with the costs and angle limits of the `.gridox.json`
+/// file in it, and how many profiles there are.
+///
+/// `by_bus` takes the TP's `TopologicalNode`s for nodes where there are any. Those are the buses
+/// other programs report, where the `ConnectivityNode`s let a switch be changed.
+#[cfg(feature = "cgmes")]
+fn cgmes(dir: &Path, by_bus: bool) -> Result<(crate::model::Model, usize), String> {
+    use crate::cgmes::CgmesTopologyMode;
+    let profiles = profiles(dir)?;
+    let refs: Vec<&Path> = profiles.iter().map(|p| p.as_path()).collect();
+    let ds = crate::cgmes::load_profiles(&refs).map_err(|e| e.to_string())?;
+    let has_tp = (ds.by_type.get("TopologicalNode")).is_some_and(|nodes| !nodes.is_empty());
+    let mode = match by_bus && has_tp {
+        true => CgmesTopologyMode::BusBranchFromTp,
+        false => CgmesTopologyMode::Auto,
+    };
+    #[allow(unused_mut)]
+    let mut model =
+        crate::cgmes::model::to_model(&ds, mode).map_err(|e| format!("{}: {e}", dir.display()))?;
+    #[cfg(feature = "opf")]
+    if let Some(file) = gridox_file(dir)? {
+        crate::cgmes::model::add_gridox(&mut model, &ds, &file);
+    }
+    Ok((model, profiles.len()))
 }
 
 /// The `.gridox.json` file in a directory, if there is one.
@@ -526,20 +581,7 @@ pub fn model(path: &Path) -> Result<crate::model::Model, String> {
     let read = || std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
     let mut model = match extension.as_deref() {
         #[cfg(feature = "cgmes")]
-        _ if path.is_dir() => {
-            let profiles = profiles(path)?;
-            let refs: Vec<&Path> = profiles.iter().map(|p| p.as_path()).collect();
-            let ds = crate::cgmes::load_profiles(&refs).map_err(|e| e.to_string())?;
-            let mode = crate::cgmes::CgmesTopologyMode::Auto;
-            #[allow(unused_mut)]
-            let mut model = crate::cgmes::model::to_model(&ds, mode)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-            #[cfg(feature = "opf")]
-            if let Some(file) = gridox_file(path)? {
-                crate::cgmes::model::add_gridox(&mut model, &ds, &file);
-            }
-            model
-        }
+        _ if path.is_dir() => cgmes(path, false)?.0,
         #[cfg(feature = "matpower")]
         Some("m") => crate::matpower::parse(&read()?)
             .and_then(|case| crate::matpower::to_model(&case))

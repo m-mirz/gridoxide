@@ -3402,7 +3402,7 @@ fn run_solve(a: &args::SolveArgs) -> Result<(), String> {
     for note in &net.notes {
         println!("note: {note}");
     }
-    let area_names = &net.areas.1;
+    let area_names = &net.areas;
     let report = net.solve(&settings)?;
 
     println!(
@@ -3410,7 +3410,7 @@ fn run_solve(a: &args::SolveArgs) -> Result<(), String> {
         net.buses.len(),
         net.lines.len(),
         net.transformers.len(),
-        net.tap_changers.iter().filter(|c| c.is_some()).count(),
+        net.tap_tables,
         net.regulation.len()
     );
 
@@ -3440,7 +3440,7 @@ fn run_solve(a: &args::SolveArgs) -> Result<(), String> {
         if net.machines.is_empty() {
             println!(
                 "\n--dispatch: this format states no per-machine reactive capability, so there \
-                 is nothing to attribute (only CGMES does)"
+                 is nothing to attribute (CGMES and MATPOWER do)"
             );
         } else {
             let mut y =
@@ -3490,17 +3490,14 @@ fn run_solve(a: &args::SolveArgs) -> Result<(), String> {
                 println!("  ... and {} more shared bus(es)", shared.len() - 12);
             }
 
-            // Worth surfacing rather than hiding: it means the solve put the
-            // bus outside what its own machines can produce, which happens
-            // because the reactive-limit clamp bounds the bus's *net* injection
-            // while the limits describe the machines' own capability. See
+            // Worth surfacing rather than hiding: the solve put the bus outside
+            // what its own machines can produce. See
             // `dispatch::BusDispatch::unattributed`.
             if !unattributed.is_empty() {
                 let total: f64 = unattributed.iter().map(|b| b.unattributed.abs()).sum();
                 println!(
-                    "\n  {} bus(es) need {:.2} MVAr their own machines cannot produce — a \
-                     reactive load shares the bus, so the machine saturates before the bus's \
-                     net injection reaches its bound",
+                    "\n  {} bus(es) need {:.2} MVAr their own machines cannot produce: nothing \
+                     limits the one with the angle reference, nor any without --enforce-q-limits",
                     unattributed.len(),
                     total * base_mva
                 );
@@ -3629,7 +3626,7 @@ fn run_solve(a: &args::SolveArgs) -> Result<(), String> {
         .buses
         .iter()
         .enumerate()
-        .map(|(i, b)| (i, b.voltage_mag))
+        .map(|(i, b)| (i, net.of_nominal(b)))
         .filter(|(_, v)| *v > 0.0)
         .collect();
     extremes.sort_by(|a, b| (b.1 - 1.0).abs().total_cmp(&(a.1 - 1.0).abs()));

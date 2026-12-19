@@ -296,6 +296,16 @@ pub(crate) fn mark_unreferenced_islands(buses: &mut [Bus], classified: &[Classif
     }
 }
 
+/// Takes the buses no reference supplies out of the solve.
+///
+/// The solvers do so too, but only after the starting voltages are found, by one linear solve of
+/// the whole grid. A single bus without supply makes that singular, and Newton's method then starts
+/// from a flat profile, from which a large grid may not converge.
+pub fn without_supply(buses: &mut [Bus], ybus: &YBusSparse) {
+    let classified = classify(buses, &connected_components(ybus));
+    mark_unreferenced_islands(buses, &classified);
+}
+
 /// Builds a Y-bus with the branches flagged in `outaged` taken out of service,
 /// **keeping their structural entries** so the sparsity pattern is identical to
 /// the intact network's.
