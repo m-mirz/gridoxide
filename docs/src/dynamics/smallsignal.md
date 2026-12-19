@@ -29,7 +29,7 @@ network contributes to every mode without contributing a single one of its own â
 statement, seen from a different angle, as the one that makes this an RMS simulation rather than an
 EMT one.
 
-## The four blocks are not new code
+## The four blocks are the simulation's own
 
 They are the very blocks [`DaePattern::fill`](./dae.md) already assembles for every Newton iteration
 of every step, read out at `hÂ·a = 1`:
@@ -118,6 +118,10 @@ eigenvalue:
 
 And a fourth-order machine's modes separate the way they should: the swing mode is over 80% the
 rotor's, and the slowest real mode is the field flux with a time constant of the order of `T'_d0`.
+
+The sparse method below is also compared with **ARPACK** on the identical operator, which isolates the
+eigensolver from everything the two share. That needs a system ARPACK and the `smallsignal-arpack`
+feature, so CI does not run it.
 
 Analysing a point the system is not sitting at is **refused**. A linearization about a mid-transient
 state describes nothing in particular, and its eigenvalues would look entirely plausible.

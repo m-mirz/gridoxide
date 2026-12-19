@@ -224,23 +224,21 @@ buses moved, and `examples/base_mismatch_probe.rs` prints it. That is weaker
 than not having to choose — it needs someone to look — but it is what makes a
 mis-declared nominal noticeable rather than absorbed.
 
-### What it was worth
+### What it is worth
 
 Measured against the fixtures' own published `SvVoltage`:
 
-| fixture | lines spanning two bases | worst error before | after |
+| fixture | lines spanning two bases | worst error, bases as declared | one base per level |
 |---|---|---|---|
 | MicroGrid-Type1 | 5 of 13 | 4.4% | 1.3% |
 | FullGrid | 5 of 13 | — (does not converge) | — |
-| SmallGrid, MiniGrid, RealGrid, Svedala | 0 | unchanged, bit for bit | |
+| SmallGrid, MiniGrid, RealGrid, Svedala | 0 | the same, bit for bit | |
 
-On MicroGrid-Type1 the median error falls from 0.96% to 0.01%. With
+On MicroGrid-Type1 the median error is 0.96% with the bases as declared and 0.01% with one per level. With
 [remote voltage control](../powerflow/outer_loops.md) also enabled — the same
 fixture needs it — the worst error reaches **0.09%**, and the machine's own
-reactive output comes within 2% of the published one. Neither fix is visible
-underneath the other: the base defect was larger than the reactive power remote
-control moves, which is why that fixture could not referee remote control until
-this landed.
+reactive output comes within 2% of the published one. Remote control shows there only with the bases
+harmonized, because the base error is larger than the reactive power it moves.
 
 ### What powsybl does
 

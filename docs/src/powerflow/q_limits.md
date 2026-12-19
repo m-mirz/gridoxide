@@ -175,6 +175,11 @@ so that bus is an ordinary `PV` bus with a single injection. The genuinely diffe
 several machines at *different* buses holding one remote bus — needs extra equations inside the
 Newton system, and is not built, because no fixture exercises it.
 
+On RealGrid 62 of the 417 voltage-regulated nodes are shared. Against the published `SvPowerFlow` of
+each machine there the split is within 7.4%, where the solve itself differs from the published state
+by 7.5%. Two controllers that state different targets for one bus are reported in
+`VoltageControlReport::target_conflicts`.
+
 ### What a non-zero `unattributed` means
 
 It means the machines at that bus are all at their limits and *still* cannot account for the reactive
