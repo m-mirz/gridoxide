@@ -147,12 +147,11 @@ literally the degenerate case.
 
 gridoxide implements it too, as `outerloop::AreaInterchange` — and the relationship powsybl's code
 implies is an assertion here rather than a remark: one area with a zero target reproduces distributed
-slack's per-bus shifts and solved voltages exactly. The three additions it needed were the ones this
-paragraph predicted when it still read "gridoxide does not implement area interchange control": an
-area assignment per bus, a scheduled interchange per area, and a per-area mismatch computed from
+slack's per-bus shifts and solved voltages exactly. It takes three things more than distributed slack:
+an area assignment per bus, a scheduled interchange per area, and a per-area mismatch computed from
 tie-line flows in place of the slack deviation used here.
 
-What the prediction missed is that the problem is **over-determined by exactly one**. Both ends of a
+The problem is **over-determined by exactly one**. Both ends of a
 tie are measured *into* the branch, so a set of agreed net positions sums to the tie losses rather
 than to zero; the knobs are one schedule per area and the conditions wanted are that many plus the
 slack on its own schedule. So the slack's own area is the dependent one: its target is not enforced,

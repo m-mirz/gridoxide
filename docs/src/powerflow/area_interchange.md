@@ -95,8 +95,7 @@ the terminal at the **boundary**, not inside the area — in a merged model that
 is the X-node where two areas' lines meet, and `TN_Border_AL11` carries both
 `NL-Line_1`'s and `BE-Line_3`'s tie flow. What belongs to the area is the
 *equipment*; the node is shared. So the seed is the cut branch's **far** end.
-Seeding from the named end put every area's seed on the same border node, which
-showed up as five contested buses and one area owning nothing at all.
+Seeding from the named end would put every area's seed on the same border node.
 
 The sign matters as much. CGMES states `netInterchange` as an *import* —
 "positive sign means flow in to the area" — and `AreaDefinition::targets` is an
@@ -132,7 +131,7 @@ Both are reachable from the command line:
 gridox solve <network> --area-interchange
 ```
 
-### A cross-format check worth having
+### The same areas from two formats
 
 The twelve-node case exists as both `.uct` and `.xiidm`, and
 `ucte_and_iidm_agree_exactly_on_the_twelve_node_case` already establishes they

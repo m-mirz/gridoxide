@@ -92,21 +92,11 @@ cimmodel = { package = "cimoxide-model", version = "0.7.0", optional = true }
 The crate's library is named `cimmodel`, so the code says `cimmodel::CimDataset` whatever the
 package is called; `package =` makes the dependency's name match it.
 
-### Formerly typed structs
+### Reading fields by key
 
-Up to 0.3, cimoxide published `cimoxide-decoder` and `cimoxide-structs`: one generated Rust struct
-per CIM class, read by field (`line.r`). 0.4 merged them into `cimoxide-model` and replaced the
-structs with `Element`s read by key (`line.get_f64("ACLineSegment.r")`). A key names the class that
-declares the attribute, so a breaker's `open` is `Switch.open`. The compiler no longer checks a key:
-a misspelt one reads as absent, the same as an attribute the file leaves out. The CGMES tests are
-what catch one.
-
-### Formerly a git dependency
-
-Until cimoxide's crates.io release, its crates were a git dependency pinned to a `vendor/gridoxide`
-branch — `main` plus one commit force-adding the code generator's normally-gitignored output, since
-the generated source is produced by `cargo run -p cimgen` from ENTSO-E's RDF/SHACL schemas and so
-did not exist on a fresh `main` clone.
+A key names the class that declares the attribute, so a line's resistance is `ACLineSegment.r` and a
+breaker's `open` is `Switch.open`. The compiler does not check a key: a misspelt one reads as absent,
+the same as an attribute the file leaves out. The CGMES tests are what catch one.
 
 ### Updating
 

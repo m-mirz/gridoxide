@@ -9,8 +9,8 @@ That reuse is the recurring theme, and it is worth naming up front. The state es
 flow derivatives are what the sensitivity analysis differentiates with. The Jacobian Newton
 assembles each iteration is the matrix the sensitivities factorize. The sequence-domain parameters
 the unbalanced power flow needs are what the short-circuit calculation assembles its fault network
-from. Each capability cost far less than it would have standalone, and several of them found latent
-bugs in the shared code on their way in.
+from. Work on one of them therefore serves the others: a term added to the branch model reaches every
+calculation that reads it.
 
 This book covers both the *method* (what the equations are, how the sparse solve works, what each
 modeling feature changes about the equation system) and the *tool* (how to build it, which linear

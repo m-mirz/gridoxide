@@ -192,15 +192,15 @@ Left eigenvectors — which participation factors need, and which the dense meth
 two passes converge from different subspaces and are matched by eigenvalue; where that match is
 ambiguous, the mode is reported **without** participation rather than with a plausible wrong one.
 
-Two things measured on the way are worth carrying:
+Two properties of the method:
 
 - **A restart means *growing*.** On a ring of two thousand machines the electromechanical modes are
   packed into a tenth of a hertz, and restarting from a combination of Ritz vectors at a fixed
-  Krylov dimension barely helped — five restarts at dimension 32 moved the residual from `6e-2` to
-  `7e-3`. Raising the dimension to 128 converged to `2e-19` in one cycle, and faster in wall time.
+  Krylov dimension barely helps — five restarts at dimension 32 move the residual from `6e-2` to
+  `7e-3`, where dimension 128 converges to `2e-19` in one cycle, and faster in wall time.
   So a restart doubles the dimension, up to a cap set by memory.
 - **A residual is not an error bar.** It is measured by applying the operator rather than by the
-  textbook estimate `|h_{m+1,m}||e_m^T y|`, which reported `8e-52` where the truth was `1.3e-14`.
+  textbook estimate `|h_{m+1,m}||e_m^T y|`, which can report `8e-52` where the truth is `1.3e-14`.
   But even a true residual only certifies that the pair solves the problem it claims to. How far the
   *eigenvalue* could still move is the eigenvalue's condition, `1/|w^H u|`, and on that same ring the
   forward and adjoint passes disagree at the `1e-4` level with residuals at `3e-14` — not a defect in

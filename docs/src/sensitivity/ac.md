@@ -46,8 +46,7 @@ Any quantity of interest \\(f\\) then follows by the chain rule:
                   + \left.\frac{\partial f}{\partial p}\right|_{x} \\]
 
 For a branch flow, \\(\partial f/\partial x\\) is already computed by
-`branch_flow::terminal_flow_derivs` — written originally for the state estimator, reused here
-unchanged. The second term is zero unless \\(p\\) is the branch's own tap; see
+`branch_flow::terminal_flow_derivs`, which the state estimator uses too. The second term is zero unless \\(p\\) is the branch's own tap; see
 [below](#the-direct-term).
 
 ## Two directions

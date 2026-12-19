@@ -100,12 +100,12 @@ is ordered last, and the factors are then exactly the bordered factorization. Me
 `case1354pegase` (\\(n = 2449\\)), a bordered solve with a *sparse* border row costs **1.4×** a plain
 Newton solve.
 
-The border **row** is not free, and the reasoning that says it should be is wrong. Emitting it
+The border **row** is not free. Emitting it
 densely — which pseudo-arclength genuinely requires, since its row *is* the previous tangent — costs
 **92×** the plain solve at the same size, while the symbolic analysis stays at 1.0×. So this is
 numeric fill during factorization, not a bad ordering, and no argument about COLAMD's dense-row
-handling makes it go away. At 119 buses the same comparison is 1.7×, which is exactly why the
-problem is invisible on small fixtures and why it was found by measuring rather than by reading.
+handling makes it go away. At 119 buses the same comparison is 1.7×, so the
+cost is invisible on small networks.
 
 Hence **`Local` is the default**: its row is the single entry \\(e_k\\), and it carries the same
 transversality guarantee shown above. The continuation index \\(k\\) is part of the sparsity

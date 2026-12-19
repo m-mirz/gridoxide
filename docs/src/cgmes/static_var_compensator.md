@@ -31,8 +31,7 @@ directly as a Mvar value:
 
 The deciding evidence is that powsybl-core's CGMES importer computes exactly `1 / rating` to get the
 susceptance it stores. If `capacitiveRating` were already a Mvar quantity, taking its reciprocal to get a
-susceptance would make no dimensional sense. (See "A bug this caught" below for what happens if you
-believe the doc text instead.)
+susceptance would make no dimensional sense.
 
 An absent or zero rating conventionally means *unlimited* rather than *zero* — mapped to \\(\pm\infty\\)
 (or `±Double.MAX_VALUE`), the same "no rating means no limit" convention tap-changer `xMin`/`xMax` uses.
@@ -80,10 +79,9 @@ network whose entire scheduled generation is 485 MW. That is the same `0.99` tha
 profile's classes rather than a modelled device. See [Reading CGMES Input](./index.md) for why
 FullGrid is an import fixture and not a solve fixture.
 
-The lesson generalises past this class. A conversion can be dimensionally right and still produce an
-absurd number, and the absurdity is the fixture's. Checking the *magnitude* of a converted quantity
-against what the device plausibly is — not just the algebra of the conversion — is what separates
-the two, and is how both of FullGrid's filler values were found.
+A conversion can be dimensionally right and still produce an absurd number, and the absurdity is then
+the fixture's. Checking the *magnitude* of a converted quantity against what the device plausibly is
+— not just the algebra of the conversion — is what separates the two.
 
 ### 2. Three regulation behaviors, in increasing fidelity
 
@@ -123,9 +121,7 @@ an ordinary PQ contribution.
 
 ## Where this fits in gridoxide today
 
-`src/cgmes.rs`'s `StaticVarCompensator` conversion (added alongside the `ACLineSegment.gch` fix — see
-the [Shunt Conductance](./shunt_conductance.md) page — after this fixture's own SVC was found to
-be silently dropped entirely) mirrors `SynchronousMachine`'s existing `RegulatingControl`-driven PV
+`src/cgmes.rs`'s `StaticVarCompensator` conversion mirrors `SynchronousMachine`'s existing `RegulatingControl`-driven PV
 upgrade:
 
 - If the SVC has an enabled, voltage-mode `RegulatingControl`, the controlled bus (concept 3 — possibly

@@ -136,10 +136,8 @@ also say which machine parameter moves a mode, and by how much.
 | Protection | relays on bus voltage, machine speed or angle excursion, with a delay and a located crossing |
 | Input | gridoxide JSON, PSS/E `.dyr`, Dynawo `.dyd`/`.par` |
 
-Deliberately **not** implemented, each for a stated reason:
+Deliberately **not** implemented:
 
 - **Saturation as PSS/E and CGMES state it**, as two points on a curve. It is not convertible to
   Dynawo's exponential characteristic without committing to a shape, so those readers report a
   nonzero value rather than dropping it silently.
-- **Valve rate limits** on a governor. Position limits are implemented; a rate limit constrains a
-  derivative rather than a state, which is a different piece of machinery.

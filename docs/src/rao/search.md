@@ -146,10 +146,9 @@ candidate set change underneath the search — a different problem at every dept
 on the order the actions happened to be tried. The reference names a scenario after it: 2.4.1.2,
 "onConstraint RAs with a constraint triggered by another preventive RA, **no reevaluation**".
 
-Getting this wrong is expensive and flattering. Before the flow half existed, gridoxide offered every
-conditional action unconditionally, and on that scenario used three actions for +97 A where the
-reference uses one and reports −45. A gate reading only margins would have called that an
-improvement.
+Offering every conditional action unconditionally is expensive and flattering: on that scenario it
+uses three actions for +97 A where the reference uses one and reports −45, and a comparison reading
+only margins would call it an improvement.
 
 ## Usage limits
 
@@ -164,8 +163,8 @@ gained 20 MW.
 The limits count *remedial actions*, and a phase shifter that moves is one exactly as much as an
 opened line is. So the two halves of the search spend a single allowance between them and neither can
 be limited on its own. On scenario 2.6.1.3 the whole curative allowance is one action and the
-reference spends it on the shifter, while gridoxide — counting nothing — opened a line *and* moved
-the shifter, then reported a margin for a plan the CRAC forbids.
+reference spends it on the shifter. Opening a line *and* moving the shifter would report a margin for
+a plan the CRAC forbids.
 
 Enforcement is split to match. Growing the tree, a candidate is rejected before it is ever evaluated
 if the set it would make exceeds `max_ra`, `max_topo_per_tso`, `max_ra_per_tso` or
@@ -261,11 +260,6 @@ the branch stays at 10⁹ Ω whatever the CRAC says. The action is not refused �
 change that does nothing, loses to every candidate that does something, and the perimeter reports
 that no remedial action was worth taking. Every margin downstream stays perfectly self-consistent
 while describing a network in which the standby circuit was never reconnected.
-
-Against the reference's suite that was **21 curative closes declined out of 21 offered**, while the
-same actions were taken 8 times out of 8 in the preventive perimeter and 3 out of 3 by automatons —
-which is how it was found. The automaton simulator had always carried its open set as a list; only
-the curative path had not.
 
 The same rule governs what a perimeter hands the next one: the effective set is the search's own
 result, never a union with what went in. A union is safe only while nothing can ever be closed, since
@@ -418,8 +412,7 @@ them, and leaving them in would put one contingency's curative switching into th
 hence into force for every other contingency.
 
 What the reference does here and this does not is re-optimize the curative **range** actions inside
-that same problem, which needs a set-point per action per state. It has been attempted, and the
-more interesting half of that attempt is why it does not pay yet: the reference
+that same problem and keep the result. It would not pay here: the reference
 keeps its curative answer afterwards *because* its second preventive computed one, and gridoxide's
 curative search — a full search tree, with its own stop criterion and per-leaf LP — is currently
 better than any curative column its second preventive problem can produce.

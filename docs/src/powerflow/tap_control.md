@@ -2,10 +2,9 @@
 
 ## Motivation
 
-Every steady-state result in this book before this chapter — power flow, contingency,
-sensitivity, OPF, state estimation, the RAO gate — was computed with transformer taps that never
-move. That is a modelling assumption, and four of the five tools in the
-[feature comparison](../reference/feature_comparison.md) do not make it.
+A plain power flow solves with transformer taps that never move, and so do the contingency,
+sensitivity, OPF and state-estimation calculations built on it. That is a modelling assumption, and
+four of the five tools in the [feature comparison](../reference/feature_comparison.md) need not make it.
 
 A real on-load tap changer holds something. Given a target and a deadband, it steps its position
 until the quantity it regulates is inside:
@@ -119,16 +118,16 @@ look plausible.
 deadbands to inside, and the solve still converges. A per-controller sweep, every other tap held
 where the loop left it, confirms each chosen position.
 
-### A finding worth recording
+### Why Svedala's own tap positions are not the check
 
-The obvious gate — Svedala's SSH tap positions equal its SV ones, so a converged loop must leave
-all eleven alone — has a **false premise**. The fixture's own published solution sits 2–5% away
+Svedala's SSH tap positions equal its SV ones, so it looks as if a converged loop must leave all
+eleven alone. That has a **false premise**. The fixture's own published solution sits 2–5% away
 from the targets its own SSH declares, against half-deadbands of 1–2%. The published state does
 not satisfy the controls the document records, and a loop that left those taps alone would be the
 defective one.
 
-This says nothing bad about the fixture: a conformity model exists to exercise a profile's
-classes, not to be a converged operating point. But it does mean Svedala cannot serve as evidence
+A conformity model exists to exercise a profile's classes, not to be a converged operating point. So
+Svedala cannot serve as evidence
 that the loop leaves *correct* taps alone. SmallGrid, PowerFlow and MiniGrid carry that instead —
 between them ten tap tables, one disabled control and no live one, so nothing may move.
 

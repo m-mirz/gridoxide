@@ -175,15 +175,13 @@ so that bus is an ordinary `PV` bus with a single injection. The genuinely diffe
 several machines at *different* buses holding one remote bus — needs extra equations inside the
 Newton system, and is not built, because no fixture exercises it.
 
-### What the attribution exposed
+### What a non-zero `unattributed` means
 
-It is worth reading `unattributed` on the result. A non-zero value means the machines at that bus
-are all at their limits and *still* cannot account for the reactive power the solve put there.
+It means the machines at that bus are all at their limits and *still* cannot account for the reactive
+power the solve put there.
 
-That used to happen wherever a reactive load shared a regulated bus: the clamp bounded the net
-injection by the machines' own capability, so a machine had to cover the load beyond its limit before
-the clamp fired. On RealGrid 6 of 416 regulated buses came out unattributable, 4.4 MVAr in total; on a
-6,834-bus European case solved against pandapower, 80 of 1,181 voltage-holding buses were switched wrongly and
-voltages were off by up to 0.044 p.u. The importers now shift the bound by the load (above): read from
-MATPOWER or from CGMES, the two solvers agree to 6e-7 p.u. and switch the same 221 buses.
-
+The bound on a bus's net injection has to be the machines' capability *shifted by the load* beside
+them (above). Bounding the net injection by the capability alone makes a machine cover the load beyond
+its limit before the clamp fires, and leaves reactive power no machine accounts for. With the shift,
+gridoxide and pandapower agree to 6e-7 p.u. on a 6,834-bus European case, read from MATPOWER or from
+CGMES, and switch the same 221 of its 1,181 voltage-holding buses.

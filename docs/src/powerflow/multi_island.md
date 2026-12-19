@@ -4,11 +4,10 @@
 
 Real networks aren't always one connected system. Switched-out feeder sections,
 decommissioned equipment, or genuinely separate synchronous areas can leave a Y-bus with
-more than one disconnected component. Before this feature, `newton_raphson` solved the
-whole bus list as a single system regardless: if *any* disconnected component had no
-slack/reference bus in it, that component's Jacobian rows were structurally singular (no
-reference angle to anchor them against), and the **entire solve failed** — even when
-every other component was perfectly solvable on its own.
+more than one disconnected component. Solved as a single system, such a network fails as a
+whole: a component with no slack/reference bus in it has structurally singular Jacobian rows
+(no reference angle to anchor them against), and that makes the **entire solve fail** — even
+when every other component is perfectly solvable on its own.
 
 ## The concepts
 
@@ -54,8 +53,7 @@ solvable power-flow problem, no matter how well-formed the rest of the network i
 distinct responses:
 
 - **Fail the whole solve** — structurally correct in that the system really is singular,
-  but it destroys the results for every other component too. This is the behavior the
-  motivation above describes as the actual bug.
+  but it destroys the results for every other component too.
 - **Emit a null/zero placeholder** — mark the component's buses with fixed
   \\(V = 0,\ P = Q = 0\\) so they contribute nothing to the shared system, and report
   them as unsolved. There's no principled way to fabricate a reference phasor for a
@@ -91,17 +89,17 @@ this is simply what `run_power_flow_analysis`/`run_power_flow_analysis_from_ybus
 Sourceless components get the zero-voltage placeholder, and each component gets its own
 status.
 
-The key architectural fact that makes this cheap rather than a solver rewrite:
-`network::YBusSparse` already exposes everything needed (`n()`, `row(i)`) to build a
-connectivity graph with zero new plumbing, and *every* Jacobian backend already excludes
+The key architectural fact that makes this cheap:
+`network::YBusSparse` exposes everything needed (`n()`, `row(i)`) to build a
+connectivity graph, and *every* Jacobian backend excludes
 `BusType::Slack` buses from its unknowns with no assumption that there's exactly one
 `Slack` bus anywhere in the whole bus list. So marking a sourceless component's buses as
 fixed `Slack` placeholders makes the *existing* `newton_raphson`/`PersistentSolver`
 correctly solve every other component in the same shared call — mathematically
 equivalent, iteration for iteration, to solving each disconnected component
-independently, since there's no Jacobian coupling between them. **Zero changes to the
-solver algorithm itself** were needed; this is a data-preparation pass before the
-existing solve and a status-reporting pass after it.
+independently, since there's no Jacobian coupling between them. The solver algorithm itself
+knows nothing of islands: there is a data-preparation pass before the solve and a
+status-reporting pass after it.
 
 gridoxide has no DC-side traversal in this pass today, so its notion of "component" is
 both notions at once (§1) — `crates/gridoxide-core/src/dc.rs`'s HVDC converters are resolved into AC-side
@@ -119,7 +117,7 @@ The partitioning pipeline lives inside `solver::PersistentSolver::solve` /
 or `newton_raphson` directly — to reuse a cached factorization, pick a specific backend, or
 set a custom `tol`/`max_iter` — gets the exact same island handling for free, with no
 separate opt-in and no risk of silently bypassing it. All three return
-`Vec<solver::IslandReport>` (previously `SolveStatus`/`()`).
+`Vec<solver::IslandReport>`.
 
 `batch::BatchSolver` inherits it too, since each of its workers calls
 `PersistentSolver::solve` per scenario — batching changes how many solves run and on which
@@ -145,10 +143,8 @@ Each of those functions does, internally:
    - **exactly one** → normal, solvable.
    - **zero** → `network::mark_unreferenced_islands` pins every member bus to a fixed
      `V = 0`, `P = Q = 0` placeholder. There is no principled way to fabricate a
-     reference voltage/angle for a genuinely sourceless island, so none is attempted —
-     every unit/sign-convention bug this project has actually fixed got fixed by
-     matching verified physical or reference-implementation behavior, never by
-     guessing, and inventing a slack here would repeat that mistake class.
+     reference voltage/angle for a genuinely sourceless island, so none is
+     attempted.
    - **more than one** → left untouched in the shared solve, and reported as
      `AmbiguousReferenceBus`. This verdict is decided once, up front, and is never later
      overwritten by a numerically-convergent-looking mismatch check — for the reason §3
@@ -160,9 +156,8 @@ Each of those functions does, internally:
    computation `newton_raphson_cached`'s own convergence check already uses to just that
    component's bus indices.
 
-`outerloop::ReactiveLimits` composes on top the same way it always did: each of
-its outer PV→PQ-switching passes calls `PersistentSolver::solve` (now returning
-`Vec<IslandReport>`) and returns that same `Vec<IslandReport>` — from its last pass once
+`outerloop::ReactiveLimits` composes on top: each of its outer PV→PQ-switching passes calls
+`PersistentSolver::solve` and returns that same `Vec<IslandReport>` — from its last pass once
 Q-limits have stabilized, or immediately if some island's own status is `Singular`/
 `MaxIterationsReached`.
 
@@ -200,17 +195,14 @@ marked `Converged` regardless of the overall status, since every backend returns
 fully-finite state — never a partially-updated or NaN-poisoned one — making this post-hoc
 check meaningful even after an overall `Singular` result.
 
-### One existing "sourceless placeholder" precedent
+### CGMES's own de-energized buses
 
 **`cgmes.rs`'s de-energized-bus block** — uses CGMES's own `TopologicalIsland`
 membership (a semantic guarantee from the standard: "only energised
 TopologicalNode-s shall be part of the topological island"), which encodes real domain
-knowledge the raw admittance graph doesn't have — not just a bypass-caller
-accommodation, unlike the PGM case above. Kept unconditionally: per the FullGrid
-diagnosis in Motivation, if the generic pass *replaced* this block, FullGrid's real
-converter gap (`EquivalentBranch` unimplemented) would get silently repackaged as 4
-spurious `NoReferenceBus` islands instead of surfacing as the connectivity bug it
-actually is.
+knowledge the raw admittance graph doesn't have. The generic pass does not replace this block: a
+connection the converter failed to read would then be reported as a `NoReferenceBus` island
+rather than surfacing as the connectivity error it is.
 
 The generic pass layers on top of CGMES's own block, unconditionally, for every entry
 point — a harmless, idempotent no-op for input that's already de-energization-resolved
@@ -223,7 +215,7 @@ per-island reporting once a file genuinely declares more than one `TopologicalIs
 test module needed, since `PersistentSolver::solve` is itself public and does the full
 partitioning/reporting internally): two well-formed islands matching independent
 single-island solves exactly; a no-slack island correctly placeholder-reported without
-poisoning a well-formed neighbor (the literal repro of the original bug); an ambiguous
+poisoning a well-formed neighbor; an ambiguous
 (two-slack) island likewise not poisoning a neighbor; all three non-trivial statuses
 coexisting in one call, in `connected_components`'s bus-index-ascending order; and an
 easy-converging island correctly reported `Converged` even while a deliberately hard one

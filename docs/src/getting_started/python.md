@@ -416,8 +416,7 @@ how they compare.
 ## Building input grids
 
 Two helpers produce or convert PGM JSON, so a working grid doesn't require hand-writing one. Both
-ship in the pip package itself (they used to live only under `scripts/bench/`) and are installed as
-console scripts:
+ship in the pip package itself and are installed as console scripts:
 
 - `gridoxide.generate_grid` — synthetic radial MV/LV distribution grid generator at any scale, pure
   stdlib, no extra dependencies:

@@ -63,7 +63,7 @@ submodule (see `tests/data/cgmes/README.md`):
 | Case | Test | Notes |
 |---|---|---|
 | MicroGrid-BE-MAS | `tests/cgmes_microgrid_be_test.rs` | |
-| MiniGrid | `tests/cgmes_minigrid_test.rs` | First fixture with more than one 3-winding transformer, which exposed and fixed a real star-bus-indexing bug; also real `AsynchronousMachine` loads (~9 MW / ~5 MVAr) |
+| MiniGrid | `tests/cgmes_minigrid_test.rs` | More than one 3-winding transformer, so star buses have to be indexed apart; also real `AsynchronousMachine` loads (~9 MW / ~5 MVAr) |
 | PhaseTapChangerLinear PST | `tests/cgmes_pst_phase_tap_changer_linear_test.rs` | Matches published SV values to ~1e-3 |
 | RealGrid | `tests/cgmes_realgrid_test.rs` | Large real transmission+distribution model, 6252 buses |
 
@@ -100,9 +100,7 @@ of its ten two-winding transformers above 5%, where Svedala has one and RealGrid
 inconsistency here is between the fixture and physics, not between two of its own profiles.
 
 `tests/cgmes_fullgrid_test.rs` pins all of this, including the non-convergence itself, so a
-corrected fixture announces itself. This has cost effort before: `scripts/bench/README.md` records
-that `network::dc_angle_guess` was added specifically to make FullGrid converge, did not, and was
-removed after it broke `case3120sp`.
+corrected fixture announces itself.
 
 **Not built or tested in CI** — the same local/manual-verification posture as `klu` and `pardiso`.
 

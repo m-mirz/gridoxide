@@ -113,9 +113,8 @@ at both ends. Two state-estimation fixtures publish per-node injections either s
 deletes the branch those numbers describe, so it is unavailable wherever they are asserted — branch
 satisfies all eight, merge satisfies two.
 
-Note this is decided by *what the element is*, not by what is attached to it. An earlier version of
-this rule asked whether the endpoints carried appliances, and `vision-validation-network`'s link 74
-refutes it: the link joins two nodes with no appliances at all — apparently the safest possible merge
+Note this is decided by *what the element is*, not by what is attached to it. `vision-validation-network`'s link 74
+shows why: it joins two nodes with no appliances at all — apparently the safest possible merge
 — and power-grid-model still reports 1.964 MW flowing through it.
 
 The threshold row exists because a connection can be electrically zero-impedance without being
@@ -162,10 +161,9 @@ rather than a clamp, so it never has to reconcile the two roles in a single valu
 ### Consequences of the merge, where it is used
 
 CGMES inherits approach 1's limitations directly: switching state cannot change between solves
-without re-importing, and no per-side flow is reportable across a merged switch. There is also an
-empirical reason that side merges rather than stamping branches — it was tried, and the AC
-Newton-Raphson solve *diverged* on FullGrid with 20-odd such branches active at once, which is
-exactly the conditioning cost approach 2 carries.
+without re-importing, and no per-side flow is reportable across a merged switch. What merging
+buys in return is freedom from approach 2's conditioning cost, which matters here because a CGMES
+model can have many closed switches active at once.
 
 ## Tool reference
 

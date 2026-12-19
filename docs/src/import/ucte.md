@@ -30,9 +30,7 @@ BBE1AA1  BBE2AA1  1 0 0.0000 10.000 0.000000   5000
 //                                             ^^^^ permanent rating, amperes
 ```
 
-Nothing in [`types::Line`] or [`types::Transformer`] has anywhere to put that —
-the only rating in the crate before this was the single `rate_a` in the
-companion OPF document. It lands in
+[`types::Line`] and [`types::Transformer`] carry no ratings. It lands in
 [`ratings::BranchLimits`](../reference/provenance.md), indexed by the same flat
 branch index as everything else:
 

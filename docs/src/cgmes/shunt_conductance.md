@@ -55,15 +55,8 @@ whose source format has no loss-tangent equivalent has no way to produce a nonze
 
 ## Where this fits in gridoxide today
 
-Before this fix, `types::Line` had a `b_shunt` field and nothing else — `src/cgmes.rs`'s `ACLineSegment`
-conversion read `bch` but never `gch`, even though its own comment already documented `gch` as one of the
-fields "of the entire line section" (a stale comment that got ahead of the code, not the other way
-around). `network::build_ybus` had no way to stamp a real shunt term even if the conversion had wanted
-to.
-
-The fix uses concept 1's whole-line form with the even split, since that's the same convention gridoxide's
-own `bch` handling already used and `types::Line` already has half-open-line self-loop folding logic that
-only needed a second field threaded through it:
+gridoxide uses concept 1's whole-line form with the even split, the same convention its `bch` handling
+uses, so both halves of the shunt pass through the same half-open-line self-loop folding:
 
 ```rust
 pub struct Line {
@@ -84,23 +77,20 @@ y.add(ln.from, ln.from, y_line + y_shunt_half);
 y.add(ln.to, ln.to, y_line + y_shunt_half);
 ```
 
-`#[serde(default)]` keeps every existing native-JSON and PGM-JSON fixture working unchanged. The PGM
+`#[serde(default)]` lets a native-JSON document leave the field out. The PGM
 importer always sets `g_shunt: 0.0`: PGM's own line schema is concept 3, and `PgmLine` has no `tan1` field
 to derive a conductance from — the same "no data, so no effect" stance the rest of that converter takes.
 
-### Why this mattered more than "a couple of MW out of a large network"
+### What leaving it out would do
 
-The missing MW didn't just make voltages a *little* off everywhere — it concentrated almost entirely
-into one bus's *angle*, and nowhere else. `BE-Line_6`/`BE-Line_2` feed directly into the substation
-hosting MicroGrid-BE-MAS's `StaticVarCompensator` (see the
-[StaticVarCompensator](./static_var_compensator.md) page), a voltage-magnitude-pinned bus.
-A pinned bus can absorb a *reactive*-power mismatch by adjusting its own Q injection, but it has no
-equivalent slack for an *active*-power one — so the several MW this fix restores had, before the fix,
-nowhere to go but that one bus's angle. Cross-validated against pypowsybl's own independent CGMES import
-(`scripts/bench/cross_validate_cgmes_microgrid_be.py`, with both tools pinned to the same reference bus
-so their angles are directly comparable): worst angle deviation across the whole fixture dropped from
-0.34° to 0.07° once `gch` was included — a five-fold improvement concentrated almost entirely at that
-one substation, exactly where the missing real power was actually flowing in.
+A missing conductance does not spread evenly over the network: it lands in the *angles* near the line.
+`BE-Line_6` and `BE-Line_2` feed the substation hosting MicroGrid-BE-MAS's `StaticVarCompensator` (see
+the [StaticVarCompensator](./static_var_compensator.md) page), a voltage-magnitude-pinned bus. A pinned
+bus absorbs a *reactive*-power mismatch by adjusting its own Q injection, but has no equivalent slack
+for an *active*-power one, so several MW too few drawn there shows up as an error in that one bus's
+angle. Against pypowsybl's own CGMES import (`scripts/bench/cross_validate_cgmes_microgrid_be.py`,
+with both tools pinned to the same reference bus), the worst angle deviation across the fixture is
+0.07° with `gch` and 0.34° without it, almost all of the difference at that substation.
 
 ## Tool reference
 

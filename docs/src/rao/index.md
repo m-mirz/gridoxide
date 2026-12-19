@@ -163,9 +163,7 @@ gridox rao tests/data/ucte/3nodes_pst.uct \
 `--parameters` reads OpenRAO's own `RaoParameters` document: the objective (including `MIN_COST`),
 the flow model, MNEC handling, the second-preventive execution condition, the curative stop
 criterion and the search thresholds. Without it a run is max-min-margin on DC with no MNECs and no
-second pass, which is a fraction of what the optimizer does — and until `--parameters` existed that was the *only*
-thing the binary could be asked for, so the gate validated behaviour no user could reach. Settings
-the file states and gridoxide does not read are ignored rather than refused, and
+second pass, which is a fraction of what the optimizer does. Settings the file states and gridoxide does not read are ignored rather than refused, and
 `src/rao/parameters.rs` lists which and why.
 
 Both take a UCTE `.uct`, an IIDM `.xiidm`, or a **CGMES** model — for CGMES, the directory holding
@@ -203,25 +201,14 @@ so the ratio is the whole of it rather than the part that was convenient.
 | `second_preventive.txt` | **123 of 123** | |
 | `min_cost.txt` | 288 of 294 | costly optimization |
 
-Two of the five were vendored **before** the capability they test existed, which is the order the
-rest of this was built in and the only one that works. The second-preventive corpus scored 45 of 108
-with nothing implemented; the costly one scored 165. In both cases the gate then found every defect
-one scenario at a time, and a corpus vendored after the fact only ever confirms what its author
-already believed.
-
 All 32 assertions that do not match are **recorded disagreements rather than a backlog**, in ten
-scenarios. There is no open defect left in the corpus. Each has been measured on the reference's *own* objective, in the unit its own
+scenarios. Each has been measured on the reference's *own* objective, in the unit its own
 configuration selects and with its own MNEC violation cost applied, and in none of them is gridoxide
 worse: some are its `BestTapFinder` rounding a set-point on minimum margin alone, blind to a virtual
 cost its own javadoc warns about; two are gridoxide securing the network more cheaply than the
 reference asks under `MIN_COST`, which is the objective working rather than a defect; the rest are
 ties reached by a different route. The gate names each with the measurement behind it and refuses to
 let a scenario disagree without one — see `RECORDED_DISAGREEMENTS` in `tests/rao_cucumber_test.rs`.
-
-The last open defect — 1.4.1.5 and 1.4.1.6, a curative perimeter spending three actions where the
-reference spends one — is closed. Seven mechanisms had been implemented, measured and refuted
-for it; the eighth was **read** out of the reference's own source rather than guessed, which took a
-morning where the seven had taken weeks. `second_preventive.txt` went 118 → 123.
 
 ## What is not here
 
@@ -251,27 +238,21 @@ morning where the seven had taken weeks. `second_preventive.txt` went 118 → 12
   shifter paying for a preventive push; the column is scoped to the states it governs and is not
   reported, because the curative perimeter that follows decides it properly.
 
-  A range written **relative to the previous instant** is expressed too, and the way it
-  had to be is the interesting part: its window is relative to another *column* — the preventive
-  set-point the same problem is deciding — so it is stated as a **row**, `min ≤ A(r,s) − A(r) ≤ max`,
-  rather than as the column's own bounds. An earlier version declined such a column on the grounds that the LP
-  carries one bound pair per column and no row coupling two of them, which was true of a bound and
-  not of a row. It changes no answer in the vendored corpus; what it removes is a case where the
-  second pass could not see a curative shifter at all.
+  A range written **relative to the previous instant** is expressed too. Its window is relative to
+  another *column* — the preventive set-point the same problem is deciding — so it is stated as a
+  **row**, `min ≤ A(r,s) − A(r) ≤ max`, rather than as the column's own bounds.
 
-  What the reference additionally does is *keep* the curative decisions afterwards rather than
-  re-deriving them. That is a separate change, and measured on its own it cost 2 and fixed nothing.
+  The reference additionally *keeps* the curative decisions afterwards; here the curative perimeter
+  re-derives them.
 
-  What that pass holds is exact about two things it used to get wrong, and both were worth more than
-  any of the architecture around them. A curative **set-point** is deliberately *not* held: the pass
+  What that pass holds matters in two places. A curative **set-point** is deliberately *not* held: the pass
   optimizes one network standing in for every state, so anything held in it is held in the preventive
   and outage states too, where a curative decision is not in force. For a switch that is the price of
   letting the pass see the curative CNECs at all. For a set-point it is a stale iterate — chosen
   against preventive decisions the second pass exists to discard, and recomputed the moment it
   returns — and holding one lets the two passes settle into a fixed point neither can leave. A
-  curative **close** *is* held, which took noticing: the held set is built by adding the branches a
-  curative perimeter leaves open, and a close is invisible to an add-only rule, so the second pass
-  optimized against an overload the curative stage had already removed.
+  curative **close** *is* held: without it the second pass would optimize against an overload the
+  curative stage has already removed.
 
   And the switching is held **only in the states that see it**. This is the one perimeter that spans
   every state at once, so one network for all of them puts a curative branch into the preventive and
@@ -290,7 +271,7 @@ that machine's whole output, and where it reappears decides the flows. On one ve
 single slack sits at the end of a tie into the country that just lost 1000 MW, so it pushes the
 entire make-up back through that country and over the line being measured — 1165 MW against a true
 1000. Weighting by *net* injection rather than generation puts 70% of it back in the same place and
-barely helps, which is why the setting looked innocent for a long time.
+barely helps.
 
 Angle and voltage CNECs are counted rather than modelled, which is what the reference does too: it
 checks them in a separate monitoring pass after the fact rather than putting them in its LP.
