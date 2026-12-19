@@ -44,6 +44,7 @@ fn main() {
         Command::Rao(a) => verdict(run_rao(&a)),
         Command::CgmesSecurity(a) => verdict(run_cgmes_security(&a)),
         Command::Switches(a) => outcome(run_switches(&a)),
+        Command::Import(a) => outcome(run_import(&a)),
     };
     std::process::exit(code);
 }
@@ -1127,6 +1128,77 @@ fn matpower_ac_opf(
 #[cfg(not(feature = "opf"))]
 fn run_opf(_: &args::OpfArgs) -> Result<(), String> {
     Err("this build has no OPF solver; rebuild with `cargo build --features opf`".to_string())
+}
+
+/// `gridox import` — a case of another format as a CGMES model, with what CGMES cannot hold of it
+/// beside the profiles.
+#[cfg(feature = "import")]
+fn run_import(a: &args::ImportArgs) -> Result<(), String> {
+    let path = &a.file;
+    let out = std::path::Path::new(&a.out);
+    // Profiles of two models in one directory would be read as one.
+    if fs::read_dir(out).is_ok_and(|mut files| files.next().is_some()) {
+        return Err(format!("{} has files in it", a.out));
+    }
+    let bytes = fs::read(path).map_err(|e| format!("reading {path}: {e}"))?;
+    let converted = cimimport::convert(path, &bytes, &cimimport::Options::default())
+        .map_err(|e| format!("{path}: {e}"))?;
+    let mut files = converted.files;
+    let mut notes = converted.notes;
+    if cimimport::Format::of(path) == Some(cimimport::Format::Matpower) {
+        // Without its costs the model is still good, so what is wrong with them is a note.
+        match beside_the_model(&String::from_utf8_lossy(&bytes), &files) {
+            Ok(file) if file.costs.is_empty() && file.angle_limits.is_empty() => {}
+            Ok(file) => {
+                let stem = std::path::Path::new(path)
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                let name = format!("{stem}{}", gridoxide::gridox_file::EXTENSION);
+                // The converter's own notes say that it left these out.
+                notes.push(format!(
+                    "{} cost(s) and {} angle limit(s) kept in {name}",
+                    file.costs.len(),
+                    file.angle_limits.len()
+                ));
+                files.push((name, file.to_json()));
+            }
+            Err(e) => notes.push(format!("No costs or angle limits are kept: {e}")),
+        }
+    }
+
+    fs::create_dir_all(out).map_err(|e| format!("making {}: {e}", a.out))?;
+    for (name, text) in &files {
+        let to = out.join(name);
+        fs::write(&to, text).map_err(|e| format!("writing {}: {e}", to.display()))?;
+        println!("{}", to.display());
+    }
+    for note in &notes {
+        eprintln!("note: {note}");
+    }
+    Ok(())
+}
+
+/// The `.gridox.json` file of the MATPOWER case `text`, converted to `files`.
+#[cfg(feature = "import")]
+fn beside_the_model(
+    text: &str,
+    files: &[(String, String)],
+) -> Result<gridoxide::gridox_file::GridoxFile, String> {
+    let mut model = gridoxide::cgmes::CimDataset::default();
+    for (name, xml) in files {
+        let profile = gridoxide::cgmes::CimDataset::decode_str(xml)
+            .map_err(|e| format!("decoding the converted {name}: {e}"))?;
+        model.merge(profile);
+    }
+    gridoxide::matpower::parse(text)
+        .and_then(|case| gridoxide::matpower::gridox_file(&case, &model))
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(feature = "import"))]
+fn run_import(_: &args::ImportArgs) -> Result<(), String> {
+    Err("this build has no converters; rebuild with `--features import`".to_string())
 }
 
 /// `gridox dynamics simulate` — what the network does over time.

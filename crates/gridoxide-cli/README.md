@@ -3,7 +3,8 @@
 `gridox` is the command line of [gridoxide](https://github.com/m-mirz/gridoxide): AC and DC power
 flow, state estimation, short circuit, AC sensitivity, QV curves and continuation, dynamics, DC and
 AC optimal power flow, security analysis and remedial-action optimisation, over MATPOWER (`.m`),
-UCTE-DEF (`.uct`), PowSyBl IIDM (`.xiidm`), power-grid-model JSON and CGMES.
+UCTE-DEF (`.uct`), PowSyBl IIDM (`.xiidm`), power-grid-model JSON and CGMES. `gridox import` turns
+a MATPOWER or UCTE-DEF file into a CGMES model.
 
 ```bash
 cargo install gridoxide-cli

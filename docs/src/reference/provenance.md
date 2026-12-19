@@ -83,6 +83,9 @@ ENTSO-E's schemas.
 cimoxide is Apache-2.0, matching gridoxide's own license — no licensing mismatch from this
 dependency.
 
+The command line's `import` feature adds `cimoxide-import`, the same project's converters from
+MATPOWER and UCTE-DEF, for `gridox import`. The library depends on it only in its tests.
+
 ### The `package =` rename
 
 ```toml
