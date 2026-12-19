@@ -918,13 +918,17 @@ fn open(
             };
             c.declare(&at);
             // `sectionCount` is on this element; the per-section admittance is on
-            // the `shuntLinearModel` child below. Defaulting to one section is
-            // what a document that omits it means.
-            let sections = attrs.number("sectionCount").unwrap_or(1.0);
+            // the `shuntLinearModel` child below. Schema 1.0 to 1.2 have no such
+            // child: both are stated here, the count as `currentSectionCount`.
+            // Defaulting to one section is what a document that omits it means.
+            let sections = attrs
+                .number("sectionCount")
+                .or_else(|| attrs.number("currentSectionCount"))
+                .unwrap_or(1.0);
             c.shunts.push(RawShunt {
                 at,
-                g: 0.0,
-                b: 0.0,
+                g: attrs.or_zero("gPerSection") * sections,
+                b: attrs.or_zero("bPerSection") * sections,
                 sections,
             });
         }
@@ -1380,9 +1384,9 @@ fn convert(c: &mut Collected, options: &IidmOptions) -> Result<IidmImport, IidmE
                 let y_shunt = Complex::new(raw.g2 * z_base, raw.b2 * z_base);
                 let (tap, changer) = build_tap(t, buses[from].u_rated, buses[to].u_rated);
                 // A ratio changer holds the voltage at the side it regulates —
-                // taken as the `to` bus, matching `build_tap`'s own convention
-                // that `rho` acts on side 1. `regulationTerminal` can name a
-                // different one, which this does not follow yet.
+                // taken as the `to` bus, side 2, whose voltage `rho` scales.
+                // `regulationTerminal` can name a different one, which this does
+                // not follow yet.
                 if let Some(reg) = t.ratio.as_ref().filter(|r| r.regulating) {
                     if let Some(kv) = reg.target {
                         tap_regulation.push(crate::outerloop::TapRegulation {
@@ -1526,11 +1530,11 @@ fn to_limits(raw: &RawLimits) -> BranchLimits {
 /// IIDM states a transformer's ratio as `rho` and its shift as `alpha`, both
 /// relative to a *rated* ratio carried separately in `ratedU1`/`ratedU2`. The
 /// nominal part is the same expression UCTE needs — the rated ratio measured
-/// against the two buses' own per-unit bases — and `rho` multiplies it.
+/// against the two buses' own per-unit bases.
 ///
-/// `alpha` is stated in degrees and is negated here: IIDM defines it on side 1
-/// with the opposite sign convention to the MATPOWER-style complex tap
-/// `network::branch_calc_param` expects.
+/// IIDM's two act on side 2: at no load `V₂ = V₁·(U₂/U₁)·ρ·e^{jα}`, with `alpha`
+/// in degrees. The complex tap `network::branch_calc_param` expects divides
+/// side 1 instead, so it is their inverse, `e^{−jα}/ρ`.
 fn build_tap(
     t: &RawTransformerFields,
     u_from: f64,
@@ -1553,8 +1557,8 @@ fn build_tap(
             return Complex::new(1.0, 0.0);
         }
         match ch.steps.get(index as usize) {
-            Some(&(rho, alpha)) => Complex::from_polar(rho, -alpha.to_radians()),
-            None => Complex::new(1.0, 0.0),
+            Some(&(rho, alpha)) if rho > 0.0 => Complex::from_polar(1.0 / rho, -alpha.to_radians()),
+            _ => Complex::new(1.0, 0.0),
         }
     };
 

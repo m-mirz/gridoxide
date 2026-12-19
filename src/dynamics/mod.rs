@@ -43,7 +43,7 @@
 //!
 //! The DAE, its integrator, events and relays, the machine/exciter/governor
 //! model library, the JSON, PSS/E and Dynawo readers, and small-signal
-//! analysis. Saturation and EMT are not implemented.
+//! analysis. EMT is not implemented.
 
 pub mod arnoldi;
 /// ARPACK, as the cross-check `arnoldi` is measured against — never as a

@@ -64,17 +64,19 @@ pub mod gov;
 pub mod load;
 pub mod machine;
 pub mod pss;
+pub mod saturated;
 pub mod unit;
 
 use num_complex::Complex;
 
 pub use avr::{Sexs, VrProportional};
 pub use gov::{GoverProportional, Tgov1};
-pub use load::ZipLoad;
+pub use load::{ExponentialLoad, ZipLoad};
 pub use machine::{
     GenCls, GenRound, GenSalient, GenTransient, Machine, MachineInit, MachineJacobian,
 };
 pub use pss::Stab1;
+pub use saturated::{GenSaturated, Saturation};
 pub use unit::GeneratingUnit;
 
 /// The four partial-derivative blocks a model contributes to the DAE Jacobian.
@@ -131,6 +133,8 @@ pub enum InitError {
     /// allows has no equilibrium at all, and saying so beats initializing to a
     /// state the model would immediately leave.
     OutsideLimits { name: &'static str, value: f64 },
+    /// A load stated `given` ways to follow the voltage, where one is needed.
+    LoadCharacteristic { given: usize },
 }
 
 impl std::fmt::Display for InitError {
@@ -149,6 +153,13 @@ impl std::fmt::Display for InitError {
                 write!(
                     f,
                     "equilibrium value of {name} ({value}) lies outside its limits"
+                )
+            }
+            InitError::LoadCharacteristic { given } => {
+                write!(
+                    f,
+                    "a load takes one of `zip` and `exponents`, got {}",
+                    if *given == 0 { "neither" } else { "both" }
                 )
             }
         }

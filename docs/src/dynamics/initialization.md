@@ -78,7 +78,7 @@ deriving the same rotor angle from the same terminal condition by independent ro
 
 ## What loads become
 
-Constant admittance, derived at the solved voltage, unless a `ZipLoad` device says otherwise. This
+Constant admittance, derived at the solved voltage, unless a load device says otherwise. This
 is exact at `t = 0` by construction, and it is a real modelling choice with real consequences: a
 constant-impedance load sheds power as the square of the voltage, so it is *optimistic* about
 voltage recovery compared with a constant-power one. See [The Model Library](./models.md).

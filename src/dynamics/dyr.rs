@@ -43,10 +43,10 @@
 //!
 //! # Saturation is read and discarded
 //!
-//! `GENROU` carries `S(1.0)` and `S(1.2)`, the saturation characteristic. No
-//! model here implements saturation — that choice waits for a reference to
-//! compare against — so those two parameters
-//! are parsed, checked, and dropped. A **nonzero** value produces a
+//! `GENROU` carries `S(1.0)` and `S(1.2)`, two points of the saturation
+//! characteristic. The one characteristic a model here implements,
+//! [`saturated`](super::models::saturated), is Dynawo's, which is stated
+//! otherwise, so those two parameters are parsed, checked, and dropped. A **nonzero** value produces a
 //! [`DyrWarning::SaturationIgnored`], because ignoring it changes answers and a
 //! silent drop would be the kind of omission that only shows up as a small
 //! unexplained disagreement later.
@@ -525,6 +525,7 @@ pub fn to_units(
             avr: None,
             gov: None,
             pss: None,
+            step_up: None,
         });
     }
 

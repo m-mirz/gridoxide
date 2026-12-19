@@ -146,6 +146,9 @@ mod distributed_slack_test;
 #[cfg(all(feature = "dynamics", feature = "iidm"))]
 #[path = "dynamics_dyd_test.rs"]
 mod dynamics_dyd_test;
+#[cfg(all(feature = "dynamics", feature = "iidm"))]
+#[path = "dynamics_dynawo_fault_test.rs"]
+mod dynamics_dynawo_fault_test;
 #[cfg(feature = "dynamics")]
 #[path = "dynamics_dyr_test.rs"]
 mod dynamics_dyr_test;
@@ -164,6 +167,9 @@ mod dynamics_reference_test;
 #[cfg(feature = "dynamics")]
 #[path = "dynamics_relay_test.rs"]
 mod dynamics_relay_test;
+#[cfg(feature = "dynamics")]
+#[path = "dynamics_saturation_test.rs"]
+mod dynamics_saturation_test;
 #[cfg(feature = "dynamics")]
 #[path = "dynamics_simulation_test.rs"]
 mod dynamics_simulation_test;

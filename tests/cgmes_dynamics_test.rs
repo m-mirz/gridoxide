@@ -197,6 +197,7 @@ fn kundurs_example_is_the_same_through_cgmes() {
                 avr: None,
                 gov: None,
                 pss: None,
+                step_up: None,
             }],
             loads: Vec::new(),
             fixed_buses: vec![0],

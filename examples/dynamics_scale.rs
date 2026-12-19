@@ -103,6 +103,7 @@ fn case(n_bus: usize) -> DynamicsDocument {
                     rate: Limits::NONE,
                 })),
                 pss: None,
+                step_up: None,
             });
         }
     }
