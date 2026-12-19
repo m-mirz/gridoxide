@@ -29,6 +29,7 @@
 use std::sync::{Arc, Mutex};
 
 pub mod balanced;
+mod dc;
 mod equipment;
 pub mod phases;
 mod result;
@@ -36,12 +37,14 @@ mod table;
 mod topology;
 
 pub use balanced::BalancedNetwork;
+pub use dc::{DcGrid, DcPoint};
 pub use equipment::{
-    Ends, ExternalGrid, Generator, Line, Load, Node, Power, Shunt, Switch, TapChanger, TapControl,
-    TapStep, Transformer, Transformer3, Winding, ZeroSequence,
+    Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Line, Load, Node,
+    Power, Shunt, Switch, TapChanger, TapControl, TapStep, Transformer, Transformer3, Winding,
+    ZeroSequence,
 };
 pub use phases::PhaseNetwork;
-pub use result::{Flow, PowerFlow, TapResult, Voltage};
+pub use result::{ConverterFlow, Flow, PowerFlow, TapResult, Voltage};
 pub use table::Table;
 pub use topology::Topology;
 
@@ -95,6 +98,9 @@ pub struct Model {
     pub generators: Table<Generator>,
     pub external_grids: Table<ExternalGrid>,
     pub shunts: Table<Shunt>,
+    pub dc_nodes: Table<DcNode>,
+    pub dc_lines: Table<DcLine>,
+    pub converters: Table<Converter>,
     /// What the importer decided or left out.
     pub notes: Vec<String>,
     kept: Kept,
@@ -114,6 +120,9 @@ impl Default for Model {
             generators: Table::default(),
             external_grids: Table::default(),
             shunts: Table::default(),
+            dc_nodes: Table::default(),
+            dc_lines: Table::default(),
+            converters: Table::default(),
             notes: Vec::new(),
             kept: Kept::default(),
         }
@@ -121,7 +130,7 @@ impl Default for Model {
 }
 
 /// What a model's networks depend on: the revision of every table, and the base.
-type Revision = ([u64; 9], u64);
+type Revision = ([u64; 12], u64);
 
 /// The balanced network, with the revision of the model it was made from.
 #[derive(Debug, Default)]
@@ -161,6 +170,9 @@ impl Model {
                 self.generators.revision(),
                 self.external_grids.revision(),
                 self.shunts.revision(),
+                self.dc_nodes.revision(),
+                self.dc_lines.revision(),
+                self.converters.revision(),
             ],
             self.base_mva.to_bits(),
         )
@@ -253,6 +265,46 @@ impl Generator {
             q_max: None,
             cost: None,
             kind: crate::types::ZipKind::ConstPower,
+        }
+    }
+}
+
+impl DcLine {
+    /// One of this resistance, in ohm.
+    pub fn new(from: impl Into<String>, to: impl Into<String>, r: f64) -> Self {
+        Self {
+            name: None,
+            from: from.into(),
+            to: to.into(),
+            in_service: true,
+            r,
+        }
+    }
+}
+
+impl Converter {
+    /// One without losses that draws no reactive power.
+    pub fn new(
+        node: impl Into<String>,
+        positive: impl Into<String>,
+        negative: impl Into<String>,
+        control: ConverterControl,
+    ) -> Self {
+        Self {
+            name: None,
+            node: node.into(),
+            dc_nodes: [positive.into(), negative.into()],
+            in_service: true,
+            control,
+            q: 0.0,
+            voltage: None,
+            voltage_node: None,
+            q_min: None,
+            q_max: None,
+            line_commutated: false,
+            loss_idle: 0.0,
+            loss_linear: 0.0,
+            loss_quadratic: 0.0,
         }
     }
 }

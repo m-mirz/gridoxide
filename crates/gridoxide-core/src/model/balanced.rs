@@ -3,7 +3,10 @@
 use num_complex::Complex;
 
 use super::topology::{Branches, LegOf, PuLine, Topology, grid_impedance};
-use super::{Flow, Model, ModelError, PowerFlow, Table, TapControl, TapResult, Voltage};
+use super::{
+    ConverterFlow, DcGrid, Flow, Model, ModelError, PowerFlow, Table, TapControl, TapResult,
+    Voltage,
+};
 use crate::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
 use crate::network::{ShuntAdm, YBusSparse, build_ybus, classify, connected_components};
 use crate::network::{effective_injection, half_open_branch_shunt, mark_unreferenced_islands};
@@ -34,12 +37,14 @@ pub struct BalancedNetwork {
     pub transformer3_ends: Vec<[Option<(usize, Terminal)>; 3]>,
     /// By place in [`Model::external_grids`], for one behind an impedance.
     grid_branch: Vec<Option<usize>>,
-    /// The generators that hold a voltage, with the bus they feed in at and the one they hold.
+    /// The generators and converters that hold a voltage, with the bus they feed in at and the one they hold.
     pub machines: Vec<RegulatingMachine>,
     /// By place in [`transformers`](Self::transformers), for those whose position may be moved.
     pub changers: Vec<Option<TapChanger>>,
     /// What those hold.
     pub regulation: Vec<TapRegulation>,
+    /// The DC side, solved.
+    pub dc: DcGrid,
     leg_of: Vec<LegOf>,
     /// What was decided for the model where it left something open.
     pub notes: Vec<String>,
@@ -117,6 +122,8 @@ impl BalancedNetwork {
         let branches = Branches::new(model, &topology)?;
         let base = model.base_mva;
         let mut notes = topology.notes.clone();
+        let dc = DcGrid::new(model)?;
+        notes.extend(dc.notes.iter().cloned());
 
         let mut buses: Vec<Bus> = topology
             .kv
@@ -142,6 +149,7 @@ impl BalancedNetwork {
             q: f64,
             q_min: f64,
             q_max: f64,
+            by_generator: bool,
         }
         let mut held: Vec<Option<Held>> = (0..topology.kv.len()).map(|_| None).collect();
         let mut machines = Vec::new();
@@ -192,6 +200,7 @@ impl BalancedNetwork {
                 q: 0.0,
                 q_min: 0.0,
                 q_max: 0.0,
+                by_generator: true,
             });
             if here.voltage != voltage {
                 notes.push(format!(
@@ -205,6 +214,71 @@ impl BalancedNetwork {
             here.q_min += q_min;
             here.q_max += q_max;
         }
+        for ((id, c), point) in model.converters.iter().zip(&dc.converters) {
+            let at = topology.bus(model, "converter", id, &c.node)?;
+            let holds = c.voltage_node.as_ref().unwrap_or(&c.node);
+            let bus = topology.bus(model, "converter", id, holds)?;
+            let (Some(at), Some(point)) = (at, point) else {
+                continue;
+            };
+            let s = -Complex::new(point.p, point.q) / base;
+            check_power("converter", id, s)?;
+            inject(&mut buses[at], s, ZipKind::ConstPower);
+            let Some(kv) = c.voltage.filter(|_| point.runs) else {
+                continue;
+            };
+            if !(kv > 0.0 && kv.is_finite()) {
+                return Err(ModelError::Invalid(format!(
+                    "converter \"{id}\": it holds {kv} kV"
+                )));
+            }
+            let Some(bus) = bus else {
+                notes.push(format!(
+                    "converter \"{id}\" holds the voltage of node \"{holds}\", which is out of \
+                     service: it draws its stated reactive power"
+                ));
+                continue;
+            };
+            // It draws what a generator feeds in.
+            let (q_min, q_max) = (
+                c.q_max.map_or(f64::NEG_INFINITY, |q| -q / base),
+                c.q_min.map_or(f64::INFINITY, |q| -q / base),
+            );
+            let voltage = kv / topology.kv[bus];
+            let here = held[bus].get_or_insert(Held {
+                voltage,
+                q: 0.0,
+                q_min: 0.0,
+                q_max: 0.0,
+                by_generator: false,
+            });
+            if here.voltage != voltage {
+                notes.push(format!(
+                    "converter \"{id}\" is to hold another voltage at node \"{holds}\" than what \
+                     holds it already, which is kept"
+                ));
+            }
+            machines.push(RegulatingMachine {
+                id: id.to_string(),
+                at_bus: at,
+                controls_bus: bus,
+                target_pu: here.voltage,
+                q_min,
+                q_max,
+                q_scheduled: s.im,
+                key: None,
+            });
+            if bus == at {
+                here.q += s.im;
+            }
+            here.q_min += q_min;
+            here.q_max += q_max;
+        }
+        // A converter moves the power its DC side gives it, so it cannot balance the grid.
+        let generates = |bus: usize| {
+            held.get(bus)
+                .is_some_and(|h| h.as_ref().is_some_and(|h| h.by_generator))
+        };
         for (bus, held) in buses.iter_mut().zip(&held) {
             if let Some(held) = held {
                 bus.bus_type = BusType::PV;
@@ -221,7 +295,7 @@ impl BalancedNetwork {
             let (Some(angle), &Some(at)) = (node.reference, at) else {
                 continue;
             };
-            if held[at].is_some() {
+            if generates(at) {
                 buses[at].bus_type = BusType::Slack;
                 buses[at].voltage_ang = angle.to_radians();
             } else {
@@ -272,7 +346,9 @@ impl BalancedNetwork {
         }
 
         if !buses.iter().any(|b| b.bus_type == BusType::Slack)
-            && let Some(first) = buses.iter().position(|b| b.bus_type == BusType::PV)
+            && let Some(first) = buses
+                .iter()
+                .position(|b| b.bus_type == BusType::PV && generates(b.idx))
         {
             buses[first].bus_type = BusType::Slack;
             let of_node = topology.bus_of_node.iter().position(|b| *b == Some(first));
@@ -423,6 +499,7 @@ impl BalancedNetwork {
             machines,
             changers,
             regulation,
+            dc,
             leg_of,
             notes,
         })
@@ -559,6 +636,17 @@ impl BalancedNetwork {
             external_grids.insert(id, feeds);
         }
 
+        let (generators, converters) = self.outputs(model, buses, &supplied, &by_grid, &rest)?;
+        let mut notes = self.notes.clone();
+        for (id, _) in converters.iter().filter(|(_, c)| c.p != 0.0) {
+            if !voltages.contains(&model.converters.get(id).expect("its id").node) {
+                notes.push(format!(
+                    "converter \"{id}\" is at a node without supply, and its DC side is solved as \
+                     if it had one"
+                ));
+            }
+        }
+
         Ok(PowerFlow {
             converged: report.stats.status == SolveStatus::Converged,
             iterations: (outer.and_then(|o| o.report.as_ref()))
@@ -567,27 +655,40 @@ impl BalancedNetwork {
             lines: ends_of(&model.lines, &self.line_ends, flow),
             transformers: ends_of(&model.transformers, &self.transformer_ends, flow),
             transformers3: ends_of(&model.transformers3, &self.transformer3_ends, flow),
-            generators: self.generator_output(model, buses, &supplied, &by_grid, &rest)?,
+            generators,
             external_grids,
+            converters,
+            dc_voltages: self.dc.voltages(model),
+            dc_lines: self.dc.currents(model),
             taps,
-            notes: self.notes.clone(),
+            notes,
         })
     }
 
-    /// What each generator in service feeds in. Those that hold a voltage share their bus's
-    /// reactive power by their ranges, and the first one at the reference takes up the active power
-    /// that balances the grid: MATPOWER's rules.
-    fn generator_output(
+    /// What each generator in service feeds in, and each converter draws. Those that hold a voltage
+    /// share their bus's reactive power by their ranges, and the first generator at the reference
+    /// takes up the active power that balances the grid: MATPOWER's rules.
+    #[allow(clippy::type_complexity)]
+    fn outputs(
         &self,
         model: &Model,
         buses: &[Bus],
         supplied: &[bool],
         by_grid: &[bool],
         rest: &[Complex<f64>],
-    ) -> Result<Table<Flow<f64>>, ModelError> {
+    ) -> Result<(Table<Flow<f64>>, Table<ConverterFlow<f64>>), ModelError> {
         let base = model.base_mva;
         let mut output = Table::default();
-        let mut holding: Vec<Vec<(String, f64, f64, f64)>> = vec![Vec::new(); buses.len()];
+        let mut converters = self.dc.flows(model, |p| p);
+        // Generators come first, so one is the first of a group if the group has any.
+        struct Holding {
+            id: String,
+            converter: bool,
+            q: f64,
+            low: f64,
+            high: f64,
+        }
+        let mut holding: Vec<Vec<Holding>> = (0..buses.len()).map(|_| Vec::new()).collect();
         for (id, g) in model.generators.iter() {
             let at = self.topology.bus(model, "generator", id, &g.node)?;
             let Some(at) = at.filter(|&at| g.in_service && supplied[at]) else {
@@ -608,30 +709,56 @@ impl BalancedNetwork {
                     g.q_min.unwrap_or(f64::NEG_INFINITY),
                     g.q_max.unwrap_or(f64::INFINITY),
                 );
-                holding[at].push((id.to_string(), own.q, low, high));
+                holding[at].push(Holding {
+                    id: id.to_string(),
+                    converter: false,
+                    q: own.q,
+                    low,
+                    high,
+                });
             }
             output.insert(id, own);
         }
-        for (at, group) in holding.iter().enumerate() {
-            let Some((first, ..)) = group.first() else {
+        for ((id, c), point) in model.converters.iter().zip(&self.dc.converters) {
+            let at = self.topology.bus(model, "converter", id, &c.node)?;
+            let (Some(at), Some(point)) = (at.filter(|&at| supplied[at]), point) else {
                 continue;
             };
-            if self.buses[at].bus_type == BusType::Slack {
-                output.get_mut(first).expect("just inserted").p += rest[at].re;
+            if c.voltage.is_some() && point.runs && !by_grid[at] {
+                holding[at].push(Holding {
+                    id: id.to_string(),
+                    converter: true,
+                    q: -point.q,
+                    low: c.q_max.map_or(f64::NEG_INFINITY, |q| -q),
+                    high: c.q_min.map_or(f64::INFINITY, |q| -q),
+                });
             }
-            let total = group.iter().map(|g| g.1).sum::<f64>() + rest[at].im;
-            let lowest: f64 = group.iter().map(|g| g.2).sum();
-            let range: f64 = group.iter().map(|g| g.3 - g.2).sum();
+        }
+        for (at, group) in holding.iter().enumerate() {
+            let Some(first) = group.first() else {
+                continue;
+            };
+            if self.buses[at].bus_type == BusType::Slack && !first.converter {
+                output.get_mut(&first.id).expect("just inserted").p += rest[at].re;
+            }
+            let total = group.iter().map(|g| g.q).sum::<f64>() + rest[at].im;
+            let lowest: f64 = group.iter().map(|g| g.low).sum();
+            let range: f64 = group.iter().map(|g| g.high - g.low).sum();
             let by_range = range.is_finite() && range > 1e-9 * base;
-            for (id, _, low, high) in group {
-                output.get_mut(id).expect("just inserted").q = if by_range {
-                    low + (total - lowest) * (high - low) / range
+            for g in group {
+                let q = if by_range {
+                    g.low + (total - lowest) * (g.high - g.low) / range
                 } else {
                     total / group.len() as f64
                 };
+                if g.converter {
+                    converters.get_mut(&g.id).expect("it is in service").q = -q;
+                } else {
+                    output.get_mut(&g.id).expect("just inserted").q = q;
+                }
             }
         }
-        Ok(output)
+        Ok((output, converters))
     }
 }
 

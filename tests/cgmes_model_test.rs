@@ -8,8 +8,10 @@ use gridoxide::branch_flow::{Terminal, branch_params};
 use gridoxide::cgmes::CgmesTopologyMode::{self, BusBranchFromTp, NodeBreakerFromEq};
 use gridoxide::cgmes::model::to_model;
 use gridoxide::cgmes::{CgmesNetwork, CimDataset};
-use gridoxide::cgmes::{cgmes_to_network_with, load_profiles};
-use gridoxide::model::Model;
+use gridoxide::cgmes::{
+    cgmes_resolve_dc_converters_with, cgmes_to_network_with, load_profiles, out_of_service,
+};
+use gridoxide::model::{ConverterControl, Model, Table};
 use gridoxide::solver::{IslandStatus, SolveStatus};
 use gridoxide::{PowerFlowOptions, RemoteControlData, TapData, run_power_flow_with_remote};
 use num_complex::Complex;
@@ -68,7 +70,9 @@ fn siemens(y: [Complex<f64>; 4], u: [f64; 2]) -> [Complex<f64>; 4] {
 
 fn compare(name: &str, ds: &CimDataset, mode: CgmesTopologyMode) -> Compared {
     let mut net = cgmes_to_network_with(ds, S_BASE, mode).unwrap_or_else(|e| panic!("{name}: {e}"));
-    let model = to_model(ds, mode).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let mut model = to_model(ds, mode).unwrap_or_else(|e| panic!("{name}: {e}"));
+    // The network has none: they are compared on their own.
+    model.converters = Table::default();
     let mut compared = Compared::default();
     compare_branches(name, &mut net, &model, &mut compared);
     compare_voltages(name, ds, &net, &model, &mut compared);
@@ -307,7 +311,7 @@ fn relicapgrid(areas: &[&str]) -> Option<CimDataset> {
 /// Espheim is compared from the TP only, alone and merged: its switches connect a machine the SV has
 /// on a dead node, which the network reader then has as a second angle reference
 /// (`where_the_tp_and_the_switches_disagree_two_references_meet`), and the model does not.
-/// Jotunheim is converters, which neither reads here.
+/// Jotunheim is converters, which are left out here.
 #[test]
 fn relicapgrid_is_what_the_network_reader_makes_of_it() {
     let igms = [
@@ -551,4 +555,95 @@ fn limits_are_read_with_the_equipment() {
         .chain(model.transformers.iter().flat_map(|(_, t)| t.rating_a))
         .chain(model.transformers3.iter().flat_map(|(_, t)| t.rating_a));
     assert!(ends.into_iter().all(|amps| amps.is_some_and(|a| a > 0.0)));
+}
+
+/// The published state of two of ReliCapGrid's DC links: a bipole whose neutral carries the current
+/// of both poles, and a symmetrical monopole without earth. That of the third, between Espheim and
+/// Svedala, has 29 MW on the DC side of a converter and 10 MW on its AC side.
+///
+/// What the converters hold is taken from the published state, since the SSH's set-points are not
+/// those it was solved for.
+#[test]
+fn dc_links_are_in_their_published_state() {
+    for (area, converters) in [("DC-Nordheim-Galia", 4), ("Britheim", 2)] {
+        let Some(ds) = relicapgrid(&[area]) else {
+            return;
+        };
+        let mut model = to_model(&ds, BusBranchFromTp).unwrap();
+        let ids = model.converters.ids().to_vec();
+        assert_eq!(ids.len(), converters, "{area}");
+        let published = |id: &str, key: &str| {
+            let value = ds.entries[id].get_f64(&format!("ACDCConverter.{key}"));
+            value.unwrap_or_else(|| panic!("{area}: {id} has no {key}"))
+        };
+        for id in &ids {
+            let target = match model.converters.get(id).unwrap().control {
+                ConverterControl::DcVoltage { .. } => ConverterControl::DcVoltage {
+                    target: published(id, "udc"),
+                },
+                _ => ConverterControl::Power {
+                    target: published(id, "p"),
+                },
+            };
+            model.converters.get_mut(id).unwrap().control = target;
+        }
+        let result = model.power_flow(PowerFlowOptions::default()).unwrap();
+        for id in &ids {
+            let c = result.converters.get(id).unwrap();
+            for (what, here, there, within) in [
+                ("udc", c.dc_kv, published(id, "udc"), 2e-3),
+                ("idc", c.dc_current, published(id, "idc"), 0.02),
+                ("p", c.p, published(id, "p"), 0.03),
+                ("poleLossP", c.loss, published(id, "poleLossP"), 0.03),
+            ] {
+                assert!(
+                    (here - there).abs() < within,
+                    "{area}: {id}: {what} is {here}, published {there}"
+                );
+            }
+        }
+    }
+}
+
+/// Where the return is earthed at both ends, which is all the network reader has, the converters
+/// inject there what they do here, also with a link's line out.
+#[test]
+fn earthed_dc_links_are_those_of_the_network_reader() {
+    let read = || relicapgrid(&["DC-Espheim-Svedala"]);
+    let (Some(link), Some(mut open)) = (read(), read()) else {
+        return;
+    };
+    let line = open.by_type["DCLineSegment"][0].clone();
+    let out = out_of_service(&open.entries[&line]);
+    open.entries.insert(line, out);
+    let mut cases = vec![("link", link), ("link without its line", open)];
+    if let Some(dir) = conformity("MicroGrid/MicroGrid-Type2/MicroGrid-Type2-HVDC-MAS") {
+        let boundary = dir.join("../MicroGrid-Type2-BD-MAS");
+        cases.push(("MicroGrid", decode(&[dir, boundary])));
+    }
+    for (name, ds) in cases {
+        let net = cgmes_to_network_with(&ds, S_BASE, BusBranchFromTp).unwrap();
+        let mut with = net.buses.clone();
+        cgmes_resolve_dc_converters_with(&ds, &mut with, S_BASE, BusBranchFromTp).unwrap();
+        let model = to_model(&ds, BusBranchFromTp).unwrap();
+        let result = model.power_flow(PowerFlowOptions::default()).unwrap();
+        let mut here = vec![Complex::new(0.0, 0.0); with.len()];
+        for (id, c) in result.converters.iter() {
+            let at = net.node_bus[&model.converters.get(id).unwrap().node];
+            here[at] -= Complex::new(c.p, c.q) / 100.0;
+        }
+        for (k, here) in here.iter().enumerate() {
+            let there = Complex::new(
+                with[k].p_spec - net.buses[k].p_spec,
+                with[k].q_spec - net.buses[k].q_spec,
+            );
+            assert!((here - there).norm() < 1e-7, "{name}: {here}, {there}");
+        }
+        let carries = here.iter().filter(|s| s.re.abs() > 0.05).count();
+        assert_eq!(
+            carries,
+            if name.contains("without") { 0 } else { 2 },
+            "{name}"
+        );
+    }
 }

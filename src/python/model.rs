@@ -34,6 +34,9 @@ enum Kind {
     Generators,
     ExternalGrids,
     Shunts,
+    DcNodes,
+    DcLines,
+    Converters,
 }
 
 impl Kind {
@@ -49,6 +52,9 @@ impl Kind {
             Kind::Generators => "generator",
             Kind::ExternalGrids => "external grid",
             Kind::Shunts => "shunt",
+            Kind::DcNodes => "DC node",
+            Kind::DcLines => "DC line",
+            Kind::Converters => "converter",
         }
     }
 }
@@ -91,6 +97,18 @@ macro_rules! table {
             }
             Kind::Shunts => {
                 let $t = &mut $model.shunts;
+                $body
+            }
+            Kind::DcNodes => {
+                let $t = &mut $model.dc_nodes;
+                $body
+            }
+            Kind::DcLines => {
+                let $t = &mut $model.dc_lines;
+                $body
+            }
+            Kind::Converters => {
+                let $t = &mut $model.converters;
                 $body
             }
         }
@@ -338,7 +356,7 @@ impl PyElement {
 /// A grid as its equipment: load it once, change it, and analyse it in several ways.
 ///
 /// `nodes`, `switches`, `lines`, `transformers`, `transformers3`, `loads`, `generators`,
-/// `external_grids` and `shunts` hold the elements by id. Powers are in MW and MVAr, voltages in kV,
+/// `external_grids`, `shunts`, `dc_nodes`, `dc_lines` and `converters` hold the elements by id. Powers are in MW and MVAr, voltages in kV,
 /// impedances in ohm, admittances in siemens, angles in degrees.
 ///
 ///     m = gridoxide.Model.load("case14.m")
@@ -458,6 +476,22 @@ impl PyModel {
     #[getter]
     fn shunts(&self) -> PyTable {
         self.table(Kind::Shunts)
+    }
+
+    #[getter]
+    fn dc_nodes(&self) -> PyTable {
+        self.table(Kind::DcNodes)
+    }
+
+    #[getter]
+    fn dc_lines(&self) -> PyTable {
+        self.table(Kind::DcLines)
+    }
+
+    /// Converters between an AC node and two DC nodes.
+    #[getter]
+    fn converters(&self) -> PyTable {
+        self.table(Kind::Converters)
     }
 
     /// Solves the power flow, balanced or, with `three_phase=True`, of phases a, b and c.
@@ -633,6 +667,14 @@ pub struct PyPowerFlow {
     /// Id to `(p, q)`: what it feeds in.
     generators: Py<PyDict>,
     external_grids: Py<PyDict>,
+    /// Id to a dict: the `p` and `q` the converter draws from its AC node, MW and MVAr, the voltage
+    /// between its DC nodes `dc_kv`, its `dc_current` in A, positive where it feeds the DC side, and
+    /// its `loss`, MW.
+    converters: Py<PyDict>,
+    /// DC node id to its voltage to earth, kV.
+    dc_voltages: Py<PyDict>,
+    /// DC line id to its current from `from` to `to`, A.
+    dc_lines: Py<PyDict>,
     /// A dict for each tap changer that was to hold something: its `transformer` and `winding`, its
     /// `position` and the one `before`, and the `outcome`: `"in_deadband"`, `"at_limit"`,
     /// `"closest"` where no position comes closer, `"insensitive"` where it has no influence on
@@ -667,6 +709,17 @@ impl PyPowerFlow {
             transformers3: flows(py, &r.transformers3)?,
             generators: by_id(py, &r.generators, flow)?,
             external_grids: by_id(py, &r.external_grids, flow)?,
+            converters: by_id(py, &r.converters, |py, c| {
+                let dict = PyDict::new(py);
+                dict.set_item("p", c.p.to_py(py)?)?;
+                dict.set_item("q", c.q.to_py(py)?)?;
+                dict.set_item("dc_kv", c.dc_kv)?;
+                dict.set_item("dc_current", c.dc_current)?;
+                dict.set_item("loss", c.loss)?;
+                Ok(dict.into_any())
+            })?,
+            dc_voltages: by_id(py, &r.dc_voltages, |py, v| v.to_py(py))?,
+            dc_lines: by_id(py, &r.dc_lines, |py, v| v.to_py(py))?,
             taps: r.taps.iter().map(|t| tap(py, t)).collect::<PyResult<_>>()?,
             notes: r.notes,
         })
@@ -688,6 +741,8 @@ pub struct PyOptimalPowerFlow {
     angle: Py<PyDict>,
     /// Id to `(p, q)`: the output of each generator in service, MW and MVAr.
     generators: Py<PyDict>,
+    /// Id to `(p, q)`: what each converter in service draws from its AC node.
+    converters: Py<PyDict>,
     /// Node id to `(p, q)`: what one more MWh, and one more MVArh, there would cost.
     prices: Py<PyDict>,
     /// Id to `((p, q), (p, q))`: MW and MVAr into it at `from` and at `to`.
@@ -716,6 +771,7 @@ impl PyOptimalPowerFlow {
             v_kv: voltage(py, &r.voltages, |v| v.kv)?,
             angle: voltage(py, &r.voltages, |v| v.angle)?,
             generators: by_id(py, &r.generators, flow)?,
+            converters: by_id(py, &r.converters, flow)?,
             prices: by_id(py, &r.prices, flow)?,
             lines: flows(py, &r.lines)?,
             transformers: flows(py, &r.transformers)?,

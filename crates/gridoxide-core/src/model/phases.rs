@@ -7,7 +7,7 @@ use num_complex::Complex;
 
 use super::balanced::{bus, check_power, ends_of, inject, without_supply};
 use super::topology::{Branches, LegOf, Topology, grid_impedance};
-use super::{Flow, Model, ModelError, PowerFlow, Table, Voltage};
+use super::{DcGrid, Flow, Model, ModelError, PowerFlow, Table, Voltage};
 use crate::branch_flow::{Terminal, bus_voltages};
 use crate::network::{
     ShuntAdm3Ph, YBus, branch_calc_param, build_ybus_3ph, stamp_shunts_3ph, stamp_transformers_3ph,
@@ -31,6 +31,7 @@ pub struct PhaseNetwork {
     transformer_ends: Vec<[Option<(usize, Terminal)>; 2]>,
     transformer3_ends: Vec<[Option<(usize, Terminal)>; 3]>,
     grid_branch: Vec<Option<usize>>,
+    dc: DcGrid,
 }
 
 /// One bus's three phases, at no load.
@@ -84,6 +85,27 @@ impl PhaseNetwork {
             for (k, s) in by_phase(g.p, g.q, base).into_iter().enumerate() {
                 check_power("generator", id, s)?;
                 inject(&mut buses[3 * at + k], s, g.kind);
+            }
+        }
+
+        let dc = DcGrid::new(model)?;
+        for ((id, c), point) in model.converters.iter().zip(&dc.converters) {
+            let at = topology.bus(model, "converter", id, &c.node)?;
+            let (Some(at), Some(point)) = (at, point) else {
+                continue;
+            };
+            if c.voltage.is_some() && point.runs {
+                return Err(ModelError::Unsupported(format!(
+                    "converter \"{id}\" holds a voltage, which a three-phase power flow has no rule \
+                     for. Set its voltage to none for a fixed reactive power"
+                )));
+            }
+            for (k, s) in by_phase(point.p.into(), point.q.into(), base)
+                .into_iter()
+                .enumerate()
+            {
+                check_power("converter", id, s)?;
+                inject(&mut buses[3 * at + k], -s, ZipKind::ConstPower);
             }
         }
 
@@ -241,6 +263,7 @@ impl PhaseNetwork {
             transformer_ends,
             transformer3_ends,
             grid_branch,
+            dc,
         })
     }
 
@@ -380,8 +403,11 @@ impl PhaseNetwork {
             transformers3: ends_of(&model.transformers3, &self.transformer3_ends, flow),
             generators,
             external_grids,
+            converters: self.dc.flows(model, |total| [total / 3.0; 3]),
+            dc_voltages: self.dc.voltages(model),
+            dc_lines: self.dc.currents(model),
             taps: Vec::new(),
-            notes: self.topology.notes.clone(),
+            notes: [&*self.topology.notes, &*self.dc.notes].concat(),
         })
     }
 }

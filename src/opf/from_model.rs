@@ -8,6 +8,8 @@
 //! - A node without voltage limits gets those of [`AcOpfOptions`], and the result says how many.
 //! - What feeds in or draws power has to be in one piece with one angle reference. There can be no
 //!   external grid, as that has neither a cost nor limits. Loads draw constant power.
+//! - A converter moves the active power it does in a power flow. Its reactive power is free within
+//!   its limits if it holds a voltage.
 
 use std::collections::HashMap;
 
@@ -18,7 +20,7 @@ use super::ac::{
 };
 use super::{OpfError, OptStatus};
 use crate::branch_flow::{Terminal, branch_params};
-use crate::model::{BalancedNetwork, Flow, Model, ModelError, Table, Voltage};
+use crate::model::{BalancedNetwork, DcPoint, Flow, Model, ModelError, Table, Voltage};
 use crate::topology::UnionFind;
 use crate::types::{BusType, Line, Transformer, ZipKind};
 
@@ -64,6 +66,8 @@ pub struct OptimalPowerFlow {
     pub voltages: Table<Voltage<f64>>,
     /// The output of each generator in service.
     pub generators: Table<Flow<f64>>,
+    /// What each converter in service draws from its AC node.
+    pub converters: Table<Flow<f64>>,
     /// What one more MWh or MVArh at the node would cost.
     pub prices: Table<Flow<f64>>,
     /// The power into the line at `from` and at `to`.
@@ -96,6 +100,9 @@ struct Prepared {
     balanced: std::sync::Arc<BalancedNetwork>,
     /// The generators in service.
     outputs: Vec<(String, Output)>,
+    /// The converters in service, with their place in the optimization where their reactive power is
+    /// found there.
+    converters: Vec<(String, DcPoint, Option<usize>)>,
     /// By bus of `balanced`, the optimization's.
     place: Vec<Option<usize>>,
     /// By branch of `balanced`: lines, then transformers.
@@ -152,6 +159,14 @@ pub fn solve(model: &Model, options: AcOpfOptions) -> Result<OptimalPowerFlow, M
         };
         generators.insert(id, output);
     }
+    let mut converters = Table::default();
+    for (id, point, found) in prepared.converters {
+        let flow = Flow {
+            p: point.p,
+            q: found.map_or(point.q, |k| -result.q_gen[k]),
+        };
+        converters.insert(id, flow);
+    }
     let flow = |end: Option<(usize, Terminal)>| {
         let of = |k: usize, terminal| match terminal {
             Terminal::From => result.flows[k],
@@ -175,6 +190,7 @@ pub fn solve(model: &Model, options: AcOpfOptions) -> Result<OptimalPowerFlow, M
         violation: result.violation,
         voltages,
         generators,
+        converters,
         prices,
         lines: by_id(model.lines.ids(), &balanced.line_ends, flow),
         transformers: by_id(model.transformers.ids(), &balanced.transformer_ends, flow),
@@ -276,7 +292,8 @@ fn prepare(model: &Model, options: &AcOpfOptions) -> Result<Prepared, ModelOpfEr
         .iter()
         .filter(|(_, l)| l.in_service)
         .map(|(_, l)| &l.node))
-    .chain((model.generators.iter().filter(|(_, g)| g.in_service)).map(|(_, g)| &g.node));
+    .chain((model.generators.iter().filter(|(_, g)| g.in_service)).map(|(_, g)| &g.node))
+    .chain((model.converters.iter().filter(|(_, c)| c.in_service)).map(|(_, c)| &c.node));
     for node in at_work {
         if let Some(bus) = bus_of(node).filter(|&bus| place[bus].is_none()) {
             return Err(unsupported(format!(
@@ -297,6 +314,7 @@ fn prepare(model: &Model, options: &AcOpfOptions) -> Result<Prepared, ModelOpfEr
 
     let mut generators = Vec::new();
     let mut outputs = Vec::new();
+    let mut converters = Vec::new();
     let mut without_limits = Vec::new();
     let (mut held, mut unlimited, mut with_cost) = (0, 0, 0);
     for (id, g) in model.generators.iter() {
@@ -358,6 +376,28 @@ fn prepare(model: &Model, options: &AcOpfOptions) -> Result<Prepared, ModelOpfEr
             elements: without_limits,
         }
         .into());
+    }
+    for ((id, c), point) in model.converters.iter().zip(&balanced.dc.converters) {
+        let (Some(bus), Some(point)) = (bus_of(&c.node), point) else {
+            continue;
+        };
+        converters.push((id.to_string(), *point, None));
+        if c.voltage.is_none() || !point.runs {
+            p_load[bus] += point.p / base;
+            q_load[bus] += point.q / base;
+            continue;
+        }
+        converters.last_mut().expect("just pushed").2 = Some(generators.len());
+        // It draws what a generator feeds in.
+        generators.push(AcGenerator {
+            index: generators.len(),
+            bus,
+            p_min: -point.p / base,
+            p_max: -point.p / base,
+            q_min: c.q_max.map_or(f64::NEG_INFINITY, |q| -q / base),
+            q_max: c.q_min.map_or(f64::INFINITY, |q| -q / base),
+            cost: None,
+        });
     }
     if held > 0 {
         notes.push(format!(
@@ -505,6 +545,7 @@ fn prepare(model: &Model, options: &AcOpfOptions) -> Result<Prepared, ModelOpfEr
     Ok(Prepared {
         reference_angle: balanced.buses[reference].voltage_ang.to_degrees(),
         outputs,
+        converters,
         notes,
         opf: AcOpfNetwork {
             n_buses: kept.len(),

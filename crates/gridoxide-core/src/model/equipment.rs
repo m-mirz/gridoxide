@@ -463,3 +463,72 @@ pub struct Shunt {
     /// Conductance and susceptance in the zero sequence.
     pub zero: Option<[f64; 2]>,
 }
+
+/// A place DC equipment connects to: one pole, or the neutral between two.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DcNode {
+    pub name: Option<String>,
+    /// The resistance of its connection to earth, ohm. 0 is a solid one, `None` is none.
+    pub ground: Option<f64>,
+}
+
+/// A DC line, cable or smoothing reactor, by its resistance. One without is a closed DC switch.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DcLine {
+    pub name: Option<String>,
+    pub from: String,
+    pub to: String,
+    #[serde(default = "yes")]
+    pub in_service: bool,
+    /// Ohm.
+    pub r: f64,
+}
+
+/// What a converter holds with the power it moves between the AC and the DC side.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "holds", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ConverterControl {
+    /// The voltage between its DC nodes, kV. A DC grid needs one that does.
+    DcVoltage { target: f64 },
+    /// Its DC current, A, positive where it feeds the DC side.
+    DcCurrent { target: f64 },
+    /// The active power it draws from its AC node, MW, negative where it feeds in there.
+    Power { target: f64 },
+}
+
+/// A converter between an AC node and two DC nodes.
+///
+/// Its losses are `loss_idle + loss_linear·I + loss_quadratic·I²`, in MW, with the DC current in kA.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Converter {
+    pub name: Option<String>,
+    /// Its AC node.
+    pub node: String,
+    /// The positive one, then the one its current returns from.
+    pub dc_nodes: [String; 2],
+    #[serde(default = "yes")]
+    pub in_service: bool,
+    pub control: ConverterControl,
+    /// The reactive power it draws from its AC node, MVAr.
+    #[serde(default)]
+    pub q: f64,
+    /// The AC voltage it holds, kV, with the reactive power that takes. `None`: it draws `q`.
+    pub voltage: Option<f64>,
+    /// The node whose voltage it holds, where that is not its own.
+    pub voltage_node: Option<String>,
+    /// Limits on `q` where it holds a voltage.
+    pub q_min: Option<f64>,
+    pub q_max: Option<f64>,
+    /// Whether the AC voltage commutates its valves. It draws no `q` then while it has no current.
+    #[serde(default)]
+    pub line_commutated: bool,
+    #[serde(default)]
+    pub loss_idle: f64,
+    #[serde(default)]
+    pub loss_linear: f64,
+    #[serde(default)]
+    pub loss_quadratic: f64,
+}

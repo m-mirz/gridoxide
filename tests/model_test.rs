@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 
 use gridoxide::matpower::{self, MatpowerCase};
 use gridoxide::model::{
-    Ends, ExternalGrid, Generator, Line, Load, Model, ModelError, Node, Power, PowerFlow, Switch,
-    TapChanger, TapControl, TapStep, Transformer, Transformer3, Winding, ZeroSequence,
+    Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Line, Load, Model,
+    ModelError, Node, Power, PowerFlow, Switch, TapChanger, TapControl, TapStep, Transformer,
+    Transformer3, Winding, ZeroSequence,
 };
 use gridoxide::opf::OptStatus;
 use gridoxide::opf::ac::AcOpfOptions;
@@ -899,4 +900,263 @@ fn an_optimal_power_flow_keeps_to_a_current() {
     assert_eq!(result.status, OptStatus::Optimal);
     assert!((amps(&result, &model) / allowed - 1.0).abs() < 1e-4);
     assert!(result.cost > free.cost);
+}
+
+/// Two AC grids of 100 kV, each with an external grid behind a line, and a DC side of `nodes`.
+fn two_grids(nodes: &[(&str, Option<f64>)]) -> Model {
+    let mut model = Model::default();
+    for side in ["a", "b"] {
+        let (far, near) = (format!("{side} far"), format!("{side} near"));
+        model.nodes.insert(&*far, Node::new(100.0));
+        model.nodes.insert(&*near, Node::new(100.0));
+        let grid = ExternalGrid::ideal(&*far, 100.0);
+        model.external_grids.insert(format!("grid {side}"), grid);
+        let line = Line::new(&*far, &*near, 1.0, 5.0);
+        model.lines.insert(format!("line {side}"), line);
+    }
+    for (id, ground) in nodes {
+        let node = DcNode {
+            ground: *ground,
+            ..Default::default()
+        };
+        model.dc_nodes.insert(*id, node);
+    }
+    model
+}
+
+fn holds_dc(target: f64) -> ConverterControl {
+    ConverterControl::DcVoltage { target }
+}
+
+/// 200 kV at `a`, `power` into the AC grid at `b`, and 2 ohm between, with earth as the return.
+fn monopole(power: f64) -> Model {
+    let mut model = two_grids(&[("a+", None), ("b+", None), ("earth", Some(0.0))]);
+    model.dc_lines.insert("cable", DcLine::new("a+", "b+", 2.0));
+    let a = Converter::new("a near", "a+", "earth", holds_dc(200.0));
+    model.converters.insert("a", a);
+    let control = ConverterControl::Power { target: -power };
+    let b = Converter::new("b near", "b+", "earth", control);
+    model.converters.insert("b", b);
+    model
+}
+
+#[test]
+fn a_dc_link_moves_power_between_grids_that_are_apart() {
+    let mut model = monopole(50.0);
+    {
+        let b = model.converters.get_mut("b").unwrap();
+        (b.loss_idle, b.loss_linear, b.loss_quadratic) = (0.5, 1.0, 2.0);
+        b.q = 10.0;
+    }
+    let result = solved(&model);
+    let (a, b) = (
+        result.converters.get("a").unwrap(),
+        result.converters.get("b").unwrap(),
+    );
+    let i = a.dc_current / 1e3;
+    assert!((b.dc_current / 1e3 + i).abs() < 1e-9);
+    assert!((result.dc_lines.get("cable").unwrap() / 1e3 - i).abs() < 1e-9);
+    assert!((b.loss - (0.5 + i + 2.0 * i * i)).abs() < 1e-9);
+    assert!((b.dc_kv - (200.0 - 2.0 * i)).abs() < 1e-9);
+    assert!((b.p + 50.0).abs() < 1e-9 && b.q == 10.0);
+    // What `a` draws is what arrives, with the losses on the way.
+    assert!((a.p - (50.0 + b.loss + 2.0 * i * i)).abs() < 1e-9);
+    assert!((result.external_grids.get("grid a").unwrap().p - a.p) > 0.0);
+    assert!((result.external_grids.get("grid b").unwrap().p + 50.0).abs() < 0.5);
+
+    // The same in thirds, with the lines' zero sequence.
+    for id in ["line a", "line b"] {
+        model.lines.get_mut(id).unwrap().zero = Some(ZeroSequence {
+            r: 3.0,
+            x: 15.0,
+            g: 0.0,
+            b: 0.0,
+        });
+    }
+    let phases = model.power_flow_3ph().unwrap();
+    assert!(phases.converged);
+    for (id, v) in result.voltages.iter() {
+        for pu in phases.voltages.get(id).unwrap().pu {
+            assert!((pu - v.pu).abs() < 1e-6, "{id}");
+        }
+    }
+
+    // It holds a voltage with its reactive power, which a limit then ends.
+    model.converters.get_mut("b").unwrap().voltage = Some(102.0);
+    let result = solved(&model);
+    assert!((result.voltages.get("b near").unwrap().kv - 102.0).abs() < 1e-6);
+    let q = result.converters.get("b").unwrap().q;
+    assert!(q < 0.0, "it feeds in to raise the voltage: {q}");
+    let into = result.lines.get("line b").unwrap()[1];
+    assert!((into.q + q).abs() < 1e-6 && (into.p - 50.0).abs() < 1e-6);
+    model.converters.get_mut("b").unwrap().q_min = Some(q / 2.0);
+    let limited = PowerFlowOptions {
+        enforce_q_limits: true,
+        ..options()
+    };
+    let result = model.power_flow(limited).unwrap();
+    assert!((result.converters.get("b").unwrap().q - q / 2.0).abs() < 1e-6);
+    assert!(result.voltages.get("b near").unwrap().kv < 102.0);
+    assert!(matches!(
+        model.power_flow_3ph(),
+        Err(ModelError::Unsupported(_))
+    ));
+}
+
+#[test]
+fn the_neutral_of_a_bipole_carries_what_the_poles_do_not_share() {
+    // 100 kV a pole, 1 ohm each way; without losses.
+    let mut model = two_grids(&[
+        ("a+", None),
+        ("a0", Some(0.0)),
+        ("a-", None),
+        ("b+", None),
+        ("b0", None),
+        ("b-", None),
+    ]);
+    for pole in ["+", "0", "-"] {
+        let line = DcLine::new(format!("a{pole}"), format!("b{pole}"), 1.0);
+        model.dc_lines.insert(pole, line);
+    }
+    for (pole, [plus, minus]) in [("upper", ["+", "0"]), ("lower", ["0", "-"])] {
+        let [a, b] = ["a", "b"].map(|side| {
+            let control = match side {
+                "a" => holds_dc(100.0),
+                _ => ConverterControl::DcCurrent { target: -500.0 },
+            };
+            let nodes = [plus, minus].map(|pole| format!("{side}{pole}"));
+            let [plus, minus] = nodes;
+            Converter::new(format!("{side} near"), plus, minus, control)
+        });
+        model.converters.insert(format!("a {pole}"), a);
+        model.converters.insert(format!("b {pole}"), b);
+    }
+    let result = solved(&model);
+    assert!(result.dc_lines.get("0").unwrap().abs() < 1e-9);
+    assert!((result.dc_voltages.get("b-").unwrap() + 99.5).abs() < 1e-9);
+
+    // With one pole out the neutral has all of its current, and the drop doubles.
+    model.converters.get_mut("a lower").unwrap().in_service = false;
+    let result = solved(&model);
+    assert!((result.dc_lines.get("0").unwrap() + 500.0).abs() < 1e-9);
+    assert!((result.converters.get("b upper").unwrap().dc_kv - 99.0).abs() < 1e-9);
+    assert_eq!(result.converters.get("b lower").unwrap().p, 0.0);
+    assert!(
+        result
+            .notes
+            .iter()
+            .any(|n| n.contains("\"b lower\" does not run"))
+    );
+}
+
+#[test]
+fn poles_without_earth_are_as_far_above_it_as_below() {
+    let mut model = monopole(50.0);
+    model.dc_nodes.get_mut("earth").unwrap().ground = None;
+    let result = solved(&model);
+    assert!((result.dc_voltages.get("a+").unwrap() - 100.0).abs() < 1e-9);
+    assert!((result.dc_voltages.get("earth").unwrap() + 100.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_dc_link_without_a_way_for_its_current_moves_nothing() {
+    type Change = fn(&mut Model);
+    let changes: [Change; 4] = [
+        |m| m.dc_lines.get_mut("cable").unwrap().in_service = false,
+        |m| m.converters.get_mut("a").unwrap().in_service = false,
+        |m| m.nodes.get_mut("a near").unwrap().in_service = false,
+        // Another holds its power, so none holds the voltage.
+        |m| m.converters.get_mut("a").unwrap().control = ConverterControl::Power { target: 50.0 },
+    ];
+    for (k, change) in changes.into_iter().enumerate() {
+        let mut model = monopole(50.0);
+        model.converters.get_mut("b").unwrap().q = 10.0;
+        change(&mut model);
+        let result = solved(&model);
+        let b = result.converters.get("b").unwrap();
+        assert_eq!((b.p, b.q, b.dc_current), (0.0, 0.0, 0.0), "{k}");
+        assert!((result.voltages.get("b near").unwrap().pu - 1.0).abs() < 1e-9);
+        assert!(
+            result.notes.iter().any(|n| n.contains("does not run")),
+            "{k}"
+        );
+    }
+}
+
+#[test]
+fn closed_dc_switches_are_lines_without_resistance() {
+    let mut model = monopole(50.0);
+    let straight = solved(&model);
+    model.dc_nodes.insert("yard", DcNode::default());
+    model.dc_lines.get_mut("cable").unwrap().to = "yard".into();
+    // Two in parallel, between which the current could divide in any way.
+    model.dc_lines.insert("s1", DcLine::new("yard", "b+", 0.0));
+    model.dc_lines.insert("s2", DcLine::new("b+", "yard", 0.0));
+    let result = solved(&model);
+    let current = |r: &PowerFlow<f64>| *r.dc_lines.get("cable").unwrap();
+    assert!((current(&result) - current(&straight)).abs() < 1e-9);
+    assert!((result.dc_lines.get("s1").unwrap() - current(&straight)).abs() < 1e-9);
+}
+
+#[test]
+fn a_dc_grid_that_cannot_be_is_refused() {
+    // 200 kV over 2 ohm carry 5000 MW at most.
+    let refused = |model: &Model| match model.power_flow(options()) {
+        Err(ModelError::Invalid(what)) => what,
+        other => panic!("{other:?}"),
+    };
+    assert!(refused(&monopole(6000.0)).contains("no solution"));
+    let mut model = monopole(50.0);
+    let mut twin = model.converters.get("a").unwrap().clone();
+    twin.control = holds_dc(210.0);
+    model.converters.insert("twin", twin);
+    assert!(refused(&model).contains("no solution"));
+    let mut model = monopole(50.0);
+    model.converters.get_mut("a").unwrap().dc_nodes[0] = "nowhere".into();
+    assert!(refused(&model).contains("no DC node \"nowhere\""));
+}
+
+#[test]
+fn a_converter_cannot_be_the_angle_reference() {
+    let mut model = monopole(50.0);
+    model.external_grids.remove("grid b");
+    model.converters.get_mut("b").unwrap().voltage = Some(100.0);
+    model.nodes.get_mut("b near").unwrap().reference = Some(0.0);
+    let result = solved(&model);
+    assert!(!result.voltages.contains("b near"));
+    assert!(
+        result
+            .notes
+            .iter()
+            .any(|n| n.contains("node without supply"))
+    );
+}
+
+#[test]
+fn an_optimal_power_flow_serves_a_converter() {
+    let mut model = monopole(50.0);
+    for side in ["a", "b"] {
+        model.external_grids.remove(&format!("grid {side}"));
+    }
+    // One AC grid, with the link beside a line of it.
+    model
+        .lines
+        .insert("tie", Line::new("a far", "b far", 1.0, 5.0));
+    let mut g = Generator::new("a far", 0.0, 0.0);
+    (g.voltage, g.p_min, g.p_max) = (Some(100.0), Some(-500.0), Some(500.0));
+    g.cost = Some(gridoxide::cost::CostCurve::Polynomial {
+        coefficients: vec![0.0, 20.0],
+    });
+    model.generators.insert("g", g);
+    model.nodes.get_mut("a far").unwrap().reference = Some(0.0);
+    model.loads.insert("load", Load::new("b near", 80.0, 0.0));
+    for holds in [None, Some(100.0)] {
+        model.converters.get_mut("b").unwrap().voltage = holds;
+        let result = from_model::solve(&model, AcOpfOptions::default()).unwrap();
+        assert_eq!(result.status, OptStatus::Optimal);
+        let b = result.converters.get("b").unwrap();
+        assert!((b.p + 50.0).abs() < 1e-6, "{b:?}");
+        assert_eq!(b.q.abs() > 1e-3, holds.is_some(), "{b:?}");
+        assert!(result.generators.get("g").unwrap().p > 80.0);
+    }
 }

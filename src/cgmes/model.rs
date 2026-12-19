@@ -19,15 +19,17 @@
 //! - **Limits**: of a machine's power from its `GeneratingUnit` and its capability curve, of a
 //!   node's voltage from its `VoltageLimit`s or its voltage level, and of a branch's current from
 //!   its permanent `CurrentLimit`s.
-//! - **HVDC converters** are left out, which the notes say.
+//! - **HVDC**: the `DCNode`s, what is between them, and the converters between two of them and an AC
+//!   node. A converter whose control [`Model`] has no like of keeps its stated power. Its reactive
+//!   power is its `q`, also where it has a `targetQpcc`, which is for another place.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::limits::{self, Bounds};
 use super::*;
 use crate::model::{
-    Ends, ExternalGrid, Generator, Line, Load, Model, Node, Shunt, Switch, TapChanger, TapControl,
-    TapStep, Topology, Transformer, Transformer3,
+    Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Line, Load, Model,
+    Node, Shunt, Switch, TapChanger, TapControl, TapStep, Topology, Transformer, Transformer3,
 };
 use crate::topology::UnionFind;
 
@@ -46,12 +48,7 @@ const SWITCHES: [&str; 10] = [
 ];
 
 /// What feeds in or draws power and is not read.
-const LEFT_OUT: [&str; 4] = [
-    "StationSupply",
-    "EnergySource",
-    "VsConverter",
-    "CsConverter",
-];
+const LEFT_OUT: [&str; 2] = ["StationSupply", "EnergySource"];
 
 /// The equipment of `ds`, in physical units, its per-unit base 100 MVA.
 pub fn to_model(ds: &CimDataset, mode: CgmesTopologyMode) -> Result<Model, CgmesError> {
@@ -71,6 +68,7 @@ pub fn to_model(ds: &CimDataset, mode: CgmesTopologyMode) -> Result<Model, Cgmes
     reader.lines()?;
     reader.transformers()?;
     reader.shunts()?;
+    reader.dc()?;
     reader.missing_voltages();
     reader.references()?;
     reader.voltage_limits();
@@ -1007,6 +1005,209 @@ impl<'a> Reader<'a> {
                     zero: None,
                 };
                 self.model.shunts.insert(id, shunt);
+            }
+        }
+        Ok(())
+    }
+
+    fn dc(&mut self) -> Result<(), CgmesError> {
+        let ds = self.ds;
+        let (class, at_node) = if by_type(ds, "DCNode").is_empty() {
+            ("DCTopologicalNode", "DCBaseTerminal.DCTopologicalNode")
+        } else {
+            ("DCNode", "DCBaseTerminal.DCNode")
+        };
+        for id in sorted_mrids(ds, class) {
+            let node = DcNode {
+                name: ds.entries.get(&id).and_then(name),
+                ground: None,
+            };
+            self.model.dc_nodes.insert(id, node);
+        }
+
+        // By equipment: the order of each terminal, its node, and whether it is connected.
+        type Place<'a> = (i64, &'a str, bool);
+        let mut places: HashMap<&str, Vec<Place>> = HashMap::new();
+        for class in ["DCTerminal", "ACDCConverterDCTerminal"] {
+            for id in by_type(ds, class) {
+                let t = own(ds, id, class)?;
+                let (Some(equipment), Some(node)) = (
+                    t.get_ref(&format!("{class}.DCConductingEquipment")),
+                    t.get_ref(at_node),
+                ) else {
+                    continue;
+                };
+                if !self.model.dc_nodes.contains(node) {
+                    continue;
+                }
+                // A converter's by polarity, from the higher voltage to the lower.
+                let order = match t.get_ref("ACDCConverterDCTerminal.polarity") {
+                    Some(p) if p.ends_with(".positive") => 0,
+                    Some(p) if p.ends_with(".middle") => 1,
+                    Some(_) => 2,
+                    None => t.get_i64("ACDCTerminal.sequenceNumber").unwrap_or(1),
+                };
+                let connected = t.get_bool("ACDCTerminal.connected").unwrap_or(true);
+                places
+                    .entry(equipment)
+                    .or_default()
+                    .push((order, node, connected));
+            }
+        }
+        for at in places.values_mut() {
+            at.sort_unstable();
+        }
+        let in_service = |e: &Element| {
+            equipment_in_service(
+                e.get_bool("Equipment.inService"),
+                e.get_bool("Equipment.normallyInService"),
+            )
+        };
+
+        for (class, resistance) in [
+            ("DCLineSegment", Some("DCLineSegment.resistance")),
+            ("DCSeriesDevice", Some("DCSeriesDevice.resistance")),
+            ("DCBreaker", None),
+            ("DCDisconnector", None),
+            ("DCSwitch", None),
+        ] {
+            for id in sorted_mrids(ds, class) {
+                let e = own(ds, &id, class)?;
+                let Some([(_, from, a), (_, to, b)]) = places.get(id.as_str()).map(Vec::as_slice)
+                else {
+                    self.without_node += 1;
+                    continue;
+                };
+                let r = match resistance {
+                    Some(key) => {
+                        (e.get_f64(key)).ok_or_else(|| missing(class, &id, "resistance"))?
+                    }
+                    None => 0.0,
+                };
+                let line = DcLine {
+                    name: name(e),
+                    in_service: in_service(e) && *a && *b,
+                    ..DcLine::new(*from, *to, r)
+                };
+                self.model.dc_lines.insert(id, line);
+            }
+        }
+        for (class, resistance) in [
+            ("DCGround", "DCGround.r"),
+            ("DCShunt", "DCShunt.resistance"),
+        ] {
+            for id in sorted_mrids(ds, class) {
+                let e = own(ds, &id, class)?;
+                let Some(&[(_, node, connected), ..]) = places.get(id.as_str()).map(Vec::as_slice)
+                else {
+                    self.without_node += 1;
+                    continue;
+                };
+                if !(in_service(e) && connected) {
+                    continue;
+                }
+                let r = e.get_f64(resistance);
+                if class == "DCShunt" && r.is_none_or(|r| r == 0.0) {
+                    continue;
+                }
+                let r = r.unwrap_or(0.0);
+                let node = self.model.dc_nodes.get_mut(node).expect("checked above");
+                node.ground = Some(match node.ground {
+                    Some(other) if r > 0.0 && other > 0.0 => 1.0 / (1.0 / r + 1.0 / other),
+                    Some(_) => 0.0,
+                    None => r,
+                });
+            }
+        }
+
+        for class in ["VsConverter", "CsConverter"] {
+            for id in sorted_mrids(ds, class) {
+                let e = own(ds, &id, class)?;
+                let Some((node, ac_connected)) = self.terminals.at(&id, 0) else {
+                    self.without_node += 1;
+                    continue;
+                };
+                let at = places.get(id.as_str()).map(Vec::as_slice);
+                let Some([(_, plus, a), .., (_, minus, b)]) = at else {
+                    self.without_node += 1;
+                    continue;
+                };
+                let value = |key: &str| e.get_f64(&format!("ACDCConverter.{key}"));
+                let target = |key: &str| {
+                    value(key).ok_or_else(|| missing("ACDCConverter", &id, "the target it holds"))
+                };
+                let mode = (e.get_ref(&format!("{class}.pPccControl")))
+                    .and_then(|mode| mode.rsplit('.').next())
+                    .unwrap_or("");
+                let control = match mode {
+                    "udc" | "dcVoltage" => ConverterControl::DcVoltage {
+                        target: target("targetUdc")?,
+                    },
+                    "pPcc" | "activePower" => ConverterControl::Power {
+                        target: target("targetPpcc")?,
+                    },
+                    "dcCurrent" => {
+                        let current = e
+                            .get_f64("CsConverter.targetIdc")
+                            .ok_or_else(|| missing(class, &id, "targetIdc"))?;
+                        let rectifies = e
+                            .get_ref("CsConverter.operatingMode")
+                            .is_some_and(|m| m.ends_with(".rectifier"));
+                        ConverterControl::DcCurrent {
+                            target: if rectifies { current } else { -current },
+                        }
+                    }
+                    other => {
+                        self.model.notes.push(format!(
+                            "converter \"{id}\" is controlled by \"{other}\", which is not read: it \
+                             keeps its stated power"
+                        ));
+                        ConverterControl::Power {
+                            target: value("p").unwrap_or(0.0),
+                        }
+                    }
+                };
+                let mut converter = Converter {
+                    name: name(e),
+                    in_service: ac_connected && *a && *b,
+                    q: value("q").unwrap_or(0.0),
+                    line_commutated: class == "CsConverter",
+                    loss_idle: value("idleLoss").unwrap_or(0.0),
+                    ..Converter::new(node, *plus, *minus, control)
+                };
+                // The coefficients are for the current over the one at the base power and the rated
+                // voltage, which is kA as MVA over kV.
+                let positive = |v: Option<f64>| v.filter(|v| *v > 0.0);
+                let rated = (positive(value("baseS")))
+                    .zip(positive(value("ratedUdc")))
+                    .map(|(s, u)| s / u)
+                    .or(positive(e.get_f64("CsConverter.ratedIdc")).map(|amps| amps / 1e3));
+                let switching = value("switchingLoss").unwrap_or(0.0);
+                let resistive = value("resistiveLoss").unwrap_or(0.0);
+                match rated {
+                    Some(rated) => {
+                        converter.loss_linear = switching / rated;
+                        converter.loss_quadratic = resistive / (rated * rated);
+                    }
+                    None if switching != 0.0 || resistive != 0.0 => {
+                        self.model.notes.push(format!(
+                            "converter \"{id}\" has no baseS or no ratedUdc, so of its losses only \
+                             the idle one counts"
+                        ));
+                    }
+                    None => {}
+                }
+                let holds = (e.get_ref("VsConverter.qPccControl"))
+                    .is_some_and(|mode| mode.ends_with(".voltagePcc"));
+                if holds && let Some(kv) = positive(e.get_f64("VsConverter.targetUpcc")) {
+                    converter.voltage = Some(kv);
+                    converter.voltage_node = e
+                        .get_ref("ACDCConverter.PccTerminal")
+                        .and_then(|t| self.terminals.node_of.get(t))
+                        .filter(|at| **at != converter.node)
+                        .cloned();
+                }
+                self.model.converters.insert(id, converter);
             }
         }
         Ok(())

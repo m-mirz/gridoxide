@@ -63,7 +63,12 @@ m.loads[by_name["Load A"]].p = 250
 - **Costs** and angle limits come from a [`.gridox.json` file](../cgmes/gridox_json.md) in the
   directory, as CGMES has no place for them.
 
-Not read yet: HVDC converters and the zero sequence.
+- **HVDC** is read as [DC equipment](#hvdc): the `DCNode`s, the lines and switches between them, and
+  the `VsConverter`s and `CsConverter`s. A converter draws the `q` the SSH states, unless it holds a
+  voltage. One with a droop control, which the model does not have, keeps its stated power, and
+  `notes` names it.
+
+Not read yet: the zero sequence.
 
 A model depends on no format. One can also be built from nothing: `Model()`, then
 `m.nodes.add("a", kv=10)` and so on.
@@ -71,8 +76,9 @@ A model depends on no format. One can also be built from nothing: `Model()`, the
 ## Equipment
 
 `nodes`, `switches`, `lines`, `transformers`, `transformers3` (three windings), `loads`, `generators`,
-`external_grids` and `shunts` hold the elements by id. They work as a `dict` does, with `add(id, ...)`
-to add an element and `del` to remove one. `print(m.loads["load 9"])` shows an element's fields.
+`external_grids`, `shunts`, `dc_nodes`, `dc_lines` and `converters` hold the elements by id. They work
+as a `dict` does, with `add(id, ...)` to add an element and `del` to remove one.
+`print(m.loads["load 9"])` shows an element's fields.
 
 Values are physical: MW and MVAr, kV line to line, ohm, siemens, degrees. A MATPOWER bus without a
 nominal voltage is taken to be at 1 kV, so its voltages read as per unit.
@@ -121,8 +127,8 @@ An element without it is named in an error. No value is assumed, as the result w
 zero-sequence reactance of an overhead line is typically two to four times the positive-sequence one,
 and that of a cable can differ more. MATPOWER cases have no zero sequence.
 
-A generator that holds a voltage is refused in a three-phase power flow, since nothing says which
-phases' voltage it holds or how its reactive power divides over them.
+A generator or converter that holds a voltage is refused in a three-phase power flow, since nothing
+says which phases' voltage it holds or how its reactive power divides over them.
 
 ## Tap changers that hold something
 
@@ -143,14 +149,54 @@ what they hold is within half the `deadband` of the `target`, or as close as the
 allow: the `outcome` says which. A deadband narrower than a step may have no position within it. The
 model keeps its own positions.
 
+## HVDC
+
+A converter is between an AC node and two DC nodes, the positive one first. The second is where its
+current returns from: earth, a neutral, or the negative pole.
+
+```python
+m.dc_nodes.add("a+")
+m.dc_nodes.add("b+")
+m.dc_nodes.add("earth", ground=0)                   # ohm; without it a node has no connection to earth
+m.dc_lines.add("cable", **{"from": "a+"}, to="b+", r=2)
+m.converters.add("a", node="1", dc_nodes=["a+", "earth"], control={"holds": "dc_voltage", "target": 200})
+m.converters.add("b", node="2", dc_nodes=["b+", "earth"], control={"holds": "power", "target": -50})
+```
+
+A converter's `control` says what it holds with its active power:
+
+- `dc_voltage`: the voltage between its DC nodes, kV. Every DC grid needs a converter that does.
+- `power`: what it draws from its AC node, MW. It is negative where the converter feeds in.
+- `dc_current`: its DC current, A. It is positive where it feeds the DC side.
+
+It draws `q` from its AC node, or holds the `voltage` there with it, as a generator does. With the DC
+current \\(I\\) in kA, its losses in MW are
+
+\\[ P_\text{loss} = \texttt{loss\_idle} + \texttt{loss\_linear} \, |I| + \texttt{loss\_quadratic} \, I^2 \\]
+
+The DC side is solved as one circuit, with the return path in it. In a bipole, the neutral carries the
+difference between the poles' currents. With one pole out, it carries all of the other's, and its
+voltage drop is added to that of the line. Where nothing is earthed, only the voltages between the
+nodes are determined, and the poles are given as far above earth as below.
+
+None of what a converter holds depends on the AC voltages, so the DC side is solved first, and each
+converter is then a fixed power in the AC grid. It cannot be the angle reference there: AC grids that
+only a DC link joins need one each.
+
+A converter that holds power or a current does not run if no other holds the voltage on its DC side,
+as when the line to it is out. `notes` names it, and it draws nothing. One whose AC node has no supply
+does not stop, which `notes` says too: take it out of service if it should.
+
 ## Results
 
 A power flow's results are dicts by id: `v_pu`, `v_kv` and `angle` by node; `lines` and `transformers`
-with `(p, q)` into the branch at each end; `generators` and `external_grids` with `(p, q)` fed in.
+with `(p, q)` into the branch at each end; `generators` and `external_grids` with `(p, q)` fed in;
+`converters` with the `p` and `q` drawn from the AC node, `dc_kv`, `dc_current` and `loss`;
+`dc_voltages` to earth and the currents of `dc_lines`.
 `unsupplied` lists the nodes in service that have no connection to a source.
 
-Generators that hold one bus's voltage together share its reactive power in proportion to their
-ranges, and the first one at the reference takes up the active power that balances the grid. These are
+Generators and converters that hold one bus's voltage together share its reactive power in proportion to their
+ranges, and the first generator at the reference takes up the active power that balances the grid. These are
 MATPOWER's rules.
 
 ## Optimal power flow
@@ -169,7 +215,9 @@ One without a cost keeps its active power, and its reactive power is free within
 a voltage. At least one needs a cost, as any dispatch would be the cheapest otherwise. Nodes without
 voltage limits are kept within 0.9 and 1.1 per unit. The result's `notes` say where either was so.
 
-Everything that feeds in or draws power has to be connected, with one angle reference and no external
+Converters move the active power they do in a power flow.
+
+Everything that feeds in or draws power has to be connected by AC, with one angle reference and no external
 grid. See
 [Optimal Power Flow](../opf/index.md) for the method.
 

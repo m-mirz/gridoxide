@@ -223,3 +223,28 @@ def test_a_tap_changer_holds_a_voltage(model):
 
     model.transformers["t"].tap = {**tap, "position": moved["position"]}
     assert model.power_flow().v_kv["town"] == pytest.approx(result.v_kv["town"], abs=1e-4)
+
+
+def test_a_dc_link_is_equipment(model):
+    model.nodes.add("island", kv=110)
+    model.external_grids.add("grid", node="island", voltage=110)
+    for pole, ground in (("a+", None), ("b+", None), ("earth", 0)):
+        model.dc_nodes.add(pole, ground=ground)
+    model.dc_lines.add("cable", **{"from": "a+"}, to="b+", r=2)
+    held = {"holds": "dc_voltage", "target": 200}
+    model.converters.add("a", node="bus 3", dc_nodes=["a+", "earth"], control=held)
+    power = {"holds": "power", "target": -50}
+    model.converters.add("b", node="island", dc_nodes=["b+", "earth"], control=power)
+
+    result = model.power_flow()
+    a, b = result.converters["a"], result.converters["b"]
+    assert b["p"] == pytest.approx(-50)
+    assert a["p"] == pytest.approx(50 + 2 * (a["dc_current"] / 1e3) ** 2)
+    assert result.dc_lines["cable"] == pytest.approx(a["dc_current"])
+    assert result.dc_voltages["a+"] == pytest.approx(200)
+    assert result.external_grids["grid"][0] == pytest.approx(-50)
+
+    model.dc_lines["cable"].in_service = False
+    result = model.power_flow()
+    assert result.converters["b"]["p"] == 0
+    assert any("does not run" in note for note in result.notes)

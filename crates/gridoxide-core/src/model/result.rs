@@ -21,6 +21,20 @@ pub struct Flow<T> {
     pub q: T,
 }
 
+/// A converter in service.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ConverterFlow<T> {
+    /// What it draws from its AC node.
+    pub p: T,
+    pub q: T,
+    /// Between its DC nodes, kV.
+    pub dc_kv: f64,
+    /// A, positive where it feeds the DC side.
+    pub dc_current: f64,
+    /// MW.
+    pub loss: f64,
+}
+
 /// Where a tap changer that holds something ended.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TapResult {
@@ -47,6 +61,12 @@ pub struct PowerFlow<T> {
     pub generators: Table<Flow<T>>,
     /// What each external grid in service feeds in at its node.
     pub external_grids: Table<Flow<T>>,
+    pub converters: Table<ConverterFlow<T>>,
+    /// By DC node: its voltage to earth, kV. Where nothing earths the DC grid, its poles are taken
+    /// to be as far above earth as below. A node whose voltage nothing holds is not in it.
+    pub dc_voltages: Table<f64>,
+    /// The current from `from` to `to`, A.
+    pub dc_lines: Table<f64>,
     /// The tap changers that were to hold something, if the analysis was to move them.
     pub taps: Vec<TapResult>,
     /// What was decided for the model where it left something open.
