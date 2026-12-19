@@ -6,13 +6,12 @@ are joined by **switching devices** — breakers, disconnectors, load-break swit
 a power flow needs are a *derived* view, obtained by fusing every group of nodes reachable through
 closed switches.
 
-gridoxide has always performed that fusion — see [Reading CGMES Input](./index.md) and
-`cgmes::merge_closed_switches`. What it did not do until recently was *keep* the switches. They were
-consumed at import and discarded, which meant switching state was frozen at the moment the file was
-read: no switch could be operated between solves, no flow through a breaker could be reported, and no
-measurement could attach to one.
+The bus-branch path performs that fusion and consumes the switches in doing so — see
+[Reading CGMES Input](./index.md) and `cgmes::merge_closed_switches`. Switching state is then frozen
+at the moment the file is read: no switch can be operated between solves, no flow through a breaker
+can be reported, and no measurement can attach to one.
 
-The node-breaker path keeps them.
+The node-breaker path keeps the switches.
 
 ## Two views of the same file
 
@@ -21,7 +20,7 @@ use gridoxide::cgmes::{cgmes_node_breaker_to_buses_and_branches, cgmes_to_buses_
 use gridoxide::switches::SwitchTreatment;
 use gridoxide::topology::RetentionPolicy;
 
-// The bus-branch view: switches are fused away. This is the original path.
+// The bus-branch view: switches are fused away.
 let (buses, lines, transformers, shunts) = cgmes_to_buses_and_branches(&ds, 100e6)?;
 
 // The node-breaker view: switches survive as network elements.

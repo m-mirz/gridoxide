@@ -6,12 +6,11 @@ solves, and what the five interchangeable linear-solver backends are.
 
 ## Why sparse
 
-At 2,605 nodes the original dense solver was over 100,000x slower than power-grid-model; the sparse
-rewrite closed that to roughly an order of magnitude on a cold, single-shot solve. The underlying
-grid is sparse — each bus only connects to a handful of neighbors — so a dense representation was
-doing asymptotically unnecessary work regardless of how fast the constant-factor arithmetic was.
+A grid is sparse: each bus connects to only a handful of neighbors, whatever the size of the network.
+A dense representation does asymptotically unnecessary work, \\(O(n^3)\\) per factorization, however fast
+its constant-factor arithmetic is.
 
-Two things make this work, rather than just "swap in a sparse matrix type":
+Two things make this work beyond a sparse matrix type:
 
 - **Sparse-aware assembly.** Both the Jacobian build (`solver::build_jacobian_triplets`) and the
   linear initial-guess warm start (`network::linear_initial_guess`) walk each bus's actual
@@ -136,8 +135,7 @@ performance comparisons, not correctness trade-offs. In rough terms:
   preprocessing, making it the slowest backend at small problem sizes — even behind `Scalar` — though
   it scales better than `Scalar` as node count grows.
 
-PGM is clearly faster than any gridoxide backend on synthetic radial-distribution/LV topology, a
-real, standing gap this project hasn't closed. That gap doesn't hold universally, though: on
+PGM is clearly faster than any gridoxide backend on synthetic radial-distribution/LV topology. On
 real-world *transmission*-topology grids, gridoxide's `Klu` backend is frequently faster than
 lightsim2grid's own KLU-backed C++ solver. The comparison depends on topology, not just
 implementation language.

@@ -73,10 +73,10 @@ Each of the three needs its own measurement function:
 | `shunt` | Y-bus diagonal entry | \\(-\vert V \vert^2 \overline{y_{sh}}\\) |
 | `node` (injection) | — | bus injection **plus** both of the above |
 
-Using the plain bus injection for any of them is wrong by construction. This was found rather than
-predicted: `tests/measurement_residual_test.rs` evaluates every measurement function at the state
-power-grid-model published and reported a **63-sigma** disagreement on exactly that quantity, with
-the model saying 0 and the sensor saying 2.4 p.u.
+Using the plain bus injection for any of them is wrong by construction: at the state
+power-grid-model publishes for such a node, the model says 0 and the sensor says 2.4 p.u., a
+**63-sigma** disagreement. `tests/measurement_residual_test.rs` evaluates every measurement function
+at the published states.
 
 ## Zero-injection buses
 

@@ -32,9 +32,8 @@ the network at the terminal — so converting to an injection means negating bot
 \\[ P_{inj} = -p_{SSH}, \qquad Q_{inj} = -q_{SSH} \\]
 
 The same holds for every injection class, `SynchronousMachine` and `StaticVarCompensator` included.
-gridoxide used to read a machine's `q` unnegated, from a MicroGrid fixture where a remotely regulating
-machine happened to match that way; at every machine that holds no voltage, the fixtures' SSH `q` equals
-the `SvPowerFlow.q` at its terminal, which is load sign by definition.
+The fixtures bear it out: at every machine that holds no voltage, the SSH `q` equals the
+`SvPowerFlow.q` at its terminal, which is load sign by definition.
 
 ### 3. Boundary-point folding applies to only one of the two classes
 
@@ -68,9 +67,7 @@ for mrid in by_type(ds, "ExternalNetworkInjection") {
     ...
 ```
 
-Both P *and* Q are negated here — `EquivalentInjection`'s convention, not `SynchronousMachine`'s Q
-exception (see the [StaticVarCompensator](./static_var_compensator.md) page for why that exception
-exists and why it doesn't extend here).
+Both P *and* Q are negated here, as for every other injection class.
 
 Concepts 3 and 4 don't arise: gridoxide has no boundary-line object for an injection to fold into, and its
 slack bus comes from CGMES's own `TopologicalIsland.AngleRefTopologicalNode` (see

@@ -72,23 +72,18 @@ table as a data error.
 
 On concept 2, gridoxide reads only `ratio` and `x`. `r`/`g`/`b` deviations have no representation in
 `TapEffect` at all (`{ tap: Complex<f64>, x_override: Option<f64> }` — no `r_override`, no `g`/`b`
-override), a pre-existing simplification across *every* tap-changer conversion in this file, not something
-specific to this feature.
+override). The same holds for every tap-changer conversion in this file.
 
-### Validated against Svedala — but not a strong before/after signal on this particular fixture
+### Validated against Svedala, whose tables are linear
 
-Solving ENTSO-E's Svedala conformance case end-to-end (191 buses after this fixture's own 3-winding
-transformer star-bus synthesis on a different fixture with the same feature)
+Solving ENTSO-E's Svedala conformance case end-to-end (191 buses)
 converges cleanly in 6 Newton-Raphson iterations, matching 108 published `SvVoltage` values with a mean
 absolute error of ~0.53% and a worst case of ~4.35%.
 
-Disabling the table lookup (forcing every `RatioTapChanger` back onto its linear fallback, as a direct
-A/B comparison) barely moves either number — this fixture's own tables happen to have ratios that are
-*exactly* linear already (confirmed directly against the raw EQ XML: table step 1 gives ratio 0.88,
-matching \\(1 + (1-13)\times 1/100 = 0.88\\) exactly, all the way through step 25). So Svedala doesn't
-demonstrate a large accuracy win from this feature specifically — its real value is CIM-spec correctness
-for the (real, if less common) case where a table genuinely diverges from the linear approximation, which
-this particular fixture just doesn't happen to exercise.
+Forcing every `RatioTapChanger` onto its linear fallback barely moves either number, because this
+fixture's tables hold ratios that are *exactly* linear: table step 1 gives ratio 0.88, matching
+\\(1 + (1-13)\times 1/100 = 0.88\\), and so on through step 25. So Svedala checks that a table is read,
+not that a table diverging from the linear formula is applied correctly.
 
 ## Tool reference
 

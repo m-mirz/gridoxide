@@ -326,7 +326,7 @@ any leaf has applied a set-point and before the outer iteration has moved anythi
 live tap. Anchoring on the live tap lets the box walk one width per iteration, until the answer bears
 no relation to what the CRAC allowed; and reading the kind as absolute, which is what an unhandled
 range kind degenerates to, silently shrinks the permission instead. On scenario 1.3.4.3 that second
-failure stops the optimizer at tap 10 where 15 was allowed, with five taps of travel it never knew it
+reading stops the optimizer at tap 10 where 15 was allowed, with five taps of travel it never knew it
 had — and nothing about it is visible in a margin, because the answer stays feasible,
 self-consistent and worse.
 

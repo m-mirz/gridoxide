@@ -15,16 +15,13 @@ one of those **inputs** from the solved state:
 
 Each is a loop **around** the solve rather than a term inside it.
 
-## Why this is a chapter rather than three functions
+## Why the loops share one driver
 
-gridoxide grew the first two as standalone entry points — `newton_raphson_enforcing_q_limits`
-and `newton_raphson_distributing_slack` — each constructing its own
-[`PersistentSolver`](../solvers/backends.md) and running its own pass counter. The consequence
-was not a missing feature but an impossible combination: **a caller picked one**. Real
-transmission networks want both, and tap control would have been a third.
-
-So they are [`OuterLoop`](https://docs.rs/gridoxide) implementations, and `outerloop::solve_with_loops`
-drives an ordered list of them.
+A real transmission network wants several of these at once: reactive limits *and* distributed slack
+*and* tap control. A function per control, each constructing its own
+[`PersistentSolver`](../solvers/backends.md) and running its own pass counter, would make a caller pick
+one. So each is an [`OuterLoop`](https://docs.rs/gridoxide) implementation, and
+`outerloop::solve_with_loops` drives an ordered list of them.
 
 ```rust
 let mut slack = DistributedSlack::new(SlackDistribution::uniform(&buses));
@@ -101,9 +98,9 @@ solve time on a 9,241-bus case. This is the third caller of the same contract, a
 
 ## Remote voltage control, and why it is a loop
 
-A generator regulating the far side of its own step-up transformer is ordinary, and gridoxide has
-always imported it: `RegulatingControl.Terminal` resolves to the controlled bus, which is pinned to
-`PV` at the target. That gets the target right and puts the reactive power **in the wrong place** —
+A generator regulating the far side of its own step-up transformer is ordinary. On import
+`RegulatingControl.Terminal` resolves to the controlled bus, which is pinned to
+`PV` at the target. By itself that gets the target right and puts the reactive power **in the wrong place** —
 it appears at the bus being held rather than at the machine, so the reactive flow on the path
 between them is missing, and the machine's own bus sits at whatever the network makes it rather
 than at whatever holding the far bus requires.
@@ -155,7 +152,7 @@ rather than merely conservative, and that is stated here rather than left to be 
 Deliberately **not** an extensibility mechanism. powsybl's `OuterLoop` is ServiceLoader-discovered
 so third parties can register their own; that is a Java-ecosystem affordance, and copying it would
 buy an abstraction nobody outside this crate can reach. The list is built by the crate, and the
-trait exists to make the loops *compose* — which was the actual defect.
+trait exists to make the loops *compose*.
 
 ## See also
 

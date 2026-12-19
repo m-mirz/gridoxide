@@ -56,7 +56,7 @@ the same solver through the same interface.
 MATPOWER's cost model 1 gives a curve the objective cannot express directly. A convex
 piecewise-linear function is the upper envelope of its segments, so \\(\min f(p)\\) becomes
 \\(\min z\\) subject to \\(z \ge m_i p + k_i\\) for every segment — ordinary rows, which is
-exactly why an LP-capable solver was a requirement rather than a preference.
+why this needs an LP-capable solver.
 
 Exactness needs convexity, which is checked and enforced: the epigraph of a **non-convex** curve
 is its convex envelope, which charges less than the curve does, so such a curve is refused
@@ -69,14 +69,11 @@ every breakpoint, and an optimum very often sits exactly on one, since a breakpo
 marginal cost changes. The epigraph makes the objective linear and moves the kinks into
 constraints, which the solver handles exactly.
 
-> This was a real bug, not a hypothetical. Both formulations read costs with
-> `if let Some(CostCurve::Polynomial { .. })`, so a piecewise curve fell through in silence and
-> left the generator's objective coefficient at zero — it looked **free**, and the optimizer
-> dispatched it first. Wrong dispatch, wrong cost, no error, reachable straight from the
-> documented converter. What hid it was that every committed fixture used model 2. `case5_pjm_pwl` is now
-> generated as an *exactly equivalent* rewrite of `case5_pjm` — every generator there has
-> \\(c_2 = 0\\), so three collinear points reproduce the cost precisely while still producing two
-> segments — which makes the test a question with a known answer.
+A cost curve a formulation does not read must be refused, never skipped: with its objective
+coefficient left at zero a generator looks **free**, and the optimizer dispatches it first.
+`case5_pjm_pwl` checks the reading. It is an *exactly equivalent* rewrite of `case5_pjm` — every
+generator there has \\(c_2 = 0\\), so three collinear points reproduce the cost precisely while still
+producing two segments — so both cases must give one answer.
 
 ### The balance row is written generation-minus-outflow
 
@@ -115,8 +112,7 @@ cross-check against. **For OPF it is not minor**, because susceptance enters the
 set* and not merely the reported flows: it decides which branch reaches its limit first, and
 therefore which constraint binds and what everything is priced at.
 
-This surfaced as a concrete discrepancy worth recounting, because the symptom pointed the wrong
-way. Measured against pglib-opf's published DC objectives:
+Measured against pglib-opf's published DC objectives:
 
 | Case | \\(b = 1/x\\) | \\(b = x/(r^2+x^2)\\) |
 |---|---|---|
@@ -126,20 +122,11 @@ way. Measured against pglib-opf's published DC objectives:
 | `case30_ieee` | **+0.423%** | −0.025% |
 | `case118_ieee` | +0.034% | −0.013% |
 
-Four cases agreed to better than 0.04% and one was ten times worse. The natural reading — a bad
-limit, a missing constraint, a converter bug specific to that case — was wrong. Direct
-comparison against the MATPOWER file ruled out all 41 susceptances, all 41 branch limits, every
-per-bus load, and every generator box; the KKT certificate (below) ruled out our own solver.
-
-The cause was the formula. `case30_ieee`'s branch 1→2 has \\(r = 0.0192,\ x = 0.0575\\) — an
-r/x ratio high enough that \\(1/x\\) overstates susceptance by 10% — and that branch is
-congested at the optimum, so the error landed squarely on a binding constraint. Adopting the
-series form brought `case30` inside 0.03% **and improved all four other cases**.
-
-> The transferable lesson: a discrepancy isolated to one case is not evidence that the *fault*
-> is isolated to one case. The formula was wrong on every network; only `case30` was congested
-> on a branch resistive enough to reveal it. Matching a published objective to 0.4% was not
-> reassurance — it was the signal.
+The difference shows where a resistive branch is congested. `case30_ieee`'s branch 1→2 has
+\\(r = 0.0192,\ x = 0.0575\\) — an r/x ratio high enough that \\(1/x\\) overstates susceptance by 10% —
+and that branch is at its limit at the optimum, so the error lands squarely on a binding constraint.
+The other cases use the same formula and hide it, because none of them is congested on a branch that
+resistive.
 
 So DC-OPF defaults to `IgnoreG` while DC power flow defaults to `IgnoreR`. The two defaults are
 opposite on purpose, under one consistent rule: **each matches what the reference
@@ -209,7 +196,7 @@ take, and for the same reason. It needs the `opf-highs` feature and a local HiGH
 (`libhighs-dev` on Debian/Ubuntu), so it is not exercised by CI. Nothing depends on it; it is
 selected with `--highs` or `solver="highs"`.
 
-One deliberate non-choice worth recording: `build.rs` does **not** use pkg-config, even though
+`build.rs` does **not** use pkg-config, even though
 HiGHS ships a `.pc` file. Ubuntu's is broken — every path in it carries a doubled `/usr`
 prefix. Discovery uses standard paths with a `HIGHS_ROOT` override instead.
 
@@ -221,22 +208,19 @@ convention, not a different local optimum, not a tolerance question. Across the 
 they agree to 1.1e-11 relative; `tests/opf_cross_test.rs` also runs 300 randomly generated
 convex QPs through both.
 
-That randomized comparison earned its keep immediately. It found a real defect in the
-interior-point method that no fixture exposed: the solver was taking **different primal and
-dual step lengths**, which is standard and strictly better for a linear program but silently
-breaks a quadratic one. Substituting the Newton step into the dual residual after a split step
-leaves
+The random problems cover what the fixtures do not. One such property is the **step length**: different
+primal and dual step lengths are standard and strictly better for a linear program, but break a
+quadratic one. Substituting the Newton step into the dual residual after a split step leaves
 
 \\[ r_d \leftarrow (1 - \alpha_d) r_d + (\alpha_p - \alpha_d) Q \Delta u \\]
 
 The first term is the contraction the method depends on; the second is pure error, vanishing
-only when \\(Q = 0\\) or the step lengths agree. Left in, the iterates settle into a limit
-cycle — one generated QP repeated with period 8 until the iteration limit while HiGHS solved it
-without trouble. Forcing a common step length whenever the objective is quadratic fixes it.
+only when \\(Q = 0\\) or the step lengths agree. Left in, the iterates can settle into a limit
+cycle. So the method forces a common step length whenever the objective is quadratic.
 
 **What the cross-check does not do is establish correctness.** Both backends receive the same
 `LinearProgram`. If the model is assembled wrongly, both agree perfectly on the wrong answer —
-which is exactly what would have happened with the susceptance bug above. Cross-validation
+a wrong susceptance formula, say. Cross-validation
 tests the *solvers*; the published objectives test the *model*.
 
 ## Validation
@@ -406,29 +390,22 @@ is algebraically **a bus injection with exactly one neighbour**, with \\(y_{ff}\
 self-admittance and \\(y_{ft}\\) the mutual one. The same trigonometry and the same derivative
 rotations apply.
 
-### Validation, and two bugs the objective alone would not have found
+### Validation
 
 All five pglib cases match the published AC objectives to **0.001%**, at constraint violations
-of 1e-9 or better. Getting there took two corrections, and in both cases what identified them
-was not the size of the gap but *which cases had one*:
+of 1e-9 or better. Two inputs decide that agreement:
 
-1. **Per-bus voltage limits.** Defaulting to `[0.9, 1.1]` matched `case3` and `case5` exactly
-   and left the other three low by 0.4–0.5%. Those three specify `[0.94, 1.06]` — the looser
-   default was buying a cheaper answer that was infeasible for the real case.
-2. **Bus shunts.** With voltage limits fixed, exactly the three cases carrying shunt capacitors
-   still disagreed, and the two with none matched to 0.001%. A shunt supplies reactive power for
-   free; dropping it makes the generators supply it instead, at a cost.
-
-> The same lesson as the susceptance bug above, in a different key: when some cases agree and
-> others do not, the question worth asking is what the disagreeing ones have in common — not
-> how big the gap is.
+1. **Per-bus voltage limits.** Three of the five cases specify `[0.94, 1.06]`. A looser
+   `[0.9, 1.1]` would buy them an answer 0.4–0.5% cheaper and infeasible for the real case.
+2. **Bus shunts.** A shunt capacitor supplies reactive power for free; without it the generators
+   supply it instead, at a cost.
 
 Beyond the published objectives, three further checks run: the model's gradient, Jacobian and
 Hessian against central differences (a wrong derivative does not make a solver fail, it makes it
 converge confidently to the wrong point); feasibility re-derived from `network::power_injections`
 rather than read out of the solver; and prices checked against a numerical
-\\(\partial\text{cost}/\partial\text{load}\\) — which caught a sign error that produced
-prices of exactly the right magnitude, negated, on every bus of every case.
+\\(\partial\text{cost}/\partial\text{load}\\), which is what fixes their sign: a wrong one gives prices of
+exactly the right magnitude, negated, on every bus.
 
 ### On the GPU
 

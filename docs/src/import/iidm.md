@@ -114,11 +114,6 @@ it equally between both ends.
   (`crates/gridoxide-core/src/dc.rs`) reachable from CGMES, and wiring IIDM into it is its own piece of
   work — one no fixture in the tree calls for, since none contains an HVDC
   element.
-
-  This page used to say the same thing while the importer did something else: a
-  `vscConverterStation` shared the `generator` arm, and since a converter station
-  states no `targetP` it became a generator producing **zero**, silently losing
-  the transfer. Counting it is what the page claimed and what it now does.
 - **Extensions.** `slackTerminal`, `referenceTerminal`, `mergedXnode`,
   `busbarSectionPosition`, virtual hubs — all named in `notes` and skipped.
   Notably `slackTerminal` is where powsybl records a chosen slack, so gridoxide

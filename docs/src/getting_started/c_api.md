@@ -207,11 +207,9 @@ forces it to match the code, so `tests/capi_test.rs` fails if it has drifted —
 the same guard `test_committed_documents_match_a_fresh_conversion` provides for
 the committed OPF fixtures.
 
-That guard earned its keep immediately. Two accessors were originally written
-as a `macro_rules!`, which is exactly what a macro is for — two near-identical
-functions. But **cbindgen does not expand macros**, so they existed in the
-library and were absent from the header: a consumer would have met symbols that
-link but do not declare. They are written out longhand now, and the test names
+Accessors are written out longhand rather than through a `macro_rules!`, however alike two of them
+are: **cbindgen does not expand macros**, so a function one defines exists in the library and is
+absent from the header, and a consumer meets a symbol that links but does not declare. The test names
 any exported function the header does not declare.
 
 `GRIDOXIDE_ABI_VERSION` is injected into the header from the Rust constant
