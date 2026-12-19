@@ -8,8 +8,8 @@ use super::{
     TapResult, Voltage,
 };
 use crate::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
-use crate::network::{ShuntAdm, YBusSparse, build_ybus, classify, connected_components};
-use crate::network::{effective_injection, half_open_branch_shunt, mark_unreferenced_islands};
+use crate::network::{ShuntAdm, build_ybus, without_supply};
+use crate::network::{effective_injection, half_open_branch_shunt};
 use crate::network::{power_injections, stamp_shunts};
 use crate::outerloop::{AreaDefinition, AreaInterchange, RegulationMode, TapRegulation};
 use crate::solver::{IslandStatus, SolveStatus};
@@ -67,16 +67,6 @@ pub(super) fn bus(idx: usize, kv: f64) -> Bus {
         u_rated: kv * 1e3,
         zip_terms: Vec::new(),
     }
-}
-
-/// Takes the buses no reference supplies out of the solve.
-///
-/// The solvers do so too, but only after the starting voltages are found, by one linear solve of
-/// the whole grid. A single bus without supply makes that singular, and Newton's method then starts
-/// from a flat profile, from which a large grid may not converge.
-pub(super) fn without_supply(buses: &mut [Bus], ybus: &YBusSparse) {
-    let classified = classify(buses, &connected_components(ybus));
-    mark_unreferenced_islands(buses, &classified);
 }
 
 /// Adds a power in per unit to what a bus feeds in.
@@ -558,6 +548,27 @@ impl BalancedNetwork {
         })
     }
 
+    /// What each branch is of, lines and then transformers: the element's id, and of three windings
+    /// which one. A line is an external grid's where the impedance of that is one.
+    pub fn branch_ids<'a>(&self, model: &'a Model) -> Vec<(&'a str, Option<usize>)> {
+        let mut ids = vec![("", None); self.lines.len()];
+        for (id, ends) in model.lines.ids().iter().zip(&self.line_ends) {
+            for (k, _) in ends.iter().flatten() {
+                ids[*k] = (id.as_str(), None);
+            }
+        }
+        for (id, branch) in model.external_grids.ids().iter().zip(&self.grid_branch) {
+            if let Some(k) = branch {
+                ids[*k] = (id.as_str(), None);
+            }
+        }
+        ids.extend(self.leg_of.iter().map(|leg| match leg {
+            LegOf::Two(k) => (model.transformers.ids()[*k].as_str(), None),
+            LegOf::Three(k, w) => (model.transformers3.ids()[*k].as_str(), Some(*w)),
+        }));
+        ids
+    }
+
     /// [`Model::area_interchange`].
     pub(super) fn area_definition(&self, model: &Model) -> Result<AreaDefinition, ModelError> {
         let base = model.base_mva;
@@ -650,9 +661,8 @@ impl BalancedNetwork {
         options.control_remote_voltage |= self.machines.iter().any(|m| m.at_bus != m.controls_bus);
         let mut ybus = build_ybus(self.buses.len(), &self.lines, &self.transformers);
         stamp_shunts(&mut ybus, &self.shunts);
-        let ybus = ybus.finish();
         let mut start = self.buses.clone();
-        without_supply(&mut start, &ybus);
+        without_supply(&mut start, &ybus.finish());
         let report = run_power_flow_with_remote(
             start,
             &self.lines,
@@ -696,14 +706,9 @@ impl BalancedNetwork {
         // Where tap changers moved, the flows are those of the network as they left it.
         let moved = outer.map(|o| &o.transformers).filter(|t| !t.is_empty());
         let transformers = moved.unwrap_or(&self.transformers);
-        let ybus = match moved {
-            Some(_) => {
-                let mut ybus = build_ybus(self.buses.len(), &self.lines, transformers);
-                stamp_shunts(&mut ybus, &self.shunts);
-                ybus.finish()
-            }
-            None => ybus,
-        };
+        let mut ybus = build_ybus(self.buses.len(), &self.lines, transformers);
+        stamp_shunts(&mut ybus, &self.shunts);
+        let ybus = ybus.finish();
         let mut controllers: Vec<_> = outer.into_iter().flat_map(|o| &o.taps).collect();
         controllers.sort_by_key(|c| c.transformer);
         let taps = (controllers.into_iter())

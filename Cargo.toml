@@ -402,11 +402,6 @@ path = "examples/dispatch_probe.rs"
 required-features = ["cgmes"]
 
 [[example]]
-name = "cgmes_area_probe"
-path = "examples/cgmes_area_probe.rs"
-required-features = ["cgmes"]
-
-[[example]]
 name = "ucte_area_probe"
 path = "examples/ucte_area_probe.rs"
 required-features = ["ucte"]

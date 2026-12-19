@@ -82,7 +82,8 @@ All three importers supply them, and they supply different amounts.
 
 **CGMES states both halves.** `ControlArea` carries the schedule as
 `netInterchange`, and a `TieFlow` per boundary terminal states the boundary.
-`cgmes::cgmes_control_areas` turns that into an assignment and a target.
+The reader turns that into the model's areas: each node is in one or none, and
+each area has the export it is scheduled for.
 
 CGMES defines an area by its boundary and never lists what is inside, so
 membership is **derived**: take the branches the tie flows name, cut them, and
@@ -149,7 +150,8 @@ imbalance.
 A net position is not frequency response. It is met by **redispatch**, and a
 generator held at a fixed active set-point is precisely the machine an operator
 redispatches. `AreaDefinition::by_generation` weights by `p_spec` at every bus
-instead, and the command line uses it.
+instead, and a [model](../getting_started/model.md)'s areas by what their
+generators feed in. The command line uses these.
 
 What the wrong policy costs is visible in powsybl's own `two_area_case.xiidm`:
 both of AREA2's generators are `voltageRegulatorOn="false"` and so arrive as

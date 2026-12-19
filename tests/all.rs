@@ -39,8 +39,6 @@ mod branch_flow_test;
 #[path = "capi_test.rs"]
 mod capi_test;
 #[cfg(feature = "cgmes")]
-#[path = "cgmes_area_test.rs"]
-mod cgmes_area_test;
 #[cfg(feature = "cgmes")]
 #[path = "cgmes_dispatch_test.rs"]
 mod cgmes_dispatch_test;
