@@ -62,6 +62,9 @@ values for minutes. In a directory of profiles, `gridox opf` takes the one file 
 `gridox estimate` the one with measurements, and says which. If several have the section, none is
 chosen and the command asks for a name (`--gridox`, `--measurements`).
 
+`gridox import` writes one with a MATPOWER case's costs and angle limits, beside the profiles it
+[converts the case to](../import/matpower.md#optimal-power-flow).
+
 ## Series
 
 An entry links a dataset and says nothing about its contents: start, step and units are in the

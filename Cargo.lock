@@ -712,6 +712,7 @@ dependencies = [
 name = "gridoxide-cli"
 version = "0.7.0"
 dependencies = [
+ "cimoxide-import",
  "clap",
  "gridoxide",
  "num-complex",

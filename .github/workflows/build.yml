@@ -73,7 +73,7 @@ jobs:
     - name: Check the CLI with each feature set on its own
       run: |
         for features in "" opf ucte iidm iidm,ucte dynamics dynamics,iidm \
-                        rao rao,ucte,iidm matpower cgmes \
+                        rao rao,ucte,iidm matpower cgmes import \
                         cgmes,ucte,iidm,opf,rao,dynamics,matpower; do
           echo "::group::cargo check -p gridoxide-cli --features '$features'"
           cargo check -p gridoxide-cli --all-targets --no-default-features --features "$features"
