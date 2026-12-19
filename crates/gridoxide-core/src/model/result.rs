@@ -67,6 +67,9 @@ pub struct PowerFlow<T> {
     pub dc_voltages: Table<f64>,
     /// The current from `from` to `to`, A.
     pub dc_lines: Table<f64>,
+    /// What each area exports, MW: the power into its branches to elsewhere, at its own side, and
+    /// what its converters draw for DC links to other areas.
+    pub areas: Table<f64>,
     /// The tap changers that were to hold something, if the analysis was to move them.
     pub taps: Vec<TapResult>,
     /// What was decided for the model where it left something open.

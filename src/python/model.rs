@@ -37,6 +37,7 @@ enum Kind {
     DcNodes,
     DcLines,
     Converters,
+    Areas,
 }
 
 impl Kind {
@@ -55,6 +56,7 @@ impl Kind {
             Kind::DcNodes => "DC node",
             Kind::DcLines => "DC line",
             Kind::Converters => "converter",
+            Kind::Areas => "area",
         }
     }
 }
@@ -109,6 +111,10 @@ macro_rules! table {
             }
             Kind::Converters => {
                 let $t = &mut $model.converters;
+                $body
+            }
+            Kind::Areas => {
+                let $t = &mut $model.areas;
                 $body
             }
         }
@@ -356,7 +362,7 @@ impl PyElement {
 /// A grid as its equipment: load it once, change it, and analyse it in several ways.
 ///
 /// `nodes`, `switches`, `lines`, `transformers`, `transformers3`, `loads`, `generators`,
-/// `external_grids`, `shunts`, `dc_nodes`, `dc_lines` and `converters` hold the elements by id. Powers are in MW and MVAr, voltages in kV,
+/// `external_grids`, `shunts`, `dc_nodes`, `dc_lines`, `converters` and `areas` hold the elements by id. Powers are in MW and MVAr, voltages in kV,
 /// impedances in ohm, admittances in siemens, angles in degrees.
 ///
 ///     m = gridoxide.Model.load("case14.m")
@@ -494,6 +500,12 @@ impl PyModel {
         self.table(Kind::Converters)
     }
 
+    /// Control areas. A node names the one it is in.
+    #[getter]
+    fn areas(&self) -> PyTable {
+        self.table(Kind::Areas)
+    }
+
     /// Solves the power flow, balanced or, with `three_phase=True`, of phases a, b and c.
     ///
     /// `enforce_q_limits`, `tol` (per unit) and `max_iter` are for the balanced one. Raises
@@ -501,20 +513,31 @@ impl PyModel {
     ///
     /// `control_taps=True` moves the tap changers that have a `control` to hold what it says. The
     /// model keeps its positions; those found are in the result's `taps`.
-    #[pyo3(signature = (three_phase=false, *, enforce_q_limits=None, control_taps=false, tol=None, max_iter=None))]
+    ///
+    /// `control_areas=True` moves the generators until each area has the `export` it is to, but for
+    /// the one with the angle reference. The result's `generators` have what that took.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (three_phase=false, *, enforce_q_limits=None, control_taps=false, control_areas=false, tol=None, max_iter=None))]
     fn power_flow(
         &self,
         py: Python<'_>,
         three_phase: bool,
         enforce_q_limits: Option<bool>,
         control_taps: bool,
+        control_areas: bool,
         tol: Option<f64>,
         max_iter: Option<usize>,
     ) -> PyResult<PyPowerFlow> {
         if three_phase {
-            if enforce_q_limits.is_some() || control_taps || tol.is_some() || max_iter.is_some() {
+            if enforce_q_limits.is_some()
+                || control_taps
+                || control_areas
+                || tol.is_some()
+                || max_iter.is_some()
+            {
                 return Err(PyValueError::new_err(
-                    "enforce_q_limits, control_taps, tol and max_iter are for a balanced power flow",
+                    "enforce_q_limits, control_taps, control_areas, tol and max_iter are for a \
+                     balanced power flow",
                 ));
             }
             let result = py.detach(|| lock(&self.model).power_flow_3ph());
@@ -523,7 +546,14 @@ impl PyModel {
         let mut options = PowerFlowOptions::default();
         options.enforce_q_limits = enforce_q_limits.unwrap_or(options.enforce_q_limits);
         options.control_taps = control_taps;
-        if control_taps {
+        if control_areas {
+            options.area_interchange = Some(
+                lock(&self.model)
+                    .area_interchange()
+                    .map_err(analysis_error)?,
+            );
+        }
+        if control_taps || control_areas {
             // A changer moves a few positions per pass, and may have 30 to go.
             options.max_outer_iter = 60;
         }
@@ -675,6 +705,8 @@ pub struct PyPowerFlow {
     dc_voltages: Py<PyDict>,
     /// DC line id to its current from `from` to `to`, A.
     dc_lines: Py<PyDict>,
+    /// Area id to what it exports, MW.
+    areas: Py<PyDict>,
     /// A dict for each tap changer that was to hold something: its `transformer` and `winding`, its
     /// `position` and the one `before`, and the `outcome`: `"in_deadband"`, `"at_limit"`,
     /// `"closest"` where no position comes closer, `"insensitive"` where it has no influence on
@@ -720,6 +752,7 @@ impl PyPowerFlow {
             })?,
             dc_voltages: by_id(py, &r.dc_voltages, |py, v| v.to_py(py))?,
             dc_lines: by_id(py, &r.dc_lines, |py, v| v.to_py(py))?,
+            areas: by_id(py, &r.areas, |py, v| v.to_py(py))?,
             taps: r.taps.iter().map(|t| tap(py, t)).collect::<PyResult<_>>()?,
             notes: r.notes,
         })

@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 
 use gridoxide::matpower::{self, MatpowerCase};
 use gridoxide::model::{
-    Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Line, Load, Model,
-    ModelError, Node, Power, PowerFlow, Switch, TapChanger, TapControl, TapStep, Transformer,
-    Transformer3, Winding, ZeroSequence,
+    Area, Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Line, Load,
+    Model, ModelError, Node, Power, PowerFlow, Switch, TapChanger, TapControl, TapStep,
+    Transformer, Transformer3, Winding, ZeroSequence,
 };
 use gridoxide::opf::OptStatus;
 use gridoxide::opf::ac::AcOpfOptions;
@@ -1159,4 +1159,233 @@ fn an_optimal_power_flow_serves_a_converter() {
         assert_eq!(b.q.abs() > 1e-3, holds.is_some(), "{b:?}");
         assert!(result.generators.get("g").unwrap().p > 80.0);
     }
+}
+
+/// A node per entry of `areas`, in a row, each with a generator that holds its voltage and a load.
+/// The first has the angle reference.
+fn row(areas: &[(Option<&str>, f64, f64)]) -> Model {
+    let mut model = Model::default();
+    for (k, (area, generation, load)) in areas.iter().enumerate() {
+        let id = format!("n{k}");
+        let node = Node {
+            area: area.map(str::to_string),
+            ..Node::new(110.0)
+        };
+        model.nodes.insert(&*id, node);
+        if let Some(area) = area {
+            model.areas.insert(*area, Area::default());
+        }
+        if *generation > 0.0 {
+            let mut g = Generator::new(&*id, *generation, 0.0);
+            g.voltage = Some(110.0);
+            model.generators.insert(format!("g{k}"), g);
+        }
+        model
+            .loads
+            .insert(format!("l{k}"), Load::new(&*id, *load, 5.0));
+        if k > 0 {
+            let line = Line::new(format!("n{}", k - 1), &*id, 1.0, 8.0);
+            model.lines.insert(format!("line {k}"), line);
+        }
+    }
+    model.nodes.get_mut("n0").unwrap().reference = Some(0.0);
+    model
+}
+
+fn held(model: &Model) -> PowerFlow<f64> {
+    let options = PowerFlowOptions {
+        area_interchange: Some(model.area_interchange().unwrap()),
+        max_outer_iter: 60,
+        ..options()
+    };
+    let result = model.power_flow(options).unwrap();
+    assert!(result.converged);
+    result
+}
+
+/// That each node's generators and loads are what leaves it by its lines.
+fn balances(model: &Model, result: &PowerFlow<f64>) {
+    for id in model.nodes.ids() {
+        let mut p = 0.0;
+        for (g, flow) in result.generators.iter() {
+            p += if model.generators.get(g).unwrap().node == *id {
+                flow.p
+            } else {
+                0.0
+            };
+        }
+        for (_, load) in model.loads.iter().filter(|(_, l)| l.node == *id) {
+            p -= load.p.total();
+        }
+        for (c, flow) in result.converters.iter() {
+            p -= if model.converters.get(c).unwrap().node == *id {
+                flow.p
+            } else {
+                0.0
+            };
+        }
+        for (l, ends) in result.lines.iter() {
+            let line = model.lines.get(l).unwrap();
+            p -= if line.from == *id { ends[0].p } else { 0.0 };
+            p -= if line.to == *id { ends[1].p } else { 0.0 };
+        }
+        assert!(p.abs() < 2e-3, "{id}: {p} MW too much");
+    }
+}
+
+#[test]
+fn areas_export_what_they_are_scheduled_to() {
+    let mut model = row(&[
+        (Some("west"), 100.0, 60.0),
+        (Some("west"), 40.0, 60.0),
+        (Some("east"), 30.0, 40.0),
+        (Some("east"), 60.0, 40.0),
+    ]);
+    // A second one beside the first, for the two to share what that node has to move.
+    let twin = Generator::new("n3", 20.0, 0.0);
+    model.generators.insert("twin", twin);
+    let before = solved(&model);
+    let east = *before.areas.get("east").unwrap();
+    assert!(
+        (east - 30.0).abs() < 1.0,
+        "110 MW less 80 MW and losses: {east}"
+    );
+    let lost = before
+        .lines
+        .get("line 2")
+        .unwrap()
+        .iter()
+        .map(|f| f.p)
+        .sum::<f64>();
+    let both = before.areas.get("west").unwrap() + east;
+    assert!(
+        (both - lost).abs() < 1e-6,
+        "they differ by the loss of the line between"
+    );
+
+    assert!(matches!(
+        model.area_interchange(),
+        Err(ModelError::Missing { .. })
+    ));
+    model.areas.get_mut("east").unwrap().export = Some(-10.0);
+    let after = held(&model);
+    assert!((after.areas.get("east").unwrap() + 10.0).abs() < 2e-3);
+    let p = |r: &PowerFlow<f64>, id: &str| r.generators.get(id).unwrap().p;
+    // By output: 30, 60 and 20 of 110.
+    let moved = |id: &str| p(&after, id) - p(&before, id);
+    assert!(moved("g2") < -10.0);
+    assert!((moved("g3") / moved("g2") - 2.0).abs() < 1e-6);
+    assert!((moved("twin") / moved("g2") - 2.0 / 3.0).abs() < 1e-6);
+    balances(&model, &before);
+    balances(&model, &after);
+    // The area with the reference has no schedule, and takes up the rest by output too.
+    assert!((p(&after, "g0") / p(&after, "g1") - 2.5).abs() < 1e-4);
+    assert!(after.notes.is_empty(), "{:?}", after.notes);
+
+    model.areas.get_mut("west").unwrap().export = Some(50.0);
+    model.generators.get_mut("g3").unwrap().p_min = Some(50.0);
+    let notes = held(&model).notes.join("; ");
+    assert!(
+        notes.contains("\"west\" has the angle reference"),
+        "{notes}"
+    );
+    assert!(notes.contains("\"g3\" feeds in"), "{notes}");
+    for g in ["g2", "g3", "twin"] {
+        model.generators.get_mut(g).unwrap().p = 0.0.into();
+    }
+    let notes = held(&model).notes.join("; ");
+    assert!(
+        notes.contains("\"east\" does not hold its export"),
+        "{notes}"
+    );
+}
+
+#[test]
+fn a_shared_slack_is_in_the_generators_output() {
+    let model = row(&[(None, 100.0, 60.0), (None, 40.0, 60.0), (None, 30.0, 80.0)]);
+    let buses = model.balanced().unwrap().buses.clone();
+    let options = PowerFlowOptions {
+        distribute_slack: Some(gridoxide::outerloop::SlackDistribution::uniform(&buses)),
+        max_outer_iter: 60,
+        ..options()
+    };
+    let result = model.power_flow(options).unwrap();
+    let moved = |id: &str, p: f64| result.generators.get(id).unwrap().p - p;
+    assert!(moved("g1", 40.0) > 5.0);
+    assert!((moved("g0", 100.0) - moved("g1", 40.0)).abs() < 1e-3);
+    balances(&model, &result);
+}
+
+#[test]
+fn a_dc_link_between_areas_is_part_of_their_export() {
+    let mut model = row(&[
+        (Some("west"), 100.0, 60.0),
+        (Some("east"), 30.0, 40.0),
+        (Some("east"), 60.0, 40.0),
+    ]);
+    for (id, ground) in [("w+", None), ("e+", None), ("earth", Some(0.0))] {
+        let node = DcNode {
+            ground,
+            ..Default::default()
+        };
+        model.dc_nodes.insert(id, node);
+    }
+    model.dc_lines.insert("cable", DcLine::new("w+", "e+", 2.0));
+    let w = Converter::new("n0", "w+", "earth", holds_dc(200.0));
+    model.converters.insert("w", w);
+    let control = ConverterControl::Power { target: 25.0 };
+    let e = Converter::new("n1", "e+", "earth", control);
+    model.converters.insert("e", e);
+    let before = solved(&model);
+    let tie = before.lines.get("line 1").unwrap();
+    assert!((before.areas.get("east").unwrap() - tie[1].p - 25.0).abs() < 1e-6);
+    let west = before.converters.get("w").unwrap().p;
+    assert!((before.areas.get("west").unwrap() - tie[0].p - west).abs() < 1e-6);
+
+    model.areas.get_mut("east").unwrap().export = Some(5.0);
+    let after = held(&model);
+    assert!((after.areas.get("east").unwrap() - 5.0).abs() < 2e-3);
+    balances(&model, &after);
+
+    // Within an area it is no export.
+    model.converters.get_mut("w").unwrap().node = "n2".into();
+    let within = solved(&model);
+    let tie = within.lines.get("line 1").unwrap();
+    assert!((within.areas.get("east").unwrap() - tie[1].p).abs() < 1e-6);
+}
+
+#[test]
+fn a_transformer_with_three_windings_is_inside_its_area() {
+    let mut model = row(&[(Some("a"), 50.0, 10.0), (Some("b"), 20.0, 10.0)]);
+    for (id, kv) in [("mv", 20.0), ("lv", 10.0)] {
+        let node = Node {
+            area: Some("b".into()),
+            ..Node::new(kv)
+        };
+        model.nodes.insert(id, node);
+        model.loads.insert(id, Load::new(id, 8.0, 2.0));
+    }
+    let three = Transformer3 {
+        name: None,
+        nodes: ["n1", "mv", "lv"].map(String::from),
+        in_service: Ends::default(),
+        rated_kv: [110.0, 20.0, 10.0],
+        r: [0.5, 0.02, 0.005],
+        x: [15.0, 0.5, 0.1],
+        g: [0.0; 3],
+        b: [0.0; 3],
+        shift: [0.0; 2],
+        taps: Vec::new(),
+        windings: None,
+        rating_a: [None; 3],
+    };
+    model.transformers3.insert("t", three);
+    let result = solved(&model);
+    let tie = result.lines.get("line 1").unwrap();
+    assert!((result.areas.get("b").unwrap() - tie[1].p).abs() < 1e-9);
+    model.nodes.get_mut("mv").unwrap().area = Some("c".into());
+    assert!(matches!(
+        model.power_flow(options()),
+        Err(ModelError::Invalid(_))
+    ));
 }

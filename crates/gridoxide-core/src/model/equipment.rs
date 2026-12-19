@@ -113,6 +113,8 @@ pub struct Node {
     /// The angle held here, degrees, where this node is the angle reference. It is one while a
     /// generator that holds its voltage is in service at it.
     pub reference: Option<f64>,
+    /// The [`Area`] it is in, by id. A node where areas meet may be in none.
+    pub area: Option<String>,
     /// Out of service, the node and what is connected to it take no part.
     #[serde(default = "yes")]
     pub in_service: bool,
@@ -126,9 +128,20 @@ impl Node {
             v_min: None,
             v_max: None,
             reference: None,
+            area: None,
             in_service: true,
         }
     }
+}
+
+/// A control area: the nodes that name it, and what it has agreed to export.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Area {
+    pub name: Option<String>,
+    /// The active power that is to leave it, MW, negative for an import. It stays a plan unless an
+    /// analysis is asked to hold it: see [`Model::area_interchange`](super::Model::area_interchange).
+    pub export: Option<f64>,
 }
 
 /// A connection between two nodes without impedance.

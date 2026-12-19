@@ -9,7 +9,8 @@ use gridoxide::cgmes::CgmesTopologyMode::{self, BusBranchFromTp, NodeBreakerFrom
 use gridoxide::cgmes::model::to_model;
 use gridoxide::cgmes::{CgmesNetwork, CimDataset};
 use gridoxide::cgmes::{
-    cgmes_resolve_dc_converters_with, cgmes_to_network_with, load_profiles, out_of_service,
+    cgmes_control_areas, cgmes_resolve_dc_converters_with, cgmes_to_network_with, load_profiles,
+    out_of_service,
 };
 use gridoxide::model::{ConverterControl, Model, Table};
 use gridoxide::solver::{IslandStatus, SolveStatus};
@@ -645,5 +646,84 @@ fn earthed_dc_links_are_those_of_the_network_reader() {
             if name.contains("without") { 0 } else { 2 },
             "{name}"
         );
+    }
+}
+
+/// Which area each terminal's node is in, and what the areas are to export, as the network reader
+/// has it. The model also has the area of what is switched off.
+#[test]
+fn control_areas_are_those_of_the_network_reader() {
+    let mut cases = Vec::new();
+    for (dir, areas) in [
+        ("MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged", 2),
+        ("MicroGrid/MicroGrid-Type2/MicroGrid-Type2-Merged", 3),
+        ("MiniGrid/MiniGrid-Merged", 1),
+        ("SmallGrid/SmallGrid-Merged", 1),
+        ("Svedala/Svedala-Merged", 0),
+    ] {
+        cases.extend(conformity(dir).map(|path| (dir, decode(&[path]), areas)));
+    }
+    let igms = ["Belgovia", "Britheim", "Galia", "Nordheim", "Svedala"];
+    // Nordheim's only tie flow is at a machine, which says nothing about where the area ends.
+    cases.extend(relicapgrid(&igms).map(|ds| ("ReliCapGrid", ds, 4)));
+    for (name, ds, areas) in cases {
+        let net = cgmes_to_network_with(&ds, S_BASE, BusBranchFromTp).unwrap();
+        let theirs = cgmes_control_areas(&ds, &net, S_BASE).unwrap();
+        let model = to_model(&ds, BusBranchFromTp).unwrap();
+        assert_eq!(model.areas.len(), areas, "{name}");
+        for ((id, _), export) in theirs.ids.iter().zip(&theirs.targets) {
+            if let Some(area) = model.areas.get(id) {
+                assert!((area.export.unwrap() / 100.0 - export).abs() < 1e-9);
+            }
+        }
+        let mut compared = 0;
+        for (node, bus) in &net.node_bus {
+            let Some(area) = theirs.of_bus[*bus] else {
+                continue;
+            };
+            let here = &model.nodes.get(node).unwrap().area;
+            assert_eq!(here.as_ref(), Some(&theirs.ids[area].0), "{name}: {node}");
+            compared += 1;
+        }
+        // MiniGrid's tie lines are open at the boundary, where the network reader has no branch to
+        // find its area from.
+        let only_here = name.starts_with("MiniGrid");
+        assert_eq!(compared > 0, areas > 0 && !only_here, "{name}");
+        let outside = model.nodes.iter().filter(|(_, n)| n.area.is_none()).count();
+        assert!(
+            !only_here || outside == 2,
+            "{name}: {outside} nodes in no area"
+        );
+    }
+}
+
+/// SmallGrid's published state is on its schedule, and MicroGrid's is not until it is held.
+#[test]
+fn control_areas_export_what_their_documents_schedule() {
+    let Some(dir) = conformity("SmallGrid/SmallGrid-Merged") else {
+        return;
+    };
+    let small = to_model(&decode(&[dir]), BusBranchFromTp).unwrap();
+    let result = small.power_flow(PowerFlowOptions::default()).unwrap();
+    let (_, export) = result.areas.iter().next().unwrap();
+    assert!((export - 210.0).abs() < 0.5, "{export}");
+
+    let dir = conformity("MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged").unwrap();
+    for mode in [BusBranchFromTp, NodeBreakerFromEq] {
+        let micro = to_model(&decode(std::slice::from_ref(&dir)), mode).unwrap();
+        let off = |options: PowerFlowOptions| {
+            let result = micro.power_flow(options).unwrap();
+            assert!(result.converged);
+            let off = (micro.areas.iter())
+                .map(|(id, a)| (result.areas.get(id).unwrap() - a.export.unwrap()).abs());
+            off.fold(f64::INFINITY, f64::min)
+        };
+        assert!(off(PowerFlowOptions::default()) > 10.0);
+        let held = PowerFlowOptions {
+            area_interchange: Some(micro.area_interchange().unwrap()),
+            max_outer_iter: 60,
+            ..Default::default()
+        };
+        assert!(off(held) < 2e-3);
     }
 }

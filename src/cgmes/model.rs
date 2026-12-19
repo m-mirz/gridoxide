@@ -19,6 +19,8 @@
 //! - **Limits**: of a machine's power from its `GeneratingUnit` and its capability curve, of a
 //!   node's voltage from its `VoltageLimit`s or its voltage level, and of a branch's current from
 //!   its permanent `CurrentLimit`s.
+//! - **Areas** are the `ControlArea`s for interchange. A `TieFlow` names where an area ends, and its
+//!   nodes are what is connected up to there. One without any has no nodes to find and is left out.
 //! - **HVDC**: the `DCNode`s, what is between them, and the converters between two of them and an AC
 //!   node. A converter whose control [`Model`] has no like of keeps its stated power. Its reactive
 //!   power is its `q`, also where it has a `targetQpcc`, which is for another place.
@@ -28,8 +30,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::limits::{self, Bounds};
 use super::*;
 use crate::model::{
-    Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Line, Load, Model,
-    Node, Shunt, Switch, TapChanger, TapControl, TapStep, Topology, Transformer, Transformer3,
+    Area, Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Line, Load,
+    Model, Node, Shunt, Switch, TapChanger, TapControl, TapStep, Topology, Transformer,
+    Transformer3,
 };
 use crate::topology::UnionFind;
 
@@ -73,6 +76,7 @@ pub fn to_model(ds: &CimDataset, mode: CgmesTopologyMode) -> Result<Model, Cgmes
     reader.references()?;
     reader.voltage_limits();
     reader.ratings()?;
+    reader.areas()?;
 
     let mut model = reader.model;
     if reader.without_node > 0 {
@@ -1211,6 +1215,168 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(())
+    }
+
+    fn areas(&mut self) -> Result<(), CgmesError> {
+        let ds = self.ds;
+        let mut seeds: Vec<(String, Vec<String>)> = Vec::new();
+        for id in sorted_mrids(ds, "ControlArea") {
+            let e = own(ds, &id, "ControlArea")?;
+            // The others are for regulating frequency, within one for interchange.
+            if (e.get_ref("ControlArea.type")).is_some_and(|kind| !kind.ends_with(".Interchange")) {
+                continue;
+            }
+            let area = Area {
+                name: name(e),
+                // CGMES counts what flows in.
+                export: e.get_f64("ControlArea.netInterchange").map(|p| 0.0 - p),
+            };
+            self.model.areas.insert(id.as_str(), area);
+            seeds.push((id, Vec::new()));
+        }
+        if seeds.is_empty() {
+            return Ok(());
+        }
+
+        let mut end_of: HashMap<&str, (&str, usize)> = HashMap::new();
+        for (equipment, terminals) in &self.terminals.of {
+            for (end, terminal) in terminals.iter().enumerate() {
+                end_of.insert(terminal, (equipment, end));
+            }
+        }
+        let mut ties: HashSet<String> = HashSet::new();
+        let mut not_found = 0;
+        for id in sorted_mrids(ds, "TieFlow") {
+            let tie = own(ds, &id, "TieFlow")?;
+            let area = tie.get_ref("TieFlow.ControlArea");
+            let Some((_, nodes)) = seeds.iter_mut().find(|(id, _)| Some(id.as_str()) == area)
+            else {
+                continue;
+            };
+            // Its terminal is at the boundary, which areas share, so the other end of what it is of
+            // is in the area.
+            let inside = tie.get_ref("TieFlow.Terminal").and_then(|terminal| {
+                if let Some((branch, end)) = self.flow_end(terminal) {
+                    let model = &self.model;
+                    let inside = (model.lines.get(&branch))
+                        .map(|l| [&l.from, &l.to])
+                        .or(model.transformers.get(&branch).map(|t| [&t.from, &t.to]))?;
+                    return Some((branch, inside[1 - end].clone()));
+                }
+                let &(switch, end) = end_of.get(terminal)?;
+                self.model.switches.get(switch)?;
+                let (inside, _) = self.terminals.at(switch, 1 - end)?;
+                Some((switch.to_string(), inside))
+            });
+            match inside {
+                Some((branch, node)) => {
+                    ties.insert(branch);
+                    nodes.push(node);
+                }
+                None => not_found += 1,
+            }
+        }
+        if not_found > 0 {
+            self.model.notes.push(format!(
+                "{not_found} TieFlow(s) are at no line, transformer or switch with two ends, and not \
+                 used to find the areas' nodes"
+            ));
+        }
+        for (id, nodes) in &seeds {
+            if nodes.is_empty() {
+                self.model.areas.remove(id);
+                self.model.notes.push(format!(
+                    "control area \"{id}\" is left out: no TieFlow at a branch says where it ends"
+                ));
+            }
+        }
+
+        // First what is connected as the grid is operated, then also through what is open or out of
+        // service, so that a node has its area before it is switched in.
+        let mut of_node: Vec<Option<&str>> = vec![None; self.model.nodes.len()];
+        let mut contested = 0;
+        for operated in [true, false] {
+            let mut pieces = self.pieces(&ties, operated);
+            let mut of_piece: HashMap<usize, Vec<&str>> = HashMap::new();
+            let mut claim = |piece: usize, area| {
+                let claims = of_piece.entry(piece).or_default();
+                if !claims.contains(&area) {
+                    claims.push(area);
+                }
+            };
+            if operated {
+                for (id, nodes) in &seeds {
+                    for node in nodes {
+                        let at = self.model.nodes.position(node).expect("a branch's node");
+                        claim(pieces.find(at), id.as_str());
+                    }
+                }
+            } else {
+                for (at, area) in of_node.iter().enumerate() {
+                    if let Some(area) = area {
+                        claim(pieces.find(at), *area);
+                    }
+                }
+            }
+            contested += of_piece
+                .values()
+                .filter(|a| operated && a.len() > 1)
+                .count();
+            for (at, area) in of_node.iter_mut().enumerate().filter(|(_, a)| a.is_none()) {
+                *area = match of_piece.get(&pieces.find(at)).map(Vec::as_slice) {
+                    Some([only]) => Some(only),
+                    Some([first, ..]) if operated => Some(first),
+                    _ => None,
+                };
+            }
+        }
+        if contested > 0 {
+            self.model.notes.push(format!(
+                "{contested} connected part(s) of the grid are in several control areas by their \
+                 TieFlows, and counted to the first"
+            ));
+        }
+        let of_node: Vec<Option<String>> = (of_node.into_iter())
+            .map(|area| area.map(str::to_string))
+            .collect();
+        let ids = self.model.nodes.ids().to_vec();
+        for (id, area) in ids.iter().zip(of_node) {
+            if area.is_some() {
+                self.model.nodes.get_mut(id).expect("its id").area = area;
+            }
+        }
+        Ok(())
+    }
+
+    /// The parts of the grid without `ties`, over the nodes by place: as it is operated, or as if
+    /// all of it were closed and in service.
+    fn pieces(&self, ties: &HashSet<String>, operated: bool) -> UnionFind {
+        let model = &self.model;
+        let mut pieces = UnionFind::new(model.nodes.len());
+        let mut join = |id: &str, nodes: &[&String], on: &[bool]| {
+            if ties.contains(id) {
+                return;
+            }
+            let mut at = (nodes.iter().zip(on))
+                .filter(|(_, on)| **on || !operated)
+                .map(|(node, _)| model.nodes.position(node).expect("an element's node"));
+            if let Some(first) = at.next() {
+                at.for_each(|other| pieces.union(first, other));
+            }
+        };
+        for (id, s) in model.switches.iter() {
+            join(id, &[&s.from, &s.to], &[!s.open; 2]);
+        }
+        for (id, l) in model.lines.iter() {
+            join(id, &[&l.from, &l.to], &l.in_service.0);
+        }
+        for (id, t) in model.transformers.iter() {
+            join(id, &[&t.from, &t.to], &t.in_service.0);
+        }
+        for (id, t) in model.transformers3.iter() {
+            join(id, &t.nodes.each_ref(), &t.in_service.0);
+        }
+        pieces
     }
 
     /// Gives the nodes in no voltage level, as those at a boundary, the nominal voltage of what is

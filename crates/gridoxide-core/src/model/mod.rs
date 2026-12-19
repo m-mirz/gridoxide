@@ -39,9 +39,9 @@ mod topology;
 pub use balanced::BalancedNetwork;
 pub use dc::{DcGrid, DcPoint};
 pub use equipment::{
-    Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Line, Load, Node,
-    Power, Shunt, Switch, TapChanger, TapControl, TapStep, Transformer, Transformer3, Winding,
-    ZeroSequence,
+    Area, Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Line, Load,
+    Node, Power, Shunt, Switch, TapChanger, TapControl, TapStep, Transformer, Transformer3,
+    Winding, ZeroSequence,
 };
 pub use phases::PhaseNetwork;
 pub use result::{ConverterFlow, Flow, PowerFlow, TapResult, Voltage};
@@ -49,6 +49,7 @@ pub use table::Table;
 pub use topology::Topology;
 
 use crate::PowerFlowOptions;
+use crate::outerloop::AreaDefinition;
 
 /// Why a model cannot be analysed.
 #[derive(Clone, Debug, PartialEq)]
@@ -101,6 +102,7 @@ pub struct Model {
     pub dc_nodes: Table<DcNode>,
     pub dc_lines: Table<DcLine>,
     pub converters: Table<Converter>,
+    pub areas: Table<Area>,
     /// What the importer decided or left out.
     pub notes: Vec<String>,
     kept: Kept,
@@ -123,6 +125,7 @@ impl Default for Model {
             dc_nodes: Table::default(),
             dc_lines: Table::default(),
             converters: Table::default(),
+            areas: Table::default(),
             notes: Vec::new(),
             kept: Kept::default(),
         }
@@ -130,7 +133,7 @@ impl Default for Model {
 }
 
 /// What a model's networks depend on: the revision of every table, and the base.
-type Revision = ([u64; 12], u64);
+type Revision = ([u64; 13], u64);
 
 /// The balanced network, with the revision of the model it was made from.
 #[derive(Debug, Default)]
@@ -173,6 +176,7 @@ impl Model {
                 self.dc_nodes.revision(),
                 self.dc_lines.revision(),
                 self.converters.revision(),
+                self.areas.revision(),
             ],
             self.base_mva.to_bits(),
         )
@@ -202,6 +206,18 @@ impl Model {
     /// A solve that does not converge is not an error: [`PowerFlow::converged`] says so.
     pub fn power_flow(&self, options: PowerFlowOptions) -> Result<PowerFlow<f64>, ModelError> {
         self.balanced()?.solve(self, options)
+    }
+
+    /// The [`Area`]s' scheduled exports as [`PowerFlowOptions::area_interchange`] takes them, for a
+    /// power flow that moves the generators until each area exports what it is to.
+    ///
+    /// An area's generators share what it has to move by their output. What the model's areas have
+    /// no say in is the one with the angle reference: its export follows from the others' and the
+    /// losses. See [`AreaInterchange`](crate::outerloop::AreaInterchange) for why, and
+    /// [`PowerFlow::areas`] for the result. It may take more passes than
+    /// [`PowerFlowOptions::max_outer_iter`] has by default.
+    pub fn area_interchange(&self) -> Result<AreaDefinition, ModelError> {
+        self.balanced()?.area_definition(self)
     }
 
     /// Solves the power flow of the three phases. A balanced load or generator has a third in each.

@@ -63,6 +63,8 @@ m.loads[by_name["Load A"]].p = 250
 - **Costs** and angle limits come from a [`.gridox.json` file](../cgmes/gridox_json.md) in the
   directory, as CGMES has no place for them.
 
+- **Areas** are the `ControlArea`s. CGMES says where one ends, by its `TieFlow`s, and the nodes that
+  are connected up to there are in it. One without any `TieFlow` is left out.
 - **HVDC** is read as [DC equipment](#hvdc): the `DCNode`s, the lines and switches between them, and
   the `VsConverter`s and `CsConverter`s. A converter draws the `q` the SSH states, unless it holds a
   voltage. One with a droop control, which the model does not have, keeps its stated power, and
@@ -76,8 +78,8 @@ A model depends on no format. One can also be built from nothing: `Model()`, the
 ## Equipment
 
 `nodes`, `switches`, `lines`, `transformers`, `transformers3` (three windings), `loads`, `generators`,
-`external_grids`, `shunts`, `dc_nodes`, `dc_lines` and `converters` hold the elements by id. They work
-as a `dict` does, with `add(id, ...)` to add an element and `del` to remove one.
+`external_grids`, `shunts`, `dc_nodes`, `dc_lines`, `converters` and `areas` hold the elements by id.
+They work as a `dict` does, with `add(id, ...)` to add an element and `del` to remove one.
 `print(m.loads["load 9"])` shows an element's fields.
 
 Values are physical: MW and MVAr, kV line to line, ohm, siemens, degrees. A MATPOWER bus without a
@@ -187,17 +189,40 @@ A converter that holds power or a current does not run if no other holds the vol
 as when the line to it is out. `notes` names it, and it draws nothing. One whose AC node has no supply
 does not stop, which `notes` says too: take it out of service if it should.
 
+## Control areas
+
+A node's `area` names the area it is in. An area's `export` is the active power it has agreed to send
+out, negative for an import:
+
+```python
+m.areas.add("west")
+m.areas.add("east", export=-10)
+m.nodes["n1"].area = "west"
+
+m.power_flow().areas                        # {"west": 31.2, "east": 29.9}: what they do export
+result = m.power_flow(control_areas=True)   # moves the generators until each has its export
+```
+
+An area's export is the power into its lines and transformers to elsewhere, measured at its own side,
+and what its converters draw for DC links to other areas. With `control_areas`, its generators share
+what there is to move by their output, and `result.generators` has where they ended. They may pass
+their limits, which `notes` says.
+
+Not every area can have its export, as the losses between them belong to none. The one with the angle
+reference takes what is left. One without an `export` keeps its generators as they are, unless it has
+the angle reference. See [Area Interchange](../powerflow/area_interchange.md) for the method.
+
 ## Results
 
 A power flow's results are dicts by id: `v_pu`, `v_kv` and `angle` by node; `lines` and `transformers`
 with `(p, q)` into the branch at each end; `generators` and `external_grids` with `(p, q)` fed in;
 `converters` with the `p` and `q` drawn from the AC node, `dc_kv`, `dc_current` and `loss`;
-`dc_voltages` to earth and the currents of `dc_lines`.
+`dc_voltages` to earth and the currents of `dc_lines`; `areas` with their export.
 `unsupplied` lists the nodes in service that have no connection to a source.
 
-Generators and converters that hold one bus's voltage together share its reactive power in proportion to their
-ranges, and the first generator at the reference takes up the active power that balances the grid. These are
-MATPOWER's rules.
+Generators and converters that hold one bus's voltage together share its reactive power in proportion to
+their ranges, and the first generator at the reference takes up the active power that balances the grid.
+These are MATPOWER's rules.
 
 ## Optimal power flow
 

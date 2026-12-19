@@ -406,6 +406,7 @@ impl PhaseNetwork {
             converters: self.dc.flows(model, |total| [total / 3.0; 3]),
             dc_voltages: self.dc.voltages(model),
             dc_lines: self.dc.currents(model),
+            areas: Table::default(),
             taps: Vec::new(),
             notes: [&*self.topology.notes, &*self.dc.notes].concat(),
         })

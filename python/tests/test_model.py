@@ -248,3 +248,24 @@ def test_a_dc_link_is_equipment(model):
     result = model.power_flow()
     assert result.converters["b"]["p"] == 0
     assert any("does not run" in note for note in result.notes)
+
+
+def test_areas_hold_their_export(model):
+    model.areas.add("west")
+    model.areas.add("east", export=20)
+    for node in model.nodes.values():
+        node.area = "west"
+    model.nodes.add("far", kv=110, area="east")
+    model.generators.add("far", node="far", p=50, voltage=110)
+    model.lines.add("tie", **{"from": "bus 1"}, to="far", r=1, x=8)
+    before = model.power_flow()
+    assert before.areas["east"] == pytest.approx(50, abs=1e-3)
+
+    after = model.power_flow(control_areas=True)
+    assert after.areas["east"] == pytest.approx(20, abs=2e-3)
+    assert after.generators["far"][0] == pytest.approx(20, abs=2e-3)
+    assert model.generators["far"].p == 50
+
+    model.areas["east"].export = None
+    with pytest.raises(ValueError, match='missing for area "west"'):
+        model.power_flow(control_areas=True)

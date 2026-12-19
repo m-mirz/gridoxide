@@ -43,6 +43,8 @@ pub struct DcGrid {
     pub lines: Vec<f64>,
     /// `None` for one out of service.
     pub converters: Vec<Option<DcPoint>>,
+    /// Which converters the DC lines join: the same number for those of one DC grid.
+    pub links: Vec<usize>,
     pub notes: Vec<String>,
 }
 
@@ -274,6 +276,23 @@ impl DcGrid {
             }
         }
 
+        // Not through a node that is earth: links that share it exchange nothing there.
+        let mut joined = UnionFind::new(n);
+        let between = (circuit.lines.iter().map(|(ends, _)| *ends))
+            .chain(circuit.units.iter().map(|unit| unit.nodes));
+        for [a, b] in between {
+            if circuit.earth[a].is_finite() && circuit.earth[b].is_finite() {
+                joined.union(a, b);
+            }
+        }
+        let mut links = Vec::with_capacity(model.converters.len());
+        for (id, converter) in model.converters.iter() {
+            let [a, b] = &converter.dc_nodes;
+            let (a, b) = (at("converter", id, a)?, at("converter", id, b)?);
+            let pole = if circuit.earth[a].is_finite() { a } else { b };
+            links.push(joined.find(pole));
+        }
+
         let mut pieces = circuit.pieces();
         let earth = pieces.find(n);
         let mut has_datum = vec![false; n + 1];
@@ -369,6 +388,7 @@ impl DcGrid {
             nodes,
             lines,
             converters,
+            links,
             notes,
         })
     }

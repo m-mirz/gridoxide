@@ -4,14 +4,14 @@ use num_complex::Complex;
 
 use super::topology::{Branches, LegOf, PuLine, Topology, grid_impedance};
 use super::{
-    ConverterFlow, DcGrid, Flow, Model, ModelError, PowerFlow, Table, TapControl, TapResult,
-    Voltage,
+    ConverterFlow, DcGrid, Flow, Generator, Model, ModelError, PowerFlow, Table, TapControl,
+    TapResult, Voltage,
 };
 use crate::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
 use crate::network::{ShuntAdm, YBusSparse, build_ybus, classify, connected_components};
 use crate::network::{effective_injection, half_open_branch_shunt, mark_unreferenced_islands};
 use crate::network::{power_injections, stamp_shunts};
-use crate::outerloop::{RegulationMode, TapRegulation};
+use crate::outerloop::{AreaDefinition, AreaInterchange, RegulationMode, TapRegulation};
 use crate::solver::{IslandStatus, SolveStatus};
 use crate::types::{
     Bus, BusType, Line, RegulatingMachine, TapChanger, Transformer, ZipKind, ZipTerm,
@@ -45,6 +45,10 @@ pub struct BalancedNetwork {
     pub regulation: Vec<TapRegulation>,
     /// The DC side, solved.
     pub dc: DcGrid,
+    /// By bus, the place in [`Model::areas`] of the one it is in.
+    pub area_of_bus: Vec<Option<usize>>,
+    /// By area, what its converters draw for DC links to elsewhere, per unit.
+    dc_export: Vec<f64>,
     leg_of: Vec<LegOf>,
     /// What was decided for the model where it left something open.
     pub notes: Vec<String>,
@@ -486,6 +490,53 @@ impl BalancedNetwork {
             }
         }
 
+        let mut area_of_bus = vec![None; buses.len()];
+        for ((id, node), at) in model.nodes.iter().zip(&topology.bus_of_node) {
+            let Some(name) = &node.area else { continue };
+            let Some(area) = model.areas.position(name) else {
+                return Err(ModelError::Invalid(format!(
+                    "node \"{id}\": there is no area \"{name}\""
+                )));
+            };
+            let &Some(at) = at else { continue };
+            let here: &mut Option<usize> = &mut area_of_bus[at];
+            if here.is_some_and(|other| other != area) {
+                notes.push(format!(
+                    "node \"{id}\" is joined to one of another area, and counts as of that one"
+                ));
+            }
+            here.get_or_insert(area);
+        }
+        // A star point is where its first winding is, and what is behind an external grid's
+        // impedance where the grid is: neither is a way out of an area.
+        for (t, leg) in transformers.iter().zip(&leg_of) {
+            if matches!(leg, LegOf::Three(..)) && area_of_bus[t.from].is_none() {
+                area_of_bus[t.from] = area_of_bus[t.to];
+            }
+        }
+        for &branch in grid_branch.iter().flatten() {
+            let line: &Line = &lines[branch];
+            area_of_bus[line.from] = area_of_bus[line.to];
+        }
+        let mut dc_export = vec![0.0; model.areas.len()];
+        if !model.areas.is_empty() {
+            let mut ends = Vec::new();
+            for (k, (id, c)) in model.converters.iter().enumerate() {
+                if let (Some(at), Some(point)) = (
+                    topology.bus(model, "converter", id, &c.node)?,
+                    &dc.converters[k],
+                ) {
+                    ends.push((dc.links[k], area_of_bus[at], point.p / base));
+                }
+            }
+            for &(link, area, p) in &ends {
+                let leaves = ends.iter().any(|e| e.0 == link && e.1 != area);
+                if let Some(area) = area.filter(|_| leaves) {
+                    dc_export[area] += p;
+                }
+            }
+        }
+
         Ok(Self {
             buses,
             lines,
@@ -500,9 +551,94 @@ impl BalancedNetwork {
             changers,
             regulation,
             dc,
+            area_of_bus,
+            dc_export,
             leg_of,
             notes,
         })
+    }
+
+    /// [`Model::area_interchange`].
+    pub(super) fn area_definition(&self, model: &Model) -> Result<AreaDefinition, ModelError> {
+        let base = model.base_mva;
+        if !model.areas.iter().any(|(_, a)| a.export.is_some()) {
+            return Err(ModelError::Missing {
+                what: "holding areas to a schedule needs what they are to export, which is",
+                elements: match model.areas.ids() {
+                    [] => vec!["the model, which has no areas".into()],
+                    ids => ids.iter().map(|id| format!("area \"{id}\"")).collect(),
+                },
+            });
+        }
+        // One without a schedule keeps its generators as they are. With the angle reference in it,
+        // they take up what is left to balance.
+        let mut moves: Vec<bool> = model
+            .areas
+            .iter()
+            .map(|(_, a)| a.export.is_some())
+            .collect();
+        for (bus, area) in self.buses.iter().zip(&self.area_of_bus) {
+            if let Some(area) = area.filter(|_| bus.bus_type == BusType::Slack) {
+                moves[area] = true;
+            }
+        }
+        let mut targets = Vec::with_capacity(moves.len());
+        for ((id, area), dc) in model.areas.iter().zip(&self.dc_export) {
+            let export = area.export.unwrap_or(0.0);
+            if !export.is_finite() {
+                return Err(ModelError::Invalid(format!(
+                    "area \"{id}\": it is to export {export} MW"
+                )));
+            }
+            targets.push(export / base - dc);
+        }
+        let mut factors = vec![0.0; self.buses.len()];
+        for (id, g) in model.generators.iter() {
+            let at = self.topology.bus(model, "generator", id, &g.node)?;
+            let Some(at) = at.filter(|_| dispatched(g)) else {
+                continue;
+            };
+            if self.area_of_bus[at].is_some_and(|area| moves[area]) {
+                factors[at] += g.p.total();
+            }
+        }
+        Ok(AreaDefinition {
+            of_bus: self.area_of_bus.clone(),
+            targets,
+            factors,
+            // Above what the inner solves leave open at their default tolerance.
+            tolerance: 1e-5,
+            max_outer_iter: 60,
+        })
+    }
+
+    /// What each generator feeds in beyond its set-point, per unit, after an outer loop moved
+    /// the buses' active power by `shift`: by output, or alike where none has any. What a bus
+    /// without one has is left in `shift`.
+    fn shared(&self, model: &Model, shift: &mut [f64]) -> Result<Vec<f64>, ModelError> {
+        let mut extra = vec![0.0; model.generators.len()];
+        let mut at_bus: Vec<Vec<(usize, f64)>> = vec![Vec::new(); shift.len()];
+        for (k, (id, g)) in model.generators.iter().enumerate() {
+            let at = self.topology.bus(model, "generator", id, &g.node)?;
+            if let Some(at) = at.filter(|&at| g.in_service && shift[at] != 0.0) {
+                at_bus[at].push((k, if dispatched(g) { g.p.total() } else { 0.0 }));
+            }
+        }
+        for (shift, generators) in shift.iter_mut().zip(at_bus) {
+            let total: f64 = generators.iter().map(|g| g.1).sum();
+            for &(k, p) in &generators {
+                extra[k] = *shift
+                    * if total > 0.0 {
+                        p / total
+                    } else {
+                        1.0 / generators.len() as f64
+                    };
+            }
+            if !generators.is_empty() {
+                *shift = 0.0;
+            }
+        }
+        Ok(extra)
     }
 
     /// Solves the power flow. `model` is the one the network was made from, unchanged.
@@ -596,6 +732,13 @@ impl BalancedNetwork {
         // What the solve found the buses to feed in beyond what the model says they do: the output
         // of whatever balances the bus.
         let (p, q) = power_injections(buses, &ybus);
+        let outer_shift = outer.and_then(|o| match (&o.area, &o.slack) {
+            (Some(area), _) => Some(&area.shift),
+            (_, slack) => slack.as_ref().map(|s| &s.shift),
+        });
+        let moved_by = outer_shift.filter(|s| s.len() == buses.len());
+        let mut left = moved_by.cloned().unwrap_or(vec![0.0; buses.len()]);
+        let extra = self.shared(model, &mut left)?;
         let rest: Vec<Complex<f64>> = self
             .buses
             .iter()
@@ -606,7 +749,8 @@ impl BalancedNetwork {
                     ..stated.clone()
                 };
                 let (p_stated, q_stated) = effective_injection(&stated);
-                Complex::new(p[i] - p_stated, q[i] - q_stated) * base
+                let shared = moved_by.map_or(0.0, |s| s[i]) - left[i];
+                Complex::new(p[i] - p_stated - shared, q[i] - q_stated) * base
             })
             .collect();
 
@@ -636,8 +780,61 @@ impl BalancedNetwork {
             external_grids.insert(id, feeds);
         }
 
-        let (generators, converters) = self.outputs(model, buses, &supplied, &by_grid, &rest)?;
+        let (generators, converters) =
+            self.outputs(model, buses, &supplied, &by_grid, &rest, &extra)?;
         let mut notes = self.notes.clone();
+        for ((id, g), extra) in model.generators.iter().zip(&extra) {
+            let Some(p) = generators.get(id).map(|f| f.p).filter(|_| *extra != 0.0) else {
+                continue;
+            };
+            // Beyond by more than the tolerance it was found to.
+            let beyond =
+                |limit: Option<f64>, sign: f64| limit.filter(|limit| sign * (p - limit) > 1e-3);
+            if let Some(limit) = beyond(g.p_max, 1.0).or(beyond(g.p_min, -1.0)) {
+                notes.push(format!(
+                    "generator \"{id}\" feeds in {p:.1} MW to balance the grid, past its limit of \
+                     {limit} MW"
+                ));
+            }
+        }
+        let mut areas = Table::default();
+        let ac_export = AreaInterchange::measure(
+            buses,
+            &self.lines,
+            transformers,
+            &self.area_of_bus,
+            model.areas.len(),
+        );
+        for ((id, ac), dc) in model.areas.ids().iter().zip(ac_export).zip(&self.dc_export) {
+            areas.insert(id, (ac + dc) * base);
+        }
+        if let Some(report) = outer.and_then(|o| o.area.as_ref()) {
+            for &(area, _) in &report.unbalanced {
+                notes.push(match model.areas.ids().get(area) {
+                    Some(id) => format!(
+                        "area \"{id}\" does not hold its export: no generator in it has an output to \
+                         change"
+                    ),
+                    None => "the angle reference is in no area, and takes up what the areas leave"
+                        .to_string(),
+                });
+            }
+            if !report.converged {
+                notes.push(format!(
+                    "the areas do not reach their exports in {} passes",
+                    report.outer_iterations
+                ));
+            }
+            if let Some((id, area)) = report.dependent.and_then(|k| model.areas.iter().nth(k))
+                && let Some(scheduled) = area.export
+            {
+                notes.push(format!(
+                    "area \"{id}\" has the angle reference, so its export follows from the others' \
+                     and the losses: {:.1} MW, where {scheduled} MW are scheduled",
+                    areas.get(id).expect("just inserted")
+                ));
+            }
+        }
         for (id, _) in converters.iter().filter(|(_, c)| c.p != 0.0) {
             if !voltages.contains(&model.converters.get(id).expect("its id").node) {
                 notes.push(format!(
@@ -660,6 +857,7 @@ impl BalancedNetwork {
             converters,
             dc_voltages: self.dc.voltages(model),
             dc_lines: self.dc.currents(model),
+            areas,
             taps,
             notes,
         })
@@ -676,6 +874,7 @@ impl BalancedNetwork {
         supplied: &[bool],
         by_grid: &[bool],
         rest: &[Complex<f64>],
+        extra: &[f64],
     ) -> Result<(Table<Flow<f64>>, Table<ConverterFlow<f64>>), ModelError> {
         let base = model.base_mva;
         let mut output = Table::default();
@@ -689,7 +888,7 @@ impl BalancedNetwork {
             high: f64,
         }
         let mut holding: Vec<Vec<Holding>> = (0..buses.len()).map(|_| Vec::new()).collect();
-        for (id, g) in model.generators.iter() {
+        for ((id, g), extra) in model.generators.iter().zip(extra) {
             let at = self.topology.bus(model, "generator", id, &g.node)?;
             let Some(at) = at.filter(|&at| g.in_service && supplied[at]) else {
                 continue;
@@ -701,7 +900,7 @@ impl BalancedNetwork {
                 ZipKind::ConstImpedance => v * v,
             };
             let own = Flow {
-                p: g.p.total() * follows,
+                p: g.p.total() * follows + extra * base,
                 q: g.q.total() * follows,
             };
             if g.voltage.is_some() && !by_grid[at] {
@@ -760,6 +959,11 @@ impl BalancedNetwork {
         }
         Ok((output, converters))
     }
+}
+
+/// Whether an area may move a generator: one that feeds in a set power.
+fn dispatched(g: &Generator) -> bool {
+    g.in_service && g.kind == ZipKind::ConstPower && g.p.total() > 0.0
 }
 
 pub(super) fn ends_of<E, T: Copy, const N: usize>(
