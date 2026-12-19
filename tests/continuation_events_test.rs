@@ -13,7 +13,7 @@
 //! and completely independent of everything under test.
 
 mod common;
-mod pglib;
+use crate::pglib;
 
 use gridoxide::PowerFlowOptions;
 use gridoxide::continuation::{

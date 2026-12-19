@@ -16,7 +16,7 @@ use std::collections::HashSet;
 
 use gridoxide::opf::model::{CostCurve, OpfData};
 
-mod pglib;
+use crate::pglib;
 
 /// Every case `tests/data/pglib_opf.py` converts, with the counts pglib's own
 /// documentation states for it. Hard-coding these is the point: they come from

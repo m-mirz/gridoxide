@@ -16,6 +16,11 @@
 /// Where `tests/data` is, for the helpers `crates/gridoxide-cli/tests` shares.
 const REPO: &str = env!("CARGO_MANIFEST_DIR");
 
+/// Here once for every file that uses it: it converts its cases once, and a copy per file would
+/// have them all write to the same folder at the same time.
+#[path = "pglib/mod.rs"]
+mod pglib;
+
 #[path = "ac_contingency_test.rs"]
 mod ac_contingency_test;
 #[path = "ac_sensitivity_test.rs"]

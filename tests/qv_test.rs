@@ -20,7 +20,7 @@ use gridoxide::network::{build_ybus, power_injections};
 use gridoxide::qv::{QvError, QvOptions, QvStatus, qv_curve};
 use gridoxide::types::{Bus, BusType, Line};
 
-mod pglib;
+use crate::pglib;
 
 fn bus(idx: usize, bus_type: BusType, p: f64, q: f64) -> Bus {
     Bus {

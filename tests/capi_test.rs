@@ -26,7 +26,7 @@ use gridoxide::capi::{
     GridoxideIslandStatus, Status, gridoxide_abi_version, gridoxide_last_error_message,
 };
 
-mod pglib;
+use crate::pglib;
 
 fn fixture(name: &str) -> CString {
     CString::new(pglib::path(name, ".json").to_str().unwrap()).unwrap()

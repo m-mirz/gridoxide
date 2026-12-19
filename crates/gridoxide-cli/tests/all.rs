@@ -6,6 +6,11 @@
 /// The repository root, where `tests/data` is.
 const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
+/// Here once for every file that uses it: it converts its cases once, and a copy per file would
+/// have them all write to the same folder at the same time.
+#[path = "../../../tests/pglib/mod.rs"]
+mod pglib;
+
 #[path = "cli_continuation_test.rs"]
 mod cli_continuation_test;
 #[cfg(feature = "dynamics")]

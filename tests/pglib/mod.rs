@@ -1,6 +1,8 @@
 //! The pglib-opf fixtures, converted from `tests/data/benchmark-grids/pglib/`
 //! on first use by `tests/data/pglib_opf.py`.
 //!
+//! A test binary declares this module once, at its root, and its files use that one.
+//!
 //! Needs the `benchmark-grids` submodule and a Python with numpy, `python3`
 //! unless `PYTHON` names another.
 #![allow(dead_code)]
