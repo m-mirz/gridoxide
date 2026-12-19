@@ -42,6 +42,7 @@
 pub mod ac;
 pub mod bnb;
 pub mod dc;
+pub mod from_model;
 #[cfg(feature = "opf-highs")]
 pub mod highs;
 pub mod ipm;

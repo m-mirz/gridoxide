@@ -1,0 +1,691 @@
+//! `gridoxide.Model`: the [`Model`](crate::model::Model) to load, change and analyse from Python.
+//!
+//! An element's fields go through its serde form, so that a field is there in Python as soon as the
+//! equipment has it, and a wrong name or type is refused by the same rules as in a document.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use pyo3::exceptions::{PyAttributeError, PyKeyError, PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyBool, PyDict, PyList, PyMapping, PyMappingProxy, PyString, PyTuple};
+use serde_json::Value;
+
+use crate::PowerFlowOptions;
+use crate::model::{Flow, Model, ModelError, PowerFlow, Table, Voltage};
+
+type Shared = Arc<Mutex<Model>>;
+
+fn lock(model: &Shared) -> MutexGuard<'_, Model> {
+    // Elements are replaced whole, so a panic under the lock leaves the model usable.
+    model.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The model's tables, by the attribute they are in Python.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Nodes,
+    Switches,
+    Lines,
+    Transformers,
+    Transformers3,
+    Loads,
+    Generators,
+    ExternalGrids,
+    Shunts,
+}
+
+impl Kind {
+    /// What one element is called in a message.
+    fn one(self) -> &'static str {
+        match self {
+            Kind::Nodes => "node",
+            Kind::Switches => "switch",
+            Kind::Lines => "line",
+            Kind::Transformers => "transformer",
+            Kind::Transformers3 => "three-winding transformer",
+            Kind::Loads => "load",
+            Kind::Generators => "generator",
+            Kind::ExternalGrids => "external grid",
+            Kind::Shunts => "shunt",
+        }
+    }
+}
+
+/// `$body` with `$t` as the table of `$kind`: each has its own element type.
+macro_rules! table {
+    ($model:expr, $kind:expr, $t:ident => $body:expr) => {
+        match $kind {
+            Kind::Nodes => {
+                let $t = &mut $model.nodes;
+                $body
+            }
+            Kind::Switches => {
+                let $t = &mut $model.switches;
+                $body
+            }
+            Kind::Lines => {
+                let $t = &mut $model.lines;
+                $body
+            }
+            Kind::Transformers => {
+                let $t = &mut $model.transformers;
+                $body
+            }
+            Kind::Transformers3 => {
+                let $t = &mut $model.transformers3;
+                $body
+            }
+            Kind::Loads => {
+                let $t = &mut $model.loads;
+                $body
+            }
+            Kind::Generators => {
+                let $t = &mut $model.generators;
+                $body
+            }
+            Kind::ExternalGrids => {
+                let $t = &mut $model.external_grids;
+                $body
+            }
+            Kind::Shunts => {
+                let $t = &mut $model.shunts;
+                $body
+            }
+        }
+    };
+}
+
+/// Lists and objects are read-only in Python: they are copies, and a change to one would be lost.
+fn to_py<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
+    Ok(match value {
+        Value::Null => py.None().into_bound(py),
+        Value::Bool(b) => PyBool::new(py, *b).to_owned().into_any(),
+        Value::Number(n) => match n.as_i64() {
+            Some(n) => n.into_pyobject(py)?.into_any(),
+            None => n.as_f64().into_pyobject(py)?.into_any(),
+        },
+        Value::String(s) => PyString::new(py, s).into_any(),
+        Value::Array(items) => {
+            let items: Vec<_> = items
+                .iter()
+                .map(|v| to_py(py, v))
+                .collect::<PyResult<_>>()?;
+            PyTuple::new(py, items)?.into_any()
+        }
+        Value::Object(fields) => {
+            let dict = PyDict::new(py);
+            for (key, v) in fields {
+                dict.set_item(key, to_py(py, v)?)?;
+            }
+            PyMappingProxy::new(py, dict.as_mapping()).into_any()
+        }
+    })
+}
+
+fn from_py(value: &Bound<'_, PyAny>) -> PyResult<Value> {
+    if value.is_none() {
+        return Ok(Value::Null);
+    }
+    if let Ok(s) = value.cast::<PyString>() {
+        return Ok(Value::String(s.to_string()));
+    }
+    if let Ok(b) = value.extract::<bool>() {
+        return Ok(Value::Bool(b));
+    }
+    if let Ok(n) = value.extract::<i64>() {
+        return Ok(n.into());
+    }
+    if let Ok(x) = value.extract::<f64>() {
+        return serde_json::Number::from_f64(x)
+            .map(Value::Number)
+            .ok_or_else(|| PyValueError::new_err(format!("{x} is not a value; None is no value")));
+    }
+    if let Ok(fields) = value.cast::<PyMapping>() {
+        let mut object = serde_json::Map::new();
+        for item in fields.items()?.iter() {
+            let (key, v): (String, Bound<'_, PyAny>) = item.extract()?;
+            object.insert(key, from_py(&v)?);
+        }
+        return Ok(Value::Object(object));
+    }
+    let items: Vec<Value> = value
+        .try_iter()?
+        .map(|v| from_py(&v?))
+        .collect::<PyResult<_>>()?;
+    Ok(Value::Array(items))
+}
+
+fn refused(kind: Kind, id: &str, why: impl std::fmt::Display) -> PyErr {
+    PyValueError::new_err(format!("{} \"{id}\": {why}", kind.one()))
+}
+
+fn analysis_error(e: ModelError) -> PyErr {
+    PyValueError::new_err(e.to_string())
+}
+
+/// The elements of one kind, by id.
+#[pyclass(frozen, module = "gridoxide", name = "ModelTable", mapping)]
+pub struct PyTable {
+    model: Shared,
+    kind: Kind,
+}
+
+#[pymethods]
+impl PyTable {
+    fn __len__(&self) -> usize {
+        table!(lock(&self.model), self.kind, t => t.len())
+    }
+
+    fn __contains__(&self, id: &str) -> bool {
+        table!(lock(&self.model), self.kind, t => t.contains(id))
+    }
+
+    fn __getitem__(&self, id: &str) -> PyResult<PyElement> {
+        if !self.__contains__(id) {
+            return Err(PyKeyError::new_err(format!(
+                "there is no {} \"{id}\"",
+                self.kind.one()
+            )));
+        }
+        Ok(PyElement {
+            model: self.model.clone(),
+            kind: self.kind,
+            id: id.to_string(),
+        })
+    }
+
+    fn __delitem__(&self, id: &str) -> PyResult<()> {
+        let gone = table!(lock(&self.model), self.kind, t => t.remove(id).is_some());
+        gone.then_some(())
+            .ok_or_else(|| PyKeyError::new_err(format!("there is no {} \"{id}\"", self.kind.one())))
+    }
+
+    /// The ids, in the order of the model.
+    fn keys(&self) -> Vec<String> {
+        table!(lock(&self.model), self.kind, t => t.ids().to_vec())
+    }
+
+    fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        Ok(PyList::new(py, self.keys())?.try_iter()?.into_any())
+    }
+
+    fn values(&self) -> Vec<PyElement> {
+        self.items().into_iter().map(|(_, e)| e).collect()
+    }
+
+    fn items(&self) -> Vec<(String, PyElement)> {
+        self.keys()
+            .into_iter()
+            .map(|id| {
+                let element = PyElement {
+                    model: self.model.clone(),
+                    kind: self.kind,
+                    id: id.clone(),
+                };
+                (id, element)
+            })
+            .collect()
+    }
+
+    /// Adds an element with these fields. What it cannot do without has to be among them.
+    #[pyo3(signature = (id, **fields))]
+    fn add(&self, id: &str, fields: Option<&Bound<'_, PyDict>>) -> PyResult<PyElement> {
+        let fields = match fields {
+            Some(fields) => from_py(fields.as_any())?,
+            None => Value::Object(Default::default()),
+        };
+        table!(lock(&self.model), self.kind, t => {
+            if t.contains(id) {
+                return Err(refused(self.kind, id, "there is one already"));
+            }
+            let item = serde_json::from_value(fields).map_err(|e| refused(self.kind, id, e))?;
+            t.insert(id, item);
+        });
+        self.__getitem__(id)
+    }
+
+    fn __repr__(&self) -> String {
+        format!("<{} {}(s)>", self.__len__(), self.kind.one())
+    }
+}
+
+/// One element of a model. Its fields are attributes; setting one changes the model.
+#[pyclass(frozen, module = "gridoxide", name = "ModelElement")]
+pub struct PyElement {
+    model: Shared,
+    kind: Kind,
+    /// The element's id.
+    #[pyo3(get)]
+    id: String,
+}
+
+impl PyElement {
+    fn fields(&self) -> PyResult<serde_json::Map<String, Value>> {
+        let gone = || {
+            PyRuntimeError::new_err(format!(
+                "{} \"{}\" is no longer in the model",
+                self.kind.one(),
+                self.id
+            ))
+        };
+        let value = table!(lock(&self.model), self.kind, t => {
+            serde_json::to_value(t.get(&self.id).ok_or_else(gone)?)
+        });
+        match value {
+            Ok(Value::Object(fields)) => Ok(fields),
+            other => Err(refused(self.kind, &self.id, format!("{other:?}"))),
+        }
+    }
+
+    fn no_field(&self, name: &str, fields: &serde_json::Map<String, Value>) -> PyErr {
+        let names: Vec<&str> = fields.keys().map(String::as_str).collect();
+        PyAttributeError::new_err(format!(
+            "a {} has no \"{name}\"; it has {}",
+            self.kind.one(),
+            names.join(", ")
+        ))
+    }
+}
+
+#[pymethods]
+impl PyElement {
+    fn __getattr__<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+        let fields = self.fields()?;
+        match fields.get(name) {
+            Some(value) => to_py(py, value),
+            None => Err(self.no_field(name, &fields)),
+        }
+    }
+
+    fn __setattr__(&self, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let mut fields = self.fields()?;
+        let Some(field) = fields.get_mut(name) else {
+            return Err(self.no_field(name, &fields));
+        };
+        *field = from_py(value)?;
+        table!(lock(&self.model), self.kind, t => {
+            let item = serde_json::from_value(Value::Object(fields))
+                .map_err(|e| refused(self.kind, &self.id, format!("{name}: {e}")))?;
+            t.insert(&*self.id, item);
+        });
+        Ok(())
+    }
+
+    fn __dir__(&self) -> PyResult<Vec<String>> {
+        let mut names: Vec<String> = self.fields()?.into_iter().map(|(name, _)| name).collect();
+        names.push("id".into());
+        Ok(names)
+    }
+
+    fn __repr__(&self) -> PyResult<String> {
+        let fields: Vec<String> = self
+            .fields()?
+            .into_iter()
+            .filter(|(_, v)| !v.is_null())
+            .map(|(name, v)| format!("{name}={v}"))
+            .collect();
+        Ok(format!(
+            "<{} \"{}\": {}>",
+            self.kind.one(),
+            self.id,
+            fields.join(", ")
+        ))
+    }
+}
+
+/// A grid as its equipment: load it once, change it, and analyse it in several ways.
+///
+/// `nodes`, `switches`, `lines`, `transformers`, `transformers3`, `loads`, `generators`,
+/// `external_grids` and `shunts` hold the elements by id. Powers are in MW and MVAr, voltages in kV,
+/// impedances in ohm, admittances in siemens, angles in degrees.
+///
+///     m = gridoxide.Model.load("case14.m")
+///     before = m.power_flow()
+///     m.loads["load 9"].p = 50
+///     after = m.power_flow()
+#[pyclass(frozen, module = "gridoxide", name = "Model")]
+pub struct PyModel {
+    model: Shared,
+}
+
+impl PyModel {
+    fn table(&self, kind: Kind) -> PyTable {
+        PyTable {
+            model: self.model.clone(),
+            kind,
+        }
+    }
+}
+
+impl From<Model> for PyModel {
+    fn from(model: Model) -> Self {
+        Self {
+            model: Arc::new(Mutex::new(model)),
+        }
+    }
+}
+
+#[pymethods]
+impl PyModel {
+    /// A model without equipment. `base_mva` is the base of its per-unit values.
+    #[new]
+    #[pyo3(signature = (base_mva=100.0))]
+    fn new(base_mva: f64) -> Self {
+        Model::new(base_mva).into()
+    }
+
+    /// Reads a grid from a MATPOWER case (`.m`) or a power-grid-model input document (`.json`).
+    #[staticmethod]
+    fn load(py: Python<'_>, path: PathBuf) -> PyResult<Self> {
+        py.detach(|| crate::load::model(&path))
+            .map(Self::from)
+            .map_err(PyValueError::new_err)
+    }
+
+    /// A model of its own with the same equipment: a change to one is not in the other.
+    fn copy(&self) -> Self {
+        lock(&self.model).clone().into()
+    }
+
+    fn __copy__(&self) -> Self {
+        self.copy()
+    }
+
+    fn __deepcopy__(&self, _memo: &Bound<'_, PyAny>) -> Self {
+        self.copy()
+    }
+
+    #[getter]
+    fn name(&self) -> String {
+        lock(&self.model).name.clone()
+    }
+
+    #[getter]
+    fn base_mva(&self) -> f64 {
+        lock(&self.model).base_mva
+    }
+
+    /// What reading the file decided or left out.
+    #[getter]
+    fn notes(&self) -> Vec<String> {
+        lock(&self.model).notes.clone()
+    }
+
+    #[getter]
+    fn nodes(&self) -> PyTable {
+        self.table(Kind::Nodes)
+    }
+
+    #[getter]
+    fn switches(&self) -> PyTable {
+        self.table(Kind::Switches)
+    }
+
+    #[getter]
+    fn lines(&self) -> PyTable {
+        self.table(Kind::Lines)
+    }
+
+    #[getter]
+    fn transformers(&self) -> PyTable {
+        self.table(Kind::Transformers)
+    }
+
+    /// Three-winding transformers.
+    #[getter]
+    fn transformers3(&self) -> PyTable {
+        self.table(Kind::Transformers3)
+    }
+
+    #[getter]
+    fn loads(&self) -> PyTable {
+        self.table(Kind::Loads)
+    }
+
+    #[getter]
+    fn generators(&self) -> PyTable {
+        self.table(Kind::Generators)
+    }
+
+    #[getter]
+    fn external_grids(&self) -> PyTable {
+        self.table(Kind::ExternalGrids)
+    }
+
+    #[getter]
+    fn shunts(&self) -> PyTable {
+        self.table(Kind::Shunts)
+    }
+
+    /// Solves the power flow, balanced or, with `three_phase=True`, of phases a, b and c.
+    ///
+    /// `enforce_q_limits`, `tol` (per unit) and `max_iter` are for the balanced one. Raises
+    /// `RuntimeError` if it does not converge, and `ValueError` for a model it cannot take.
+    #[pyo3(signature = (three_phase=false, *, enforce_q_limits=None, tol=None, max_iter=None))]
+    fn power_flow(
+        &self,
+        py: Python<'_>,
+        three_phase: bool,
+        enforce_q_limits: Option<bool>,
+        tol: Option<f64>,
+        max_iter: Option<usize>,
+    ) -> PyResult<PyPowerFlow> {
+        if three_phase {
+            if enforce_q_limits.is_some() || tol.is_some() || max_iter.is_some() {
+                return Err(PyValueError::new_err(
+                    "enforce_q_limits, tol and max_iter are for a balanced power flow",
+                ));
+            }
+            let result = py.detach(|| lock(&self.model).power_flow_3ph());
+            return PyPowerFlow::new(py, &self.model, result.map_err(analysis_error)?);
+        }
+        let mut options = PowerFlowOptions::default();
+        options.enforce_q_limits = enforce_q_limits.unwrap_or(options.enforce_q_limits);
+        options.tol = tol.unwrap_or(options.tol);
+        options.max_iter = max_iter.unwrap_or(options.max_iter);
+        let result = py.detach(|| lock(&self.model).power_flow(options));
+        PyPowerFlow::new(py, &self.model, result.map_err(analysis_error)?)
+    }
+
+    /// Finds the cheapest dispatch of the generators within the limits of the model. Every generator
+    /// in service needs a cost and its limits.
+    ///
+    /// Raises `RuntimeError` if it finds none, and `ValueError` for a model it cannot take.
+    #[pyo3(signature = (*, tol=None, max_iter=None))]
+    fn optimal_power_flow(
+        &self,
+        py: Python<'_>,
+        tol: Option<f64>,
+        max_iter: Option<usize>,
+    ) -> PyResult<Py<PyAny>> {
+        #[cfg(not(feature = "opf"))]
+        {
+            let _ = (py, tol, max_iter);
+            Err(PyRuntimeError::new_err(
+                "this build has no optimal power flow: it needs the `opf` feature",
+            ))
+        }
+        #[cfg(feature = "opf")]
+        {
+            let mut options = crate::opf::ac::AcOpfOptions::default();
+            options.nlp.tolerance = tol.unwrap_or(options.nlp.tolerance);
+            options.nlp.max_iterations = max_iter.unwrap_or(options.nlp.max_iterations);
+            let result = py
+                .detach(|| crate::opf::from_model::solve(&lock(&self.model), options))
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            Ok(Py::new(py, PyOptimalPowerFlow::new(py, result)?)?.into_any())
+        }
+    }
+
+    fn __repr__(&self) -> String {
+        let m = lock(&self.model);
+        format!(
+            "<Model \"{}\": {} nodes, {} lines, {} transformers, {} loads, {} generators>",
+            m.name,
+            m.nodes.len(),
+            m.lines.len(),
+            m.transformers.len() + m.transformers3.len(),
+            m.loads.len(),
+            m.generators.len()
+        )
+    }
+}
+
+/// A value of a balanced result, a float, or of a three-phase one, a tuple of three.
+trait Phased: Copy {
+    fn to_py<'py>(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>>;
+}
+
+impl Phased for f64 {
+    fn to_py<'py>(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        Ok(self.into_pyobject(py)?.into_any())
+    }
+}
+
+impl Phased for [f64; 3] {
+    fn to_py<'py>(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        Ok(PyTuple::new(py, self)?.into_any())
+    }
+}
+
+fn by_id<T>(
+    py: Python<'_>,
+    table: &Table<T>,
+    value: impl for<'py> Fn(Python<'py>, &T) -> PyResult<Bound<'py, PyAny>>,
+) -> PyResult<Py<PyDict>> {
+    let dict = PyDict::new(py);
+    for (id, item) in table.iter() {
+        dict.set_item(id, value(py, item)?)?;
+    }
+    Ok(dict.unbind())
+}
+
+fn flow<'py, T: Phased>(py: Python<'py>, f: &Flow<T>) -> PyResult<Bound<'py, PyAny>> {
+    Ok(PyTuple::new(py, [f.p.to_py(py)?, f.q.to_py(py)?])?.into_any())
+}
+
+fn flows<T: Phased, const N: usize>(
+    py: Python<'_>,
+    table: &Table<[Flow<T>; N]>,
+) -> PyResult<Py<PyDict>> {
+    by_id(py, table, |py, ends| {
+        let ends: Vec<_> = ends.iter().map(|f| flow(py, f)).collect::<PyResult<_>>()?;
+        Ok(PyTuple::new(py, ends)?.into_any())
+    })
+}
+
+fn voltage<T: Phased>(
+    py: Python<'_>,
+    table: &Table<Voltage<T>>,
+    of: fn(&Voltage<T>) -> T,
+) -> PyResult<Py<PyDict>> {
+    by_id(py, table, |py, v| of(v).to_py(py))
+}
+
+/// A solved power flow, by the ids of the model. A value is a float, or of a three-phase power flow
+/// a tuple of phases a, b and c.
+#[pyclass(frozen, get_all, module = "gridoxide", name = "ModelPowerFlow")]
+pub struct PyPowerFlow {
+    iterations: usize,
+    /// Node id to voltage, per unit of its nominal one.
+    v_pu: Py<PyDict>,
+    /// Node id to voltage, kV line to line; of a phase, its voltage to ground times √3.
+    v_kv: Py<PyDict>,
+    /// Node id to voltage angle, degrees.
+    angle: Py<PyDict>,
+    /// Nodes in service without a connection to a source: they have no voltage.
+    unsupplied: Vec<String>,
+    /// Id to `((p, q), (p, q))`: MW and MVAr into it at `from` and at `to`.
+    lines: Py<PyDict>,
+    transformers: Py<PyDict>,
+    /// Three-winding transformers, with three ends.
+    transformers3: Py<PyDict>,
+    /// Id to `(p, q)`: what it feeds in.
+    generators: Py<PyDict>,
+    external_grids: Py<PyDict>,
+    /// What was decided for the model where it left something open.
+    notes: Vec<String>,
+}
+
+impl PyPowerFlow {
+    fn new<T: Phased>(py: Python<'_>, model: &Shared, r: PowerFlow<T>) -> PyResult<Self> {
+        if !r.converged {
+            return Err(PyRuntimeError::new_err(format!(
+                "the power flow did not converge in {} iterations",
+                r.iterations
+            )));
+        }
+        let unsupplied = lock(model)
+            .nodes
+            .iter()
+            .filter(|(id, node)| node.in_service && !r.voltages.contains(id))
+            .map(|(id, _)| id.to_string())
+            .collect();
+        Ok(Self {
+            iterations: r.iterations,
+            v_pu: voltage(py, &r.voltages, |v| v.pu)?,
+            v_kv: voltage(py, &r.voltages, |v| v.kv)?,
+            angle: voltage(py, &r.voltages, |v| v.angle)?,
+            unsupplied,
+            lines: flows(py, &r.lines)?,
+            transformers: flows(py, &r.transformers)?,
+            transformers3: flows(py, &r.transformers3)?,
+            generators: by_id(py, &r.generators, flow)?,
+            external_grids: by_id(py, &r.external_grids, flow)?,
+            notes: r.notes,
+        })
+    }
+}
+
+/// A solved optimal power flow, by the ids of the model: a local optimum.
+#[cfg(feature = "opf")]
+#[pyclass(frozen, get_all, module = "gridoxide", name = "ModelOptimalPowerFlow")]
+pub struct PyOptimalPowerFlow {
+    /// Per hour, in the currency of the costs.
+    cost: f64,
+    iterations: usize,
+    /// Node id to voltage, per unit of its nominal one.
+    v_pu: Py<PyDict>,
+    /// Node id to voltage, kV line to line.
+    v_kv: Py<PyDict>,
+    /// Node id to voltage angle, degrees.
+    angle: Py<PyDict>,
+    /// Id to `(p, q)`: the output of each generator in service, MW and MVAr.
+    generators: Py<PyDict>,
+    /// Node id to `(p, q)`: what one more MWh, and one more MVArh, there would cost.
+    prices: Py<PyDict>,
+    /// Id to `((p, q), (p, q))`: MW and MVAr into it at `from` and at `to`.
+    lines: Py<PyDict>,
+    transformers: Py<PyDict>,
+    /// Three-winding transformers, with three ends.
+    transformers3: Py<PyDict>,
+    /// What was assumed where the model left something open.
+    notes: Vec<String>,
+}
+
+#[cfg(feature = "opf")]
+impl PyOptimalPowerFlow {
+    fn new(py: Python<'_>, r: crate::opf::from_model::OptimalPowerFlow) -> PyResult<Self> {
+        if r.status != crate::opf::OptStatus::Optimal {
+            return Err(PyRuntimeError::new_err(format!(
+                "no optimal dispatch ({:?}) after {} iterations, largest constraint violation \
+                 {:.3e} pu",
+                r.status, r.iterations, r.violation
+            )));
+        }
+        Ok(Self {
+            cost: r.cost,
+            iterations: r.iterations,
+            v_pu: voltage(py, &r.voltages, |v| v.pu)?,
+            v_kv: voltage(py, &r.voltages, |v| v.kv)?,
+            angle: voltage(py, &r.voltages, |v| v.angle)?,
+            generators: by_id(py, &r.generators, flow)?,
+            prices: by_id(py, &r.prices, flow)?,
+            lines: flows(py, &r.lines)?,
+            transformers: flows(py, &r.transformers)?,
+            transformers3: flows(py, &r.transformers3)?,
+            notes: r.notes,
+        })
+    }
+}

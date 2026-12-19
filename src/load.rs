@@ -482,3 +482,36 @@ pub fn load(path: &str) -> Result<Network, String> {
         "cannot tell what `{path}` is; expected a .uct, .xiidm, .m, or a directory of CGMES profiles"
     ))
 }
+
+/// Reads a grid into a [`Model`](crate::model::Model), by its extension: a MATPOWER case (`.m`) or
+/// a power-grid-model input document (`.json`).
+pub fn model(path: &Path) -> Result<crate::model::Model, String> {
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    let read = || std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
+    let mut model = match extension.as_deref() {
+        #[cfg(feature = "matpower")]
+        Some("m") => crate::matpower::parse(&read()?)
+            .and_then(|case| crate::matpower::to_model(&case))
+            .map_err(|e| format!("{}: {e}", path.display()))?,
+        Some("json") => {
+            let input: crate::pgm::PgmInput = serde_json::from_str(&read()?)
+                .map_err(|e| format!("{}: not a power-grid-model input: {e}", path.display()))?;
+            crate::pgm::model::to_model(&input, 50.0)
+                .map_err(|e| format!("{}: {e}", path.display()))?
+        }
+        _ => {
+            return Err(format!(
+                "{}: a model is read from a MATPOWER case (.m) or a power-grid-model input (.json)",
+                path.display()
+            ));
+        }
+    };
+    model.name = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(model)
+}

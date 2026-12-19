@@ -3,6 +3,7 @@
 //! - The network model: [`types`], [`network`] (the Y-bus and island
 //!   classification), [`topology`], [`branch_flow`], [`jacobian`],
 //!   [`ratings`] and [`json`], gridoxide's own network document.
+//! - The grid as equipment, to load once, change and analyse: [`model`].
 //! - Power flow: [`run_power_flow`], Newton-Raphson ([`solver`]) with its
 //!   outer loops ([`outerloop`]) or one of the direct methods in [`linear`],
 //!   and what is built directly on it — batches ([`batch`], [`bde`],
@@ -24,6 +25,7 @@ pub mod bde;
 pub mod branch_flow;
 pub mod constrained;
 pub mod continuation;
+pub mod cost;
 pub mod dc;
 pub mod dispatch;
 pub mod injection_hessian;
@@ -31,6 +33,7 @@ pub mod jacobian;
 pub mod json;
 pub mod linear;
 pub mod measurement;
+pub mod model;
 pub mod network;
 pub mod outerloop;
 pub mod qv;

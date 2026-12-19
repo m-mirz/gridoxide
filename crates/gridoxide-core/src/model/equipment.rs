@@ -1,0 +1,386 @@
+//! The kinds of equipment in a [`Model`](super::Model).
+//!
+//! Powers are in MW and MVAr, voltages in kV line to line, impedances in ohm and admittances in
+//! siemens per phase, angles in degrees. A limit that is `None` does not limit.
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::cost::CostCurve;
+use crate::types::ZipKind;
+
+/// A three-phase power, as its total or phase by phase.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Power {
+    /// The total of the three phases, a third in each.
+    Balanced(f64),
+    /// Phases a, b and c.
+    Phases([f64; 3]),
+}
+
+impl Power {
+    pub fn total(&self) -> f64 {
+        match self {
+            Power::Balanced(p) => *p,
+            Power::Phases(p) => p.iter().sum(),
+        }
+    }
+
+    pub fn phases(&self) -> [f64; 3] {
+        match self {
+            Power::Balanced(p) => [p / 3.0; 3],
+            Power::Phases(p) => *p,
+        }
+    }
+}
+
+impl Default for Power {
+    fn default() -> Self {
+        Power::Balanced(0.0)
+    }
+}
+
+impl From<f64> for Power {
+    fn from(p: f64) -> Self {
+        Power::Balanced(p)
+    }
+}
+
+impl From<[f64; 3]> for Power {
+    fn from(p: [f64; 3]) -> Self {
+        Power::Phases(p)
+    }
+}
+
+/// Whether each end of a branch is connected. In a document, one `true` or `false` where all ends
+/// agree, else one per end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ends<const N: usize>(pub [bool; N]);
+
+impl<const N: usize> Default for Ends<N> {
+    fn default() -> Self {
+        Ends([true; N])
+    }
+}
+
+impl<const N: usize> From<bool> for Ends<N> {
+    fn from(all: bool) -> Self {
+        Ends([all; N])
+    }
+}
+
+impl<const N: usize> Serialize for Ends<N> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if self.0.iter().all(|&e| e == self.0[0]) {
+            s.serialize_bool(self.0[0])
+        } else {
+            self.0.as_slice().serialize(s)
+        }
+    }
+}
+
+impl<'de, const N: usize> Deserialize<'de> for Ends<N> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged, expecting = "expected true or false, or one of them per end")]
+        enum Raw {
+            All(bool),
+            Each(Vec<bool>),
+        }
+        match Raw::deserialize(d)? {
+            Raw::All(all) => Ok(all.into()),
+            Raw::Each(each) => each.try_into().map(Ends).map_err(|each: Vec<bool>| {
+                serde::de::Error::custom(format!("{} ends given, there are {N}", each.len()))
+            }),
+        }
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A place equipment connects to. Nodes joined by closed switches are one bus.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    pub name: Option<String>,
+    /// Nominal voltage, kV.
+    pub kv: f64,
+    /// Voltage limits, kV.
+    pub v_min: Option<f64>,
+    pub v_max: Option<f64>,
+    /// The angle held here, degrees, where this node is the angle reference. It is one while a
+    /// generator that holds its voltage is in service at it.
+    pub reference: Option<f64>,
+    /// Out of service, the node and what is connected to it take no part.
+    #[serde(default = "yes")]
+    pub in_service: bool,
+}
+
+impl Node {
+    pub fn new(kv: f64) -> Self {
+        Self {
+            name: None,
+            kv,
+            v_min: None,
+            v_max: None,
+            reference: None,
+            in_service: true,
+        }
+    }
+}
+
+/// A connection between two nodes without impedance.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Switch {
+    pub name: Option<String>,
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub open: bool,
+}
+
+/// A branch's series and total shunt values in the zero sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZeroSequence {
+    pub r: f64,
+    pub x: f64,
+    #[serde(default)]
+    pub g: f64,
+    #[serde(default)]
+    pub b: f64,
+}
+
+/// A line or cable: a series impedance, with half of its shunt admittance at each end.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Line {
+    pub name: Option<String>,
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub in_service: Ends<2>,
+    /// Ohm.
+    pub r: f64,
+    pub x: f64,
+    /// The whole line's shunt admittance, siemens.
+    #[serde(default)]
+    pub g: f64,
+    #[serde(default)]
+    pub b: f64,
+    pub zero: Option<ZeroSequence>,
+    /// Apparent power allowed at either end, MVA.
+    pub rating_mva: Option<f64>,
+    /// Limits on the angle at `from` less the one at `to`, degrees.
+    pub angle_min: Option<f64>,
+    pub angle_max: Option<f64>,
+}
+
+/// How a transformer winding is connected, which decides the paths of the zero sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Winding {
+    Wye,
+    WyeGrounded,
+    Delta,
+    Zigzag,
+    ZigzagGrounded,
+}
+
+impl Winding {
+    /// The code [`network::transformer_seq_params`](crate::network::transformer_seq_params) takes.
+    pub(crate) fn code(self) -> u8 {
+        use crate::network::{DELTA, WYE, WYE_N, ZIGZAG, ZIGZAG_N};
+        match self {
+            Winding::Wye => WYE,
+            Winding::WyeGrounded => WYE_N,
+            Winding::Delta => DELTA,
+            Winding::Zigzag => ZIGZAG,
+            Winding::ZigzagGrounded => ZIGZAG_N,
+        }
+    }
+}
+
+/// Changes a winding's voltage in equal steps.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TapChanger {
+    /// The winding it is on: 0 is `from`, 1 is `to`.
+    pub winding: usize,
+    pub position: i32,
+    pub low: i32,
+    pub high: i32,
+    /// The position at which the winding has its rated voltage.
+    pub neutral: i32,
+    /// What a step adds to the winding's voltage, kV.
+    pub step_kv: f64,
+}
+
+/// A two-winding transformer: an ideal one at `from`, then the impedance, with half of the shunt
+/// admittance at each of its ends.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Transformer {
+    pub name: Option<String>,
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub in_service: Ends<2>,
+    /// The windings' rated voltages, kV.
+    pub rated_kv: [f64; 2],
+    /// Ohm, seen from the `to` side.
+    pub r: f64,
+    pub x: f64,
+    /// Siemens, seen from the `to` side.
+    #[serde(default)]
+    pub g: f64,
+    #[serde(default)]
+    pub b: f64,
+    /// How far the voltage at `from` leads the one at `to`, degrees.
+    #[serde(default)]
+    pub shift: f64,
+    pub tap: Option<TapChanger>,
+    pub windings: Option<[Winding; 2]>,
+    /// Apparent power allowed at either end, MVA.
+    pub rating_mva: Option<f64>,
+    /// Limits on the angle at `from` less the one at `to`, degrees.
+    pub angle_min: Option<f64>,
+    pub angle_max: Option<f64>,
+}
+
+impl Transformer {
+    /// The windings' voltages at the present tap position, kV.
+    pub fn winding_kv(&self) -> [f64; 2] {
+        let mut kv = self.rated_kv;
+        if let Some(tap) = self.tap {
+            let (low, high) = (tap.low.min(tap.high), tap.low.max(tap.high));
+            let steps = tap.position.clamp(low, high) - tap.neutral;
+            kv[tap.winding.min(1)] += steps as f64 * tap.step_kv;
+        }
+        kv
+    }
+}
+
+/// A three-winding transformer, as a star: an impedance from each winding to a common point, and
+/// the shunt admittance on the first winding's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Transformer3 {
+    pub name: Option<String>,
+    pub nodes: [String; 3],
+    #[serde(default)]
+    pub in_service: Ends<3>,
+    /// The windings' voltages, kV.
+    pub rated_kv: [f64; 3],
+    /// Ohm, seen from the first winding. One of them may be negative.
+    pub r: [f64; 3],
+    pub x: [f64; 3],
+    /// Siemens, seen from the first winding.
+    #[serde(default)]
+    pub g: f64,
+    #[serde(default)]
+    pub b: f64,
+    /// How far the first winding's voltage leads the second's and the third's, degrees.
+    #[serde(default)]
+    pub shift: [f64; 2],
+    pub windings: Option<[Winding; 3]>,
+}
+
+fn constant_power() -> ZipKind {
+    ZipKind::ConstPower
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Load {
+    pub name: Option<String>,
+    pub node: String,
+    #[serde(default = "yes")]
+    pub in_service: bool,
+    /// What it draws, MW and MVAr.
+    #[serde(default)]
+    pub p: Power,
+    #[serde(default)]
+    pub q: Power,
+    /// What stays constant when the voltage is not nominal.
+    #[serde(default = "constant_power")]
+    pub kind: ZipKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Generator {
+    pub name: Option<String>,
+    pub node: String,
+    #[serde(default = "yes")]
+    pub in_service: bool,
+    /// What it feeds in, MW and MVAr.
+    #[serde(default)]
+    pub p: Power,
+    #[serde(default)]
+    pub q: Power,
+    /// The voltage it holds at its node, kV, with the reactive power that takes. `None`: it feeds
+    /// in `q`.
+    pub voltage: Option<f64>,
+    pub p_min: Option<f64>,
+    pub p_max: Option<f64>,
+    pub q_min: Option<f64>,
+    pub q_max: Option<f64>,
+    /// Cost per hour over the output in MW.
+    pub cost: Option<CostCurve>,
+    /// What stays constant when the voltage is not nominal.
+    #[serde(default = "constant_power")]
+    pub kind: ZipKind,
+}
+
+/// The grid beyond the model: a fixed voltage, behind an impedance where its short-circuit power is
+/// given.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalGrid {
+    pub name: Option<String>,
+    pub node: String,
+    #[serde(default = "yes")]
+    pub in_service: bool,
+    /// kV.
+    pub voltage: f64,
+    /// Degrees.
+    #[serde(default)]
+    pub angle: f64,
+    /// MVA. `None`: the voltage is held at the node itself.
+    pub short_circuit_mva: Option<f64>,
+    /// Resistance over reactance of the impedance.
+    #[serde(default = "tenth")]
+    pub r_over_x: f64,
+    /// The zero sequence's impedance over the positive sequence's.
+    #[serde(default = "one")]
+    pub z0_over_z1: f64,
+}
+
+fn tenth() -> f64 {
+    0.1
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+/// An admittance to ground.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shunt {
+    pub name: Option<String>,
+    pub node: String,
+    #[serde(default = "yes")]
+    pub in_service: bool,
+    /// Siemens.
+    #[serde(default)]
+    pub g: f64,
+    #[serde(default)]
+    pub b: f64,
+    /// Conductance and susceptance in the zero sequence.
+    pub zero: Option<[f64; 2]>,
+}

@@ -37,6 +37,8 @@ use crate::solver::{IslandStatus, JacobianBackend, PersistentSolver, SolveStatus
 use crate::types::{Bus, Line, Transformer};
 use crate::{PowerFlowInit, PowerFlowMethod};
 
+mod model;
+
 fn parse_backend(name: &str) -> PyResult<JacobianBackend> {
     match name {
         "scalar" => Ok(JacobianBackend::Scalar),
@@ -5170,6 +5172,12 @@ fn security_analysis(
 
 #[pymodule]
 fn _gridoxide(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<model::PyModel>()?;
+    m.add_class::<model::PyTable>()?;
+    m.add_class::<model::PyElement>()?;
+    m.add_class::<model::PyPowerFlow>()?;
+    #[cfg(feature = "opf")]
+    m.add_class::<model::PyOptimalPowerFlow>()?;
     m.add_class::<PowerFlowModel>()?;
     #[cfg(feature = "cgmes")]
     {
