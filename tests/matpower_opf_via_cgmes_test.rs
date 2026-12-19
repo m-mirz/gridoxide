@@ -7,7 +7,6 @@
 //! With the ratings read as currents, which is what CGMES has them be, there is no published
 //! value to compare with: there the answer is held to what it claims.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gridoxide::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
@@ -16,7 +15,7 @@ use gridoxide::cgmes::{CimDataset, cgmes_to_network, load_profiles};
 use gridoxide::gridox_file::GridoxFile;
 use gridoxide::linear::btheta::dc_branches;
 use gridoxide::linear::{DcApproximation, DcOptions};
-use gridoxide::matpower::{self, ConvertedBranch, MatpowerCase};
+use gridoxide::matpower::{self, MatpowerCase};
 use gridoxide::opf::ac::{
     AcOpf, AcOpfFormulation, AcOpfNetwork, AcOpfOptions, AcOpfResult, RatedQuantity,
 };
@@ -75,48 +74,10 @@ fn converted(name: &str) -> (MatpowerCase, CimDataset) {
     (matpower::parse(&text).unwrap(), ds)
 }
 
-/// The 0-based row a converted object is described by, `MATPOWER gen 3`.
-fn row(ds: &CimDataset, mrid: &str, of: &str) -> Option<usize> {
-    ds.entries[mrid]
-        .get_str("IdentifiedObject.description")?
-        .strip_prefix(of)?
-        .parse::<usize>()
-        .ok()
-        .map(|row| row - 1)
-}
-
-/// The case's `.gridox.json`, its rows found in the model as cimlens finds them: by description, and
-/// a branch's direction by the bus its first terminal is at.
+/// The case's `.gridox.json`, as it is kept: written, and read back.
 fn gridox_file(case: &MatpowerCase, ds: &CimDataset) -> GridoxFile {
-    let machines = ds.by_type["SynchronousMachine"]
-        .iter()
-        .map(|id| (row(ds, id, "MATPOWER gen ").unwrap(), id.clone()))
-        .collect();
-    let mut branches = HashMap::new();
-    for id in &ds.by_type["Terminal"] {
-        let t = &ds.entries[id];
-        if t.get_str("ACDCTerminal.sequenceNumber") != Some("1") {
-            continue;
-        }
-        let equipment = t.get_ref("Terminal.ConductingEquipment").unwrap();
-        let node = t.get_ref("Terminal.TopologicalNode").unwrap();
-        let (Some(row), Some(bus)) = (
-            row(ds, equipment, "MATPOWER branch "),
-            row(ds, node, "MATPOWER bus ").map(|b| b + 1),
-        ) else {
-            continue;
-        };
-        branches.insert(
-            row,
-            ConvertedBranch {
-                mrid: equipment.to_string(),
-                reversed: case.branch[row][0] != bus as f64,
-            },
-        );
-    }
-    let file = matpower::gridox_file(case, &machines, &branches).unwrap();
+    let file = matpower::gridox_file(case, ds).unwrap();
     assert_eq!(file.costs.len(), case.gens.len());
-    // As it is kept: written, and read back.
     GridoxFile::parse(&file.to_json()).unwrap()
 }
 
@@ -463,6 +424,27 @@ fn the_price_of_a_rating_is_what_more_of_it_saves() {
             assert!(end.price < 1e-3, "{end:?}");
         }
     }
+}
+
+/// The file names the model it was made from, and a case without costs still gives its limits.
+#[test]
+fn the_file_belongs_to_the_converted_model() {
+    let (mut case, ds) = converted("pglib_opf_case14_ieee");
+    let fit = |file: &GridoxFile| gridoxide::cgmes::gridox::fit(file, &ds).1;
+    let file = gridox_file(&case, &ds);
+    assert_eq!(file.currency.as_deref(), Some("USD"));
+    assert_eq!(fit(&file).same_model, Some(true));
+    assert!(fit(&file).missing.is_empty());
+
+    let limits = file.angle_limits;
+    assert_eq!(limits.len(), case.branch.len());
+    // Another model has none of the generators.
+    let error = matpower::gridox_file(&case, &CimDataset::default()).unwrap_err();
+    assert!(error.to_string().contains("none of the case's generators"));
+    case.gencost = None;
+    let file = matpower::gridox_file(&case, &ds).unwrap();
+    assert!(file.costs.is_empty() && file.currency.is_none());
+    assert_eq!(file.angle_limits, limits);
 }
 
 #[test]

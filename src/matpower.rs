@@ -1096,61 +1096,100 @@ fn angle_range(br: &[f64]) -> (Option<f64>, Option<f64>) {
     (side(ANGMIN, |a| a > -360.0), side(ANGMAX, |a| a < 360.0))
 }
 
-/// The CGMES equipment a branch row was converted to.
-#[cfg(feature = "opf")]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConvertedBranch {
-    pub mrid: String,
-    /// Whether its first terminal is at the row's `T_BUS`, not its `F_BUS`.
-    pub reversed: bool,
-}
-
-/// What a case says that its conversion to CGMES cannot, as the `.gridox.json` file an OPF on the
-/// converted model reads: `mpc.gencost`, and the limits on angle differences.
+/// What the case says that its conversion to CGMES cannot, as the `.gridox.json` file that belongs
+/// to the converted model `ds`: `mpc.gencost`, and the limits on angle differences. Empty for a
+/// case with neither.
 ///
-/// `machines` and `branches` name the equipment each 0-based row of `mpc.gen` and `mpc.branch`
-/// became; the converter knows, this crate doesn't. A row without one is left out.
-/// `models` is the caller's to fill in, from the headers of the converted files.
+/// The rows are found in the model by the descriptions its converter gives what they became:
+/// `MATPOWER gen 3` and `MATPOWER branch 3` by 1-based row, `MATPOWER bus 7` by number. A row
+/// without an object is left out.
 ///
-/// Refused as by [`ac_opf_network`]: a case without `gencost`, or with costs it does not read.
-#[cfg(feature = "opf")]
+/// Refused: costs that [`ac_opf_network`] does not read, and costs for a model with none of the
+/// case's generators.
+#[cfg(all(feature = "opf", feature = "cgmes"))]
 pub fn gridox_file(
     case: &MatpowerCase,
-    machines: &HashMap<usize, String>,
-    branches: &HashMap<usize, ConvertedBranch>,
+    ds: &crate::cgmes::CimDataset,
 ) -> Result<crate::gridox_file::GridoxFile, MatpowerError> {
     use crate::gridox_file::{BranchAngleLimit, GridoxFile, MachineCost};
 
+    let of_class = |class: &str| ds.by_type.get(class).into_iter().flatten();
     let mut file = GridoxFile {
-        // MATPOWER's costs are in dollars.
-        currency: Some("USD".into()),
+        models: of_class("FullModel").cloned().collect(),
         ..Default::default()
     };
-    for (row, cost) in active_costs(case)?.iter().enumerate() {
-        let cost = cost_curve(cost, row)?;
-        if let Some(machine) = machines.get(&row) {
-            file.costs.push(MachineCost {
-                machine: machine.clone(),
-                cost,
-            });
+    if case.gencost.is_some() {
+        let machines: HashMap<usize, &String> = of_class("SynchronousMachine")
+            .filter_map(|id| Some((described(ds, id, "MATPOWER gen ")?, id)))
+            .collect();
+        for (k, cost) in active_costs(case)?.iter().enumerate() {
+            let cost = cost_curve(cost, k)?;
+            if let Some(machine) = machines.get(&(k + 1)) {
+                file.costs.push(MachineCost {
+                    machine: machine.to_string(),
+                    cost,
+                });
+            }
         }
+        if file.costs.is_empty() && !case.gens.is_empty() {
+            return Err(MatpowerError::Unsupported(
+                "the model has none of the case's generators".into(),
+            ));
+        }
+        // MATPOWER's costs are in dollars.
+        file.currency = Some("USD".into());
     }
-    for (row, br) in case.branch.iter().enumerate() {
-        let Some(branch) = branches.get(&row) else {
+
+    // Each row's equipment, and the number of the bus its first terminal is at: the converter may
+    // have turned the branch round.
+    let mut branches: HashMap<usize, (&str, usize)> = HashMap::new();
+    for id in of_class("Terminal") {
+        let Some(terminal) = ds.entries.get(id) else {
             continue;
         };
+        if terminal.get_str("ACDCTerminal.sequenceNumber") != Some("1") {
+            continue;
+        }
+        let (Some(equipment), Some(node)) = (
+            terminal.get_ref("Terminal.ConductingEquipment"),
+            terminal.get_ref("Terminal.TopologicalNode"),
+        ) else {
+            continue;
+        };
+        if let (Some(row), Some(bus)) = (
+            described(ds, equipment, "MATPOWER branch "),
+            described(ds, node, "MATPOWER bus "),
+        ) {
+            branches.insert(row, (equipment, bus));
+        }
+    }
+    for (k, br) in case.branch.iter().enumerate() {
+        let Some((branch, first_bus)) = branches.get(&(k + 1)) else {
+            continue;
+        };
+        let reversed = br.first() != Some(&(*first_bus as f64));
         let (min, max) = match angle_range(br) {
             (None, None) => continue,
-            (min, max) if branch.reversed => (max.map(|a| -a), min.map(|a| -a)),
+            (min, max) if reversed => (max.map(|a| -a), min.map(|a| -a)),
             range => range,
         };
         file.angle_limits.push(BranchAngleLimit {
-            branch: branch.mrid.clone(),
+            branch: branch.to_string(),
             min,
             max,
         });
     }
     Ok(file)
+}
+
+/// The number the description of the object `id` ends in, after `what`.
+#[cfg(all(feature = "opf", feature = "cgmes"))]
+fn described(ds: &crate::cgmes::CimDataset, id: &str, what: &str) -> Option<usize> {
+    let description = ds
+        .entries
+        .get(id)?
+        .get_str("IdentifiedObject.description")?;
+    description.strip_prefix(what)?.parse().ok()
 }
 
 /// `mpc.gencost`, its rows checked to be one active-power cost per generator.
