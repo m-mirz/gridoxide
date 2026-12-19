@@ -117,8 +117,9 @@ A generator's set also states:
 - **Its saturation**, `md`, `mq`, `nd` and `nq`, for which the machine is the saturating one.
 
 `LoadAlphaBeta` keeps its two exponents. Dynawo's has no low-voltage cutoff; one of 1e-3 pu is added
-here, below any voltage a fault leaves. The machines carry their [speed voltages](./validation.md)
-unless `CaseOptions` says otherwise, as Dynawo's always do.
+here, below any voltage a fault leaves. A load with no model of its own takes the exponents in the
+parameter set of Dynawo's network model, and is a constant impedance without one. The machines carry
+their [speed voltages](./validation.md) unless `CaseOptions` says otherwise, as Dynawo's always do.
 
 ### A whole case, in one call
 
@@ -146,9 +147,13 @@ Loads that restore themselves or sit behind a tap changer, and anything else att
 element that is not a generator, are treated as static and **named** — the network is right, but
 their dynamics are not there.
 
-**One conversion is inferred rather than read**, and is flagged in the source: `governor_KGover` is a
-gain on the machine's own `governor_PNom`, while the proportional governor wants one on the network
-base, so the reader applies `k = KGover · PNom / s_base`.
+The governor puts out a per-unit power that the machine reads on its turbine's rating,
+`generator_PNomTurb`, so `governor_KGover` is a gain on that rating. The proportional governor wants
+one on the network base: `k = KGover · PNomTurb / s_base`.
+
+A bus whose voltage a generator holds starts at the voltage the IIDM file records rather than at the
+generator's `targetV`. The two differ where the generator is at a reactive limit, and Dynawo starts
+from the recorded state.
 
 ## CGMES, with a DY profile
 

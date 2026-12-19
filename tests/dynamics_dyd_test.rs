@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use gridoxide::dynamics::dyd::{self, DydError, DydWarning};
 use gridoxide::dynamics::json::{AvrSpec, GovSpec, MachineSpec, StepUp};
 
-const DIR: &str = "tests/data/benchmark-grids/dynawo/ieee14";
+const DIR: &str = "tests/data/benchmark-grids/dynawo/ieee14_fault";
 
 fn documents() -> (dyd::DydDocument, dyd::ParDocument) {
     (
@@ -40,8 +40,8 @@ fn the_architecture_file_yields_its_models() {
     let (dyd, _) = documents();
     assert_eq!(
         dyd.models.len(),
-        19,
-        "the vendored case has nineteen black boxes"
+        18,
+        "the vendored case has eighteen black boxes"
     );
 
     let generators: Vec<_> = dyd
@@ -90,7 +90,7 @@ fn the_parameter_file_carries_the_expected_names() {
     // initializes with a zero reactance.
     for (name, expected) in [
         ("generator_H", 5.4),
-        ("generator_RaPu", 0.002796),
+        ("generator_RaPu", 0.0028),
         ("generator_XdPu", 2.22),
         ("generator_XpdPu", 0.384),
         ("generator_XppdPu", 0.264),
@@ -130,7 +130,7 @@ fn a_four_windings_generator_maps_onto_the_subtransient_machine() {
             let p = p.machine;
             assert_eq!(p.h, 5.4);
             assert_eq!(p.d, 0.0);
-            assert_eq!(p.ra, 0.002796);
+            assert_eq!(p.ra, 0.0028);
             assert_eq!(p.xd, 2.22);
             assert_eq!(p.xq, 2.22);
             assert_eq!(p.xdp, 0.384);
@@ -168,7 +168,7 @@ fn a_four_windings_generator_maps_onto_the_subtransient_machine() {
 /// constants.
 ///
 /// The governor's gain is the one quantity converted rather than read:
-/// `KGover` is on the machine's own `PNom`, and `GoverProportional` wants a
+/// `KGover` is on the turbine's own rating, and `GoverProportional` wants a
 /// gain on the network base.
 #[test]
 fn proportional_regulators_map_exactly() {
@@ -183,7 +183,7 @@ fn proportional_regulators_map_exactly() {
             // reproduces Dynawo's `efdPu` exactly, so the two agree on what a
             // per-unit field voltage is.
             assert_eq!(limits.min, Some(-5.0));
-            assert_eq!(limits.max, Some(1.44));
+            assert_eq!(limits.max, Some(5.0));
         }
         ref other => panic!("expected a proportional regulator, got {other:?}"),
     }
@@ -346,18 +346,16 @@ fn the_curve_file_yields_its_requests() {
     assert!(
         curves
             .iter()
-            .any(|c| c.model == "NETWORK" && c.variable.contains("_U_value")),
+            .any(|c| c.model == "NETWORK" && c.variable.ends_with("_Upu")),
         "the case asks for bus voltages"
     );
-    // This particular case is a tap-changer study, so what it asks for beyond
-    // the bus voltages is load and tap-changer state rather than machine
-    // speeds. Reading that faithfully is the point — a reader that only
-    // recognized generator variables would quietly return a third of the file.
+    assert!(curves.iter().any(|c| c.variable == "generator_omegaPu"));
     assert!(
-        curves.iter().any(|c| c.variable.contains("tapChanger_tap")),
-        "and for the tap-changer states this case is about"
+        curves
+            .iter()
+            .any(|c| c.variable == "voltageRegulator_EfdPu"),
+        "and for what a machine's controls do"
     );
-    assert!(curves.iter().any(|c| c.variable == "load_PPu"));
     assert!(
         curves
             .iter()
@@ -396,15 +394,30 @@ fn a_whole_case_loads_from_its_two_halves() {
     );
     assert!(system.network_residual_norm() < 1e-11);
 
-    // What it cannot model, it names: the tap-changing loads it treats as static.
-    let skipped: Vec<&DydWarning> = warnings
-        .iter()
-        .filter(|w| matches!(w, DydWarning::UnsupportedLib { .. }))
-        .collect();
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// What it cannot model, it names: here a load behind a tap changer, which is
+/// then a constant impedance like any other load without a model.
+#[test]
+fn a_model_that_is_not_there_is_named() {
+    let text = std::fs::read_to_string(format!("{DIR}/IEEE14.dyd")).unwrap();
+    let text = text.replacen("LoadAlphaBeta", "LoadOneTransformerTapChanger", 1);
+    let dyd =
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("a_model_that_is_not_there.dyd");
+    std::fs::write(&dyd, text).unwrap();
+    let (system, warnings) = gridoxide::iidm::dynamics::load_case(
+        format!("{DIR}/IEEE14.iidm"),
+        &dyd,
+        format!("{DIR}/IEEE14.par"),
+        Default::default(),
+    )
+    .expect("the case loads");
     assert!(
-        skipped.iter().any(|w| w.to_string().contains("TapChanger")),
-        "the tap-changing loads should be named, not silently treated as static: {skipped:?}"
+        matches!(&warnings[..], [DydWarning::UnsupportedLib { lib, .. }] if lib.contains("TapChanger")),
+        "{warnings:?}"
     );
+    assert!(system.max_derivative() < 1e-11);
 }
 
 /// Each machine's terminal power is recovered exactly, not apportioned.
