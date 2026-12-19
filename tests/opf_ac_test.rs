@@ -33,7 +33,7 @@ use gridoxide::opf::model::OpfData;
 use gridoxide::opf::nlp::NonlinearProblem;
 use gridoxide::pgm::PgmInput;
 
-mod pglib;
+use crate::pglib;
 
 /// pglib-opf's published AC objectives, $/h — see `tests/data/benchmark-grids/pglib/BASELINE.md`.
 const PUBLISHED_AC: &[(&str, f64)] = &[

@@ -31,7 +31,7 @@ use gridoxide::opf::model::OpfData;
 use gridoxide::opf::{LinearProgram, OptStatus, Solution, Solver};
 use gridoxide::pgm::PgmInput;
 
-mod pglib;
+use crate::pglib;
 
 /// Relative bound on the objective.
 ///

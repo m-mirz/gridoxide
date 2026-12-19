@@ -7,8 +7,7 @@
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-#[path = "../../../tests/pglib/mod.rs"]
-mod pglib;
+use crate::pglib;
 
 fn case14() -> PathBuf {
     pglib::path("pglib_opf_case14_ieee", ".json")

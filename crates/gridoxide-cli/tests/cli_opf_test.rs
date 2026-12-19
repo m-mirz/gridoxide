@@ -8,8 +8,7 @@
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-#[path = "../../../tests/pglib/mod.rs"]
-mod pglib;
+use crate::pglib;
 
 fn fixture(name: &str) -> PathBuf {
     pglib::path(name, ".json")

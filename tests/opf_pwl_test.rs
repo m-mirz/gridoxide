@@ -42,7 +42,7 @@ use gridoxide::opf::model::{CostCurve, OpfData};
 use gridoxide::opf::{OptStatus, Solver};
 use gridoxide::pgm::PgmInput;
 
-mod pglib;
+use crate::pglib;
 
 fn documents(name: &str) -> (PgmInput, OpfData) {
     let dir = pglib::dir();

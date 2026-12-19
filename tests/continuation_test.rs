@@ -23,7 +23,7 @@ use gridoxide::network::{build_ybus, effective_injection, power_injections};
 use gridoxide::solver::JacobianBackend;
 use gridoxide::types::{Bus, BusType, Line};
 
-mod pglib;
+use crate::pglib;
 
 fn bus(idx: usize, bus_type: BusType, vm: f64, p: f64, q: f64) -> Bus {
     Bus {

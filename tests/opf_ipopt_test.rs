@@ -37,7 +37,7 @@ use gridoxide::opf::model::OpfData;
 use gridoxide::opf::nlp::{self, NlpOptions, NonlinearProblem};
 use gridoxide::pgm::PgmInput;
 
-mod pglib;
+use crate::pglib;
 
 const PUBLISHED_AC: &[(&str, f64)] = &[
     ("pglib_opf_case3_lmbd", 5.8126e+03),

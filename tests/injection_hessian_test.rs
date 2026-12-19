@@ -30,7 +30,7 @@ use gridoxide::pgm::{PgmInput, pgm_to_buses_and_branches};
 use gridoxide::types::{Bus, BusType, Line, Transformer};
 use num_complex::Complex;
 
-mod pglib;
+use crate::pglib;
 
 fn bus(idx: usize, bus_type: BusType, voltage_mag: f64, voltage_ang: f64) -> Bus {
     Bus {

@@ -21,7 +21,7 @@ use gridoxide::opf::model::{CostCurve, OpfData};
 use gridoxide::opf::{OptStatus, Solver};
 use gridoxide::pgm::PgmInput;
 
-mod pglib;
+use crate::pglib;
 
 /// pglib's published DC-OPF objectives, $/h — see `tests/data/benchmark-grids/pglib/BASELINE.md`.
 const PUBLISHED_DC: &[(&str, f64)] = &[
