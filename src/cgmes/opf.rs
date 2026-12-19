@@ -34,10 +34,14 @@ use crate::opf::dc::{DcGenerator, DcLoad, DcOpfNetwork};
 use crate::opf::model::CostCurve;
 use crate::types::{BusType, Line, Transformer};
 
+use super::limits::{
+    Bounds, injection_p_range, level_voltage_limits, machine_p_range, machine_q_range, q_range,
+    terminal_voltage_limits,
+};
 use super::{
-    CgmesError, CgmesNetwork, CgmesTopologyMode, CimDataset, Element, by_type,
-    cgmes_operational_limits, cgmes_to_network_with, equipment_in_service, equipment_terminals,
-    own, regulates_voltage, sorted_mrids,
+    CgmesError, CgmesNetwork, CgmesTopologyMode, CimDataset, Element, cgmes_operational_limits,
+    cgmes_to_network_with, equipment_in_service, equipment_terminals, own, regulates_voltage,
+    sorted_mrids,
 };
 
 /// How [`cgmes_to_opf`] reads a model.
@@ -536,43 +540,12 @@ fn units(ds: &CimDataset, net: &CgmesNetwork) -> Result<Vec<Unit>, CgmesError> {
         let sm = own(ds, mrid, "SynchronousMachine")?;
         let Some(bus) = at(mrid, sm) else { continue };
         let mut assumed = Vec::new();
-        let unit_ref = sm.get_ref("RotatingMachine.GeneratingUnit");
-        let unit = unit_ref.and_then(|u| ds.entries.get(u));
-        let share = unit_ref.and_then(|u| sharing.get(u)).copied().unwrap_or(1) as f64;
-        if share > 1.0 {
-            assumed.push(format!(
-                "its GeneratingUnit's P limits split evenly over the unit's {share} machines"
-            ));
-        }
-        let p_range = match unit {
-            None => Err("no GeneratingUnit to give its P limits".to_string()),
-            Some(unit) => {
-                let min = unit.get_f64("GeneratingUnit.minOperatingP");
-                let max = unit.get_f64("GeneratingUnit.maxOperatingP");
-                if min.is_none() && max.is_some() {
-                    assumed.push("no minOperatingP: 0 MW".into());
-                }
-                match max {
-                    None => Err("its GeneratingUnit has no maxOperatingP".into()),
-                    Some(max) => range(min.unwrap_or(0.0f64.min(max)) / share, max / share),
-                }
-            }
-        };
-        let (min_q, max_q) = (
-            sm.get_f64("SynchronousMachine.minQ"),
-            sm.get_f64("SynchronousMachine.maxQ"),
-        );
-        let curve = match (min_q, max_q) {
-            (Some(_), Some(_)) => None,
-            _ => sm
-                .get_ref("SynchronousMachine.InitialReactiveCapabilityCurve")
-                .and_then(|c| curve_envelope(ds, c)),
-        };
-        let q_range = q_range(
-            min_q.or(curve.map(|c| c.0)),
-            max_q.or(curve.map(|c| c.1)),
-            &mut assumed,
-        );
+        let share = (sm.get_ref("RotatingMachine.GeneratingUnit"))
+            .and_then(|unit| sharing.get(unit))
+            .copied()
+            .unwrap_or(1);
+        let p_range = machine_p_range(ds, sm, share, &mut assumed);
+        let q_range = machine_q_range(ds, sm, &mut assumed);
         out.push(Unit {
             mrid: mrid.clone(),
             bus,
@@ -590,10 +563,7 @@ fn units(ds: &CimDataset, net: &CgmesNetwork) -> Result<Vec<Unit>, CgmesError> {
         let Some(bus) = at(&mrid, eni) else { continue };
         let mut assumed = Vec::new();
         let get = |attr: &str| eni.get_f64(&format!("ExternalNetworkInjection.{attr}"));
-        let p_range = match (get("minP"), get("maxP")) {
-            (Some(min), Some(max)) => range(min, max),
-            _ => Err("no minP and maxP".into()),
-        };
+        let p_range = injection_p_range(eni);
         let q_range = q_range(get("minQ"), get("maxQ"), &mut assumed);
         out.push(Unit {
             bus,
@@ -609,65 +579,6 @@ fn units(ds: &CimDataset, net: &CgmesNetwork) -> Result<Vec<Unit>, CgmesError> {
     Ok(out)
 }
 
-fn range(min: f64, max: f64) -> Result<(f64, f64), String> {
-    if min <= max {
-        Ok((min, max))
-    } else {
-        Err(format!(
-            "its lowest P, {min} MW, is above its highest, {max}"
-        ))
-    }
-}
-
-fn q_range(min: Option<f64>, max: Option<f64>, assumed: &mut Vec<String>) -> (f64, f64) {
-    if min.is_none() || max.is_none() {
-        assumed.push("no Q limits, or only one: unlimited".into());
-    }
-    let (min, max) = (
-        min.unwrap_or(f64::NEG_INFINITY),
-        max.unwrap_or(f64::INFINITY),
-    );
-    if min > max {
-        assumed.push("its lowest Q is above its highest: the two exchanged".into());
-        return (max, min);
-    }
-    (min, max)
-}
-
-/// The lowest and highest Q a capability curve gives at any P.
-fn curve_envelope(ds: &CimDataset, curve: &str) -> Option<(f64, f64)> {
-    by_type(ds, "CurveData")
-        .iter()
-        .filter_map(|mrid| super::get(ds, mrid, "CurveData"))
-        .filter(|point| point.get_ref("CurveData.Curve") == Some(curve))
-        .filter_map(|point| {
-            Some((
-                point.get_f64("CurveData.y1value")?,
-                point.get_f64("CurveData.y2value")?,
-            ))
-        })
-        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
-}
-
-/// The tightest bounds found for one bus, kV.
-#[derive(Clone, Copy, Default)]
-struct Bounds {
-    low: Option<f64>,
-    high: Option<f64>,
-}
-
-impl Bounds {
-    fn tighten(&mut self, low: Option<f64>, high: Option<f64>) {
-        // A limit of 0 is no limit: exports write it for one they don't have.
-        if let Some(low) = low.filter(|v| *v > 0.0) {
-            self.low = Some(self.low.map_or(low, |l| l.max(low)));
-        }
-        if let Some(high) = high.filter(|v| *v > 0.0) {
-            self.high = Some(self.high.map_or(high, |h| h.min(high)));
-        }
-    }
-}
-
 /// Per kept bus, its lowest and highest voltage, per unit: a side from the `VoltageLimit`s on its
 /// terminals, else from its nodes' `VoltageLevel`s, else the default.
 fn voltage_limits(
@@ -680,74 +591,17 @@ fn voltage_limits(
     let n = net.buses.len();
 
     let mut limits = vec![Bounds::default(); n];
-    let terminals_of = equipment_terminals(ds);
-    for mrid in by_type(ds, "VoltageLimit") {
-        let Some(limit) = super::get(ds, mrid, "VoltageLimit") else {
-            continue;
-        };
-        let Some(value) = limit
-            .get_f64("VoltageLimit.value")
-            .or(limit.get_f64("VoltageLimit.normalValue"))
-        else {
-            continue;
-        };
-        let Some(set) = limit
-            .get_ref("OperationalLimit.OperationalLimitSet")
-            .and_then(|s| super::get(ds, s, "OperationalLimitSet"))
-        else {
-            continue;
-        };
-        let Some(kind) = limit
-            .get_ref("OperationalLimit.OperationalLimitType")
-            .and_then(|t| super::get(ds, t, "OperationalLimitType"))
-        else {
-            continue;
-        };
-        let last = |attr: &str| kind.get_ref(attr).and_then(|v| v.rsplit('.').next());
-        // Warnings and alarms are no limits.
-        let (low, high) = match (
-            last("OperationalLimitType.kind"),
-            last("OperationalLimitType.direction"),
-        ) {
-            (Some("lowVoltage"), _) => (Some(value), None),
-            (Some("highVoltage"), _) => (None, Some(value)),
-            (Some("operationalVoltageLimit") | None, Some("low")) => (Some(value), None),
-            (Some("operationalVoltageLimit") | None, Some("high")) => (None, Some(value)),
-            _ => continue,
-        };
-        let terminals = match set.get_ref("OperationalLimitSet.Terminal") {
-            Some(t) => vec![t],
-            None => set
-                .get_ref("OperationalLimitSet.Equipment")
-                .and_then(|e| terminals_of.get(e))
-                .cloned()
-                .unwrap_or_default(),
-        };
-        for t in terminals {
-            if let Some(&bus) = net.terminal_bus.get(t) {
-                limits[bus].tighten(low, high);
-            }
+    for (terminal, low, high) in terminal_voltage_limits(ds) {
+        if let Some(&bus) = net.terminal_bus.get(terminal) {
+            limits[bus].tighten(low, high);
         }
     }
 
     // A bus's levels: of its topological nodes, and of its terminals' connectivity nodes.
     let mut levels = vec![Bounds::default(); n];
     let mut level = |bus: usize, container: Option<&str>| {
-        let Some(vl) = container.and_then(|c| {
-            super::get(ds, c, "VoltageLevel").or_else(|| {
-                super::get(
-                    ds,
-                    super::get(ds, c, "Bay")?.get_ref("Bay.VoltageLevel")?,
-                    "VoltageLevel",
-                )
-            })
-        }) else {
-            return;
-        };
-        levels[bus].tighten(
-            vl.get_f64("VoltageLevel.lowVoltageLimit"),
-            vl.get_f64("VoltageLevel.highVoltageLimit"),
-        );
+        let (low, high) = level_voltage_limits(ds, container);
+        levels[bus].tighten(low, high);
     };
     for (node, &bus) in &net.node_bus {
         let tn = super::get(ds, node, "TopologicalNode");

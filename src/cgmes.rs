@@ -29,6 +29,8 @@ pub mod analogs;
 #[cfg(feature = "dynamics")]
 pub mod dynamics;
 pub mod gridox;
+mod limits;
+pub mod model;
 #[cfg(feature = "opf")]
 pub mod opf;
 pub mod sc;
@@ -85,6 +87,14 @@ pub enum CgmesError {
     /// A dynamic system cannot be built on the model: machines without dynamic data, or an
     /// operating point that is not one.
     Dynamics(String),
+    /// The documents give a model that cannot be.
+    Model(crate::model::ModelError),
+}
+
+impl From<crate::model::ModelError> for CgmesError {
+    fn from(e: crate::model::ModelError) -> Self {
+        CgmesError::Model(e)
+    }
 }
 
 impl std::fmt::Display for CgmesError {
@@ -135,6 +145,7 @@ impl std::fmt::Display for CgmesError {
             CgmesError::Measurement(what) | CgmesError::Opf(what) | CgmesError::Dynamics(what) => {
                 f.write_str(what)
             }
+            CgmesError::Model(e) => write!(f, "{e}"),
         }
     }
 }
@@ -3897,7 +3908,6 @@ const DC_SWITCH_R: f64 = 1e-4;
 const DC_SOLVE_TOL: f64 = 1e-6;
 
 /// Each equipment's terminals in `sequenceNumber` order.
-#[cfg(any(feature = "opf", feature = "dynamics"))]
 fn equipment_terminals(ds: &CimDataset) -> HashMap<&str, Vec<&str>> {
     let mut by_equipment: HashMap<&str, Vec<(i64, &str)>> = HashMap::new();
     for mrid in by_type(ds, "Terminal") {
@@ -4555,6 +4565,12 @@ pub fn out_of_service(element: &Element) -> Element {
 /// (the smallest above 0), ties to the first by mRID: a `SynchronousMachine`
 /// or an `ExternalNetworkInjection`, which both carry one.
 fn reference_by_priority(ds: &CimDataset, terms: &TerminalIndex) -> Option<usize> {
+    let machine = machine_by_priority(ds, |mrid| terms.bus(mrid, 0).is_some())?;
+    terms.bus(&machine, 0)
+}
+
+/// [`reference_by_priority`]'s machine, of those `on_network` says are on it.
+fn machine_by_priority(ds: &CimDataset, on_network: impl Fn(&str) -> bool) -> Option<String> {
     ["SynchronousMachine", "ExternalNetworkInjection"]
         .iter()
         .flat_map(|class| {
@@ -4565,12 +4581,9 @@ fn reference_by_priority(ds: &CimDataset, terms: &TerminalIndex) -> Option<usize
                 (priority > 0 && in_service).then_some((priority, mrid))
             })
         })
-        .filter_map(|(priority, mrid)| {
-            let bus = terms.bus(&mrid, 0)?;
-            Some((priority, mrid, bus))
-        })
-        .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
-        .map(|(_, _, bus)| bus)
+        .filter(|(_, mrid)| on_network(mrid))
+        .min()
+        .map(|(_, mrid)| mrid)
 }
 
 /// A reference bus as it was before it became one.

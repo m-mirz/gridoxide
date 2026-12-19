@@ -645,6 +645,7 @@ pub fn to_model(case: &MatpowerCase) -> Result<crate::model::Model, MatpowerErro
             Generator {
                 in_service: g[GEN_STATUS] > 0.0,
                 voltage: held.contains(&number).then_some(g[VG] * kv),
+                voltage_node: None,
                 p_min: limit(g, PMIN),
                 p_max: limit(g, PMAX),
                 q_min: limit(g, QMIN),
@@ -696,6 +697,7 @@ pub fn to_model(case: &MatpowerCase) -> Result<crate::model::Model, MatpowerErro
                     tap: None,
                     windings: None,
                     rating_mva,
+                    rating_a: [None; 2],
                     angle_min,
                     angle_max,
                 },

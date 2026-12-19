@@ -1,5 +1,7 @@
 """`gridoxide.Model`: load once, change, and analyse again."""
 
+import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -116,9 +118,43 @@ def test_the_optimal_power_flow_follows_a_change(model):
     assert after.generators["gen 2"][0] < before.generators["gen 2"][0] - 5
     assert max(abs(complex(*end)) for end in after.lines["branch 2"]) < 50.001
 
+    # Without a cost it keeps the 40 MW it has, and without any there is nothing to find.
     model.generators["gen 2"].cost = None
-    with pytest.raises(ValueError, match='costs.*generator "gen 2"'):
+    held = model.optimal_power_flow()
+    assert held.generators["gen 2"][0] == pytest.approx(40, abs=1e-3)
+    assert any("without a cost" in note for note in held.notes)
+    model.generators["gen 1"].cost = None
+    with pytest.raises(ValueError, match='costs.*generator "gen 1"'):
         model.optimal_power_flow()
+
+
+def test_costs_are_read_beside_the_cgmes_files(tmp_path):
+    folder = Path(__file__).parents[2] / "tests/data/benchmark-grids/cgmes-dynamics/ieee14"
+    if not folder.exists():
+        pytest.skip("the benchmark-grids submodule is not there")
+    if not hasattr(gridoxide, "ac_opf"):
+        pytest.skip("built without the opf feature")
+    for file in folder.glob("*.xml"):
+        shutil.copy(file, tmp_path)
+    try:
+        machines = list(gridoxide.Model.load(tmp_path).generators)
+    except ValueError as e:
+        if "a model is read from" in str(e):
+            pytest.skip("built without the cgmes feature")
+        raise
+    costs = [
+        {"machine": id.lstrip("_"), "model": "polynomial", "coefficients": [0, 10 + k]}
+        for k, id in enumerate(machines)
+    ]
+    document = {"format": "gridox", "version": 1, "costs": costs}
+    (tmp_path / "costs.gridox.json").write_text(json.dumps(document))
+    m = gridoxide.Model.load(tmp_path)
+    assert m.generators[machines[1]].cost["coefficients"] == (0, 11)
+    assert m.optimal_power_flow().cost > 0
+
+    (tmp_path / "more.gridox.json").write_text(json.dumps(document))
+    with pytest.raises(ValueError, match="2 .gridox.json files"):
+        gridoxide.Model.load(tmp_path)
 
 
 def test_phases_are_solved_apart():
@@ -147,3 +183,89 @@ def test_three_phases_need_the_zero_sequence(model):
     model.shunts["shunt 3"].zero = [0, 0]
     result = model.power_flow(three_phase=True)
     assert result.v_kv["bus 1"] == pytest.approx((112, 112, 112))
+
+
+def test_a_cgmes_folder_is_a_model():
+    folder = Path(__file__).parents[2] / "tests/data/benchmark-grids/cgmes-dynamics/ieee14"
+    if not folder.exists():
+        pytest.skip("the benchmark-grids submodule is not there")
+    try:
+        m = gridoxide.Model.load(folder)
+    except ValueError as e:
+        if "a model is read from" in str(e):
+            pytest.skip("built without the cgmes feature")
+        raise
+    before = m.power_flow()
+    name = {load.name: id for id, load in m.loads.items()}
+    load = m.loads[next(iter(name.values()))]
+    load.in_service = False
+    after = m.power_flow()
+    assert after.v_pu[load.node] > before.v_pu[load.node]
+
+
+def test_a_tap_changer_holds_a_voltage(model):
+    model.nodes.add("town", kv=20)
+    model.loads.add("town", node="town", p=30, q=10)
+    tap = {"winding": 0, "position": 0, "low": -9, "high": 9, "neutral": 0, "step_kv": 1.1}
+    held = {"holds": "voltage", "node": "town", "target": 20.5, "deadband": 0.3}
+    model.transformers.add(
+        "t", **{"from": "bus 3"}, to="town", rated_kv=(110, 20), r=0.02, x=1.0,
+        tap={**tap, "control": held},
+    )
+    assert model.power_flow().taps == []
+    assert abs(model.power_flow().v_kv["town"] - 20.5) > 0.15
+
+    result = model.power_flow(control_taps=True)
+    (moved,) = result.taps
+    assert (moved["transformer"], moved["before"], moved["outcome"]) == ("t", 0, "in_deadband")
+    assert result.v_kv["town"] == pytest.approx(20.5, abs=0.15)
+    assert model.transformers["t"].tap["position"] == 0
+
+    model.transformers["t"].tap = {**tap, "position": moved["position"]}
+    assert model.power_flow().v_kv["town"] == pytest.approx(result.v_kv["town"], abs=1e-4)
+
+
+def test_a_dc_link_is_equipment(model):
+    model.nodes.add("island", kv=110)
+    model.external_grids.add("grid", node="island", voltage=110)
+    for pole, ground in (("a+", None), ("b+", None), ("earth", 0)):
+        model.dc_nodes.add(pole, ground=ground)
+    model.dc_lines.add("cable", **{"from": "a+"}, to="b+", r=2)
+    held = {"holds": "dc_voltage", "target": 200}
+    model.converters.add("a", node="bus 3", dc_nodes=["a+", "earth"], control=held)
+    power = {"holds": "power", "target": -50}
+    model.converters.add("b", node="island", dc_nodes=["b+", "earth"], control=power)
+
+    result = model.power_flow()
+    a, b = result.converters["a"], result.converters["b"]
+    assert b["p"] == pytest.approx(-50)
+    assert a["p"] == pytest.approx(50 + 2 * (a["dc_current"] / 1e3) ** 2)
+    assert result.dc_lines["cable"] == pytest.approx(a["dc_current"])
+    assert result.dc_voltages["a+"] == pytest.approx(200)
+    assert result.external_grids["grid"][0] == pytest.approx(-50)
+
+    model.dc_lines["cable"].in_service = False
+    result = model.power_flow()
+    assert result.converters["b"]["p"] == 0
+    assert any("does not run" in note for note in result.notes)
+
+
+def test_areas_hold_their_export(model):
+    model.areas.add("west")
+    model.areas.add("east", export=20)
+    for node in model.nodes.values():
+        node.area = "west"
+    model.nodes.add("far", kv=110, area="east")
+    model.generators.add("far", node="far", p=50, voltage=110)
+    model.lines.add("tie", **{"from": "bus 1"}, to="far", r=1, x=8)
+    before = model.power_flow()
+    assert before.areas["east"] == pytest.approx(50, abs=1e-3)
+
+    after = model.power_flow(control_areas=True)
+    assert after.areas["east"] == pytest.approx(20, abs=2e-3)
+    assert after.generators["far"][0] == pytest.approx(20, abs=2e-3)
+    assert model.generators["far"].p == 50
+
+    model.areas["east"].export = None
+    with pytest.raises(ValueError, match='missing for area "west"'):
+        model.power_flow(control_areas=True)

@@ -5,9 +5,9 @@ use std::f64::consts::PI;
 
 use num_complex::Complex;
 
-use super::balanced::{bus, check_power, ends_of, inject};
+use super::balanced::{bus, check_power, ends_of, inject, without_supply};
 use super::topology::{Branches, LegOf, Topology, grid_impedance};
-use super::{Flow, Model, ModelError, PowerFlow, Table, Voltage};
+use super::{DcGrid, Flow, Model, ModelError, PowerFlow, Table, Voltage};
 use crate::branch_flow::{Terminal, bus_voltages};
 use crate::network::{
     ShuntAdm3Ph, YBus, branch_calc_param, build_ybus_3ph, stamp_shunts_3ph, stamp_transformers_3ph,
@@ -31,6 +31,7 @@ pub struct PhaseNetwork {
     transformer_ends: Vec<[Option<(usize, Terminal)>; 2]>,
     transformer3_ends: Vec<[Option<(usize, Terminal)>; 3]>,
     grid_branch: Vec<Option<usize>>,
+    dc: DcGrid,
 }
 
 /// One bus's three phases, at no load.
@@ -84,6 +85,27 @@ impl PhaseNetwork {
             for (k, s) in by_phase(g.p, g.q, base).into_iter().enumerate() {
                 check_power("generator", id, s)?;
                 inject(&mut buses[3 * at + k], s, g.kind);
+            }
+        }
+
+        let dc = DcGrid::new(model)?;
+        for ((id, c), point) in model.converters.iter().zip(&dc.converters) {
+            let at = topology.bus(model, "converter", id, &c.node)?;
+            let (Some(at), Some(point)) = (at, point) else {
+                continue;
+            };
+            if c.voltage.is_some() && point.runs {
+                return Err(ModelError::Unsupported(format!(
+                    "converter \"{id}\" holds a voltage, which a three-phase power flow has no rule \
+                     for. Set its voltage to none for a fixed reactive power"
+                )));
+            }
+            for (k, s) in by_phase(point.p.into(), point.q.into(), base)
+                .into_iter()
+                .enumerate()
+            {
+                check_power("converter", id, s)?;
+                inject(&mut buses[3 * at + k], -s, ZipKind::ConstPower);
             }
         }
 
@@ -180,7 +202,7 @@ impl PhaseNetwork {
                     ]
                 }
                 LegOf::Three(k, w) => {
-                    transformer3_ends[k][w] = leg.ends[0].then_some((flat, Terminal::From))
+                    transformer3_ends[k][w] = leg.ends[1].then_some((flat, Terminal::To))
                 }
             }
             // `sn` and `uk` only size the weak tie to ground that a side without a zero-sequence
@@ -241,6 +263,7 @@ impl PhaseNetwork {
             transformer_ends,
             transformer3_ends,
             grid_branch,
+            dc,
         })
     }
 
@@ -254,7 +277,9 @@ impl PhaseNetwork {
 
     /// Solves the power flow. `model` is the one the network was made from, unchanged.
     pub(super) fn solve(&self, model: &Model) -> Result<PowerFlow<[f64; 3]>, ModelError> {
-        let report = run_power_flow_analysis_from_ybus(self.buses.clone(), self.ybus());
+        let mut start = self.buses.clone();
+        without_supply(&mut start, &self.ybus().finish());
+        let report = run_power_flow_analysis_from_ybus(start, self.ybus());
         let buses = &report.buses;
         let base = model.base_mva / 3.0;
 
@@ -269,13 +294,14 @@ impl PhaseNetwork {
         let mut voltages = Table::default();
         for ((id, node), at) in model.nodes.iter().zip(&self.topology.bus_of_node) {
             if let Some(at) = at.filter(|&at| supplied[3 * at]) {
+                let kv = self.topology.kv[at];
                 let phases = &buses[3 * at..3 * at + 3];
                 let of = |f: &dyn Fn(&Bus) -> f64| [0, 1, 2].map(|k| f(&phases[k]));
                 voltages.insert(
                     id,
                     Voltage {
-                        pu: of(&|b| b.voltage_mag),
-                        kv: of(&|b| b.voltage_mag * node.kv),
+                        pu: of(&|b| b.voltage_mag * (kv / node.kv)),
+                        kv: of(&|b| b.voltage_mag * kv),
                         // Within ±180: a phase's angle is the solver's plus a third of a turn.
                         angle: of(&|b| {
                             let turn = b.voltage_ang.to_degrees();
@@ -377,7 +403,12 @@ impl PhaseNetwork {
             transformers3: ends_of(&model.transformers3, &self.transformer3_ends, flow),
             generators,
             external_grids,
-            notes: Vec::new(),
+            converters: self.dc.flows(model, |total| [total / 3.0; 3]),
+            dc_voltages: self.dc.voltages(model),
+            dc_lines: self.dc.currents(model),
+            areas: Table::default(),
+            taps: Vec::new(),
+            notes: [&*self.topology.notes, &*self.dc.notes].concat(),
         })
     }
 }

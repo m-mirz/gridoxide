@@ -113,6 +113,8 @@ pub struct Node {
     /// The angle held here, degrees, where this node is the angle reference. It is one while a
     /// generator that holds its voltage is in service at it.
     pub reference: Option<f64>,
+    /// The [`Area`] it is in, by id. A node where areas meet may be in none.
+    pub area: Option<String>,
     /// Out of service, the node and what is connected to it take no part.
     #[serde(default = "yes")]
     pub in_service: bool,
@@ -126,9 +128,20 @@ impl Node {
             v_min: None,
             v_max: None,
             reference: None,
+            area: None,
             in_service: true,
         }
     }
+}
+
+/// A control area: the nodes that name it, and what it has agreed to export.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Area {
+    pub name: Option<String>,
+    /// The active power that is to leave it, MW, negative for an import. It stays a plan unless an
+    /// analysis is asked to hold it: see [`Model::area_interchange`](super::Model::area_interchange).
+    pub export: Option<f64>,
 }
 
 /// A connection between two nodes without impedance.
@@ -174,6 +187,9 @@ pub struct Line {
     pub zero: Option<ZeroSequence>,
     /// Apparent power allowed at either end, MVA.
     pub rating_mva: Option<f64>,
+    /// Current allowed at each end for good, A. Where `rating_mva` is given too, both hold.
+    #[serde(default)]
+    pub rating_a: [Option<f64>; 2],
     /// Limits on the angle at `from` less the one at `to`, degrees.
     pub angle_min: Option<f64>,
     pub angle_max: Option<f64>,
@@ -204,11 +220,60 @@ impl Winding {
     }
 }
 
-/// Changes a winding's voltage in equal steps.
+/// What a tap changer does at one position.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct TapStep {
+    /// The winding's voltage over its rated one.
+    pub ratio: f64,
+    /// How far the winding's voltage is turned ahead, degrees.
+    #[serde(default)]
+    pub angle: f64,
+    /// The reactance at this position, ohm, instead of the transformer's `x`.
+    pub x: Option<f64>,
+}
+
+/// What a tap changer moves to hold. Its position stays where it is unless an analysis is asked to
+/// move it: see [`PowerFlowOptions::control_taps`](crate::PowerFlowOptions::control_taps).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "holds", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TapControl {
+    /// The voltage of a node, kV, which need not be one of the transformer's.
+    Voltage {
+        node: String,
+        target: f64,
+        /// How wide the band around the target is that is good enough: half of it to each side.
+        deadband: f64,
+        #[serde(default = "yes")]
+        enabled: bool,
+    },
+    /// The active power into a line or transformer, MW.
+    ActivePower {
+        branch: String,
+        /// The end it is measured at: 0 is `from`, 1 is `to`; of three windings, which one.
+        end: usize,
+        target: f64,
+        deadband: f64,
+        #[serde(default = "yes")]
+        enabled: bool,
+    },
+}
+
+impl TapControl {
+    pub fn enabled(&self) -> bool {
+        match self {
+            TapControl::Voltage { enabled, .. } | TapControl::ActivePower { enabled, .. } => {
+                *enabled
+            }
+        }
+    }
+}
+
+/// Changes a winding's voltage, in equal steps or as a table says.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TapChanger {
-    /// The winding it is on: 0 is `from`, 1 is `to`.
+    /// The winding it is on: 0 is `from`, 1 is `to`. Of three windings, which one, from 0.
     pub winding: usize,
     pub position: i32,
     pub low: i32,
@@ -216,7 +281,37 @@ pub struct TapChanger {
     /// The position at which the winding has its rated voltage.
     pub neutral: i32,
     /// What a step adds to the winding's voltage, kV.
+    #[serde(default)]
     pub step_kv: f64,
+    /// Each position from `low` to `high`, where the steps are not equal or turn the voltage.
+    /// `step_kv` is not read then.
+    pub table: Option<Vec<TapStep>>,
+    pub control: Option<TapControl>,
+}
+
+impl TapChanger {
+    /// The lowest and the highest position.
+    pub fn range(&self) -> (i32, i32) {
+        (self.low.min(self.high), self.low.max(self.high))
+    }
+
+    /// What it does at a position, or at the nearest one it has, to a winding of this rated
+    /// voltage. `None` where the table does not have one step per position.
+    pub fn step(&self, position: i32, rated_kv: f64) -> Option<TapStep> {
+        let (low, high) = self.range();
+        let position = position.clamp(low, high);
+        match &self.table {
+            None => Some(TapStep {
+                ratio: 1.0 + f64::from(position - self.neutral) * self.step_kv / rated_kv,
+                angle: 0.0,
+                x: None,
+            }),
+            Some(table) if table.len() as i64 == i64::from(high) - i64::from(low) + 1 => {
+                Some(table[(position - low) as usize])
+            }
+            Some(_) => None,
+        }
+    }
 }
 
 /// A two-winding transformer: an ideal one at `from`, then the impedance, with half of the shunt
@@ -246,26 +341,16 @@ pub struct Transformer {
     pub windings: Option<[Winding; 2]>,
     /// Apparent power allowed at either end, MVA.
     pub rating_mva: Option<f64>,
+    /// Current allowed at each end for good, A. Where `rating_mva` is given too, both hold.
+    #[serde(default)]
+    pub rating_a: [Option<f64>; 2],
     /// Limits on the angle at `from` less the one at `to`, degrees.
     pub angle_min: Option<f64>,
     pub angle_max: Option<f64>,
 }
 
-impl Transformer {
-    /// The windings' voltages at the present tap position, kV.
-    pub fn winding_kv(&self) -> [f64; 2] {
-        let mut kv = self.rated_kv;
-        if let Some(tap) = self.tap {
-            let (low, high) = (tap.low.min(tap.high), tap.low.max(tap.high));
-            let steps = tap.position.clamp(low, high) - tap.neutral;
-            kv[tap.winding.min(1)] += steps as f64 * tap.step_kv;
-        }
-        kv
-    }
-}
-
-/// A three-winding transformer, as a star: an impedance from each winding to a common point, and
-/// the shunt admittance on the first winding's.
+/// A three-winding transformer, as a star: an impedance from each winding to a common point, with
+/// half of the winding's shunt admittance at each of its ends, then an ideal transformer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Transformer3 {
@@ -273,20 +358,26 @@ pub struct Transformer3 {
     pub nodes: [String; 3],
     #[serde(default)]
     pub in_service: Ends<3>,
-    /// The windings' voltages, kV.
+    /// The windings' rated voltages, kV.
     pub rated_kv: [f64; 3],
-    /// Ohm, seen from the first winding. One of them may be negative.
+    /// Ohm, each seen from its own winding. One of them may be negative.
     pub r: [f64; 3],
     pub x: [f64; 3],
-    /// Siemens, seen from the first winding.
+    /// Siemens, each seen from its own winding.
     #[serde(default)]
-    pub g: f64,
+    pub g: [f64; 3],
     #[serde(default)]
-    pub b: f64,
+    pub b: [f64; 3],
     /// How far the first winding's voltage leads the second's and the third's, degrees.
     #[serde(default)]
     pub shift: [f64; 2],
+    /// At most one per winding.
+    #[serde(default)]
+    pub taps: Vec<TapChanger>,
     pub windings: Option<[Winding; 3]>,
+    /// Current allowed at each winding for good, A.
+    #[serde(default)]
+    pub rating_a: [Option<f64>; 3],
 }
 
 fn constant_power() -> ZipKind {
@@ -322,9 +413,10 @@ pub struct Generator {
     pub p: Power,
     #[serde(default)]
     pub q: Power,
-    /// The voltage it holds at its node, kV, with the reactive power that takes. `None`: it feeds
-    /// in `q`.
+    /// The voltage it holds, kV, with the reactive power that takes. `None`: it feeds in `q`.
     pub voltage: Option<f64>,
+    /// The node whose voltage it holds, where that is not its own.
+    pub voltage_node: Option<String>,
     pub p_min: Option<f64>,
     pub p_max: Option<f64>,
     pub q_min: Option<f64>,
@@ -383,4 +475,73 @@ pub struct Shunt {
     pub b: f64,
     /// Conductance and susceptance in the zero sequence.
     pub zero: Option<[f64; 2]>,
+}
+
+/// A place DC equipment connects to: one pole, or the neutral between two.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DcNode {
+    pub name: Option<String>,
+    /// The resistance of its connection to earth, ohm. 0 is a solid one, `None` is none.
+    pub ground: Option<f64>,
+}
+
+/// A DC line, cable or smoothing reactor, by its resistance. One without is a closed DC switch.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DcLine {
+    pub name: Option<String>,
+    pub from: String,
+    pub to: String,
+    #[serde(default = "yes")]
+    pub in_service: bool,
+    /// Ohm.
+    pub r: f64,
+}
+
+/// What a converter holds with the power it moves between the AC and the DC side.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "holds", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ConverterControl {
+    /// The voltage between its DC nodes, kV. A DC grid needs one that does.
+    DcVoltage { target: f64 },
+    /// Its DC current, A, positive where it feeds the DC side.
+    DcCurrent { target: f64 },
+    /// The active power it draws from its AC node, MW, negative where it feeds in there.
+    Power { target: f64 },
+}
+
+/// A converter between an AC node and two DC nodes.
+///
+/// Its losses are `loss_idle + loss_linear·I + loss_quadratic·I²`, in MW, with the DC current in kA.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Converter {
+    pub name: Option<String>,
+    /// Its AC node.
+    pub node: String,
+    /// The positive one, then the one its current returns from.
+    pub dc_nodes: [String; 2],
+    #[serde(default = "yes")]
+    pub in_service: bool,
+    pub control: ConverterControl,
+    /// The reactive power it draws from its AC node, MVAr.
+    #[serde(default)]
+    pub q: f64,
+    /// The AC voltage it holds, kV, with the reactive power that takes. `None`: it draws `q`.
+    pub voltage: Option<f64>,
+    /// The node whose voltage it holds, where that is not its own.
+    pub voltage_node: Option<String>,
+    /// Limits on `q` where it holds a voltage.
+    pub q_min: Option<f64>,
+    pub q_max: Option<f64>,
+    /// Whether the AC voltage commutates its valves. It draws no `q` then while it has no current.
+    #[serde(default)]
+    pub line_commutated: bool,
+    #[serde(default)]
+    pub loss_idle: f64,
+    #[serde(default)]
+    pub loss_linear: f64,
+    #[serde(default)]
+    pub loss_quadratic: f64,
 }

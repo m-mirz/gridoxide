@@ -27,10 +27,50 @@ In Rust it is `gridoxide::model::Model`, and `gridoxide::load::model` reads a fi
 |---|---|
 | MATPOWER case, `.m` | the matrix and the bus number or 1-based row: `bus 7`, `load 7`, `gen 3`, `branch 3` |
 | power-grid-model input, `.json` | the document's number, as text: `"4"` |
+| CGMES, a directory with the profiles | the mRID, as the files write it: `_0f074167-…` |
 
-Both are read with everything they say about the equipment, also what is out of service. What had to
+Each is read with everything it says about the equipment, also what is out of service. What had to
 be decided on the way is in `m.notes`. Of a power-grid-model input, sensors and faults are not read,
 and its capacitances are taken at 50 Hz.
+
+### CGMES
+
+The EQ and SSH profiles are needed. The SV names the angle reference, and the TP has the nodes where
+the EQ has no `ConnectivityNode`s.
+
+- **Nodes** are the `ConnectivityNode`s, joined by the switches as the SSH sets them. Opening a switch
+  in the model therefore splits a bus as it would in the grid. Without `ConnectivityNode`s they are
+  the `TopologicalNode`s, and a switch inside one changes nothing.
+- **Loads** are the `EnergyConsumer`s, `AsynchronousMachine`s and `EquivalentInjection`s.
+- **Generators** are the `SynchronousMachine`s, `PowerElectronicsConnection`s,
+  `ExternalNetworkInjection`s and `StaticVarCompensator`s, the last without active power.
+- **The angle reference** is the one the SV's `TopologicalIsland` names. Without an SV it is the
+  machine of the highest `referencePriority`.
+- **Merged models** name one reference each. Where they are connected, the one of the largest island is
+  kept, and the `EquivalentInjection`s that stood in for the neighbour at their boundary are out of
+  service.
+
+Names are in an element's `name`, since they need not be unique:
+
+```python
+by_name = {load.name: id for id, load in m.loads.items()}
+m.loads[by_name["Load A"]].p = 250
+```
+
+- **Limits** of machines come from their `GeneratingUnit`s and capability curves, those of nodes from
+  their `VoltageLimit`s or voltage levels, and those of branches from their permanent
+  `CurrentLimit`s. Temporary ones are not read.
+- **Costs** and angle limits come from a [`.gridox.json` file](../cgmes/gridox_json.md) in the
+  directory, as CGMES has no place for them.
+
+- **Areas** are the `ControlArea`s. CGMES says where one ends, by its `TieFlow`s, and the nodes that
+  are connected up to there are in it. One without any `TieFlow` is left out.
+- **HVDC** is read as [DC equipment](#hvdc): the `DCNode`s, the lines and switches between them, and
+  the `VsConverter`s and `CsConverter`s. A converter draws the `q` the SSH states, unless it holds a
+  voltage. One with a droop control, which the model does not have, keeps its stated power, and
+  `notes` names it.
+
+Not read yet: the zero sequence.
 
 A model depends on no format. One can also be built from nothing: `Model()`, then
 `m.nodes.add("a", kv=10)` and so on.
@@ -38,8 +78,9 @@ A model depends on no format. One can also be built from nothing: `Model()`, the
 ## Equipment
 
 `nodes`, `switches`, `lines`, `transformers`, `transformers3` (three windings), `loads`, `generators`,
-`external_grids` and `shunts` hold the elements by id. They work as a `dict` does, with `add(id, ...)`
-to add an element and `del` to remove one. `print(m.loads["load 9"])` shows an element's fields.
+`external_grids`, `shunts`, `dc_nodes`, `dc_lines`, `converters` and `areas` hold the elements by id.
+They work as a `dict` does, with `add(id, ...)` to add an element and `del` to remove one.
+`print(m.loads["load 9"])` shows an element's fields.
 
 Values are physical: MW and MVAr, kV line to line, ohm, siemens, degrees. A MATPOWER bus without a
 nominal voltage is taken to be at 1 kV, so its voltages read as per unit.
@@ -47,8 +88,14 @@ nominal voltage is taken to be at 1 kV, so its voltages read as per unit.
 - **A node** is a place equipment connects to. Nodes joined by closed switches are one bus.
 - **`in_service`** of a branch is `True` or `False`, or one of them per end. A line open at one end
   still draws its charging current at the other.
-- **A generator's `voltage`** is what it holds at its node, with the reactive power that takes.
-  `None` means it feeds in `q`.
+- **A generator's `voltage`** is what it holds, with the reactive power that takes. `None` means it
+  feeds in `q`. It holds its own node's, or that of `voltage_node`.
+- **A tap changer** adds `step_kv` to its winding's voltage per position. Where the steps are not
+  equal or turn the voltage, `table` has a `ratio`, an `angle` and, where it changes, the reactance `x`
+  for each position from `low` to `high`.
+- **Nodes joined by lines** are solved on one voltage base, also where their nominal voltages differ,
+  as 380 and 400 kV do at a border: a line has no ratio, so 1.0 per unit has to be the same kV at both
+  its ends. Results are per unit of each node's own nominal voltage.
 - **The angle reference** is a node whose `reference` has an angle, while a generator there holds its
   voltage, or an external grid.
 - **An external grid** is a fixed voltage behind the impedance its `short_circuit_mva` gives, or at
@@ -82,33 +129,121 @@ An element without it is named in an error. No value is assumed, as the result w
 zero-sequence reactance of an overhead line is typically two to four times the positive-sequence one,
 and that of a cable can differ more. MATPOWER cases have no zero sequence.
 
-A generator that holds a voltage is refused in a three-phase power flow, since nothing says which
-phases' voltage it holds or how its reactive power divides over them.
+A generator or converter that holds a voltage is refused in a three-phase power flow, since nothing
+says which phases' voltage it holds or how its reactive power divides over them.
+
+## Tap changers that hold something
+
+A tap changer's `control` says what it is there to hold, the voltage of a node in kV or the active
+power into a line or transformer in MW:
+
+```python
+t.tap = {**t.tap, "control": {"holds": "voltage", "node": "b", "target": 20.5, "deadband": 0.3}}
+t.tap = {**t.tap, "control": {"holds": "active_power", "branch": "line 4", "end": 0,
+                              "target": 100, "deadband": 10}}
+
+result = m.power_flow(control_taps=True)
+result.taps     # [{"transformer": "t", "winding": 0, "before": 0, "position": 4, "outcome": ...}]
+```
+
+Without `control_taps` every tap changer stays at its position. With it, they move in whole steps until
+what they hold is within half the `deadband` of the `target`, or as close as their steps and range
+allow: the `outcome` says which. A deadband narrower than a step may have no position within it. The
+model keeps its own positions.
+
+## HVDC
+
+A converter is between an AC node and two DC nodes, the positive one first. The second is where its
+current returns from: earth, a neutral, or the negative pole.
+
+```python
+m.dc_nodes.add("a+")
+m.dc_nodes.add("b+")
+m.dc_nodes.add("earth", ground=0)                   # ohm; without it a node has no connection to earth
+m.dc_lines.add("cable", **{"from": "a+"}, to="b+", r=2)
+m.converters.add("a", node="1", dc_nodes=["a+", "earth"], control={"holds": "dc_voltage", "target": 200})
+m.converters.add("b", node="2", dc_nodes=["b+", "earth"], control={"holds": "power", "target": -50})
+```
+
+A converter's `control` says what it holds with its active power:
+
+- `dc_voltage`: the voltage between its DC nodes, kV. Every DC grid needs a converter that does.
+- `power`: what it draws from its AC node, MW. It is negative where the converter feeds in.
+- `dc_current`: its DC current, A. It is positive where it feeds the DC side.
+
+It draws `q` from its AC node, or holds the `voltage` there with it, as a generator does. With the DC
+current \\(I\\) in kA, its losses in MW are
+
+\\[ P_\text{loss} = \texttt{loss\_idle} + \texttt{loss\_linear} \, |I| + \texttt{loss\_quadratic} \, I^2 \\]
+
+The DC side is solved as one circuit, with the return path in it. In a bipole, the neutral carries the
+difference between the poles' currents. With one pole out, it carries all of the other's, and its
+voltage drop is added to that of the line. Where nothing is earthed, only the voltages between the
+nodes are determined, and the poles are given as far above earth as below.
+
+None of what a converter holds depends on the AC voltages, so the DC side is solved first, and each
+converter is then a fixed power in the AC grid. It cannot be the angle reference there: AC grids that
+only a DC link joins need one each.
+
+A converter that holds power or a current does not run if no other holds the voltage on its DC side,
+as when the line to it is out. `notes` names it, and it draws nothing. One whose AC node has no supply
+does not stop, which `notes` says too: take it out of service if it should.
+
+## Control areas
+
+A node's `area` names the area it is in. An area's `export` is the active power it has agreed to send
+out, negative for an import:
+
+```python
+m.areas.add("west")
+m.areas.add("east", export=-10)
+m.nodes["n1"].area = "west"
+
+m.power_flow().areas                        # {"west": 31.2, "east": 29.9}: what they do export
+result = m.power_flow(control_areas=True)   # moves the generators until each has its export
+```
+
+An area's export is the power into its lines and transformers to elsewhere, measured at its own side,
+and what its converters draw for DC links to other areas. With `control_areas`, its generators share
+what there is to move by their output, and `result.generators` has where they ended. They may pass
+their limits, which `notes` says.
+
+Not every area can have its export, as the losses between them belong to none. The one with the angle
+reference takes what is left. One without an `export` keeps its generators as they are, unless it has
+the angle reference. See [Area Interchange](../powerflow/area_interchange.md) for the method.
 
 ## Results
 
 A power flow's results are dicts by id: `v_pu`, `v_kv` and `angle` by node; `lines` and `transformers`
-with `(p, q)` into the branch at each end; `generators` and `external_grids` with `(p, q)` fed in.
+with `(p, q)` into the branch at each end; `generators` and `external_grids` with `(p, q)` fed in;
+`converters` with the `p` and `q` drawn from the AC node, `dc_kv`, `dc_current` and `loss`;
+`dc_voltages` to earth and the currents of `dc_lines`; `areas` with their export.
 `unsupplied` lists the nodes in service that have no connection to a source.
 
-Generators that hold one bus's voltage together share its reactive power in proportion to their
-ranges, and the first one at the reference takes up the active power that balances the grid. These are
-MATPOWER's rules.
+Generators and converters that hold one bus's voltage together share its reactive power in proportion to
+their ranges, and the first generator at the reference takes up the active power that balances the grid.
+These are MATPOWER's rules.
 
 ## Optimal power flow
 
 `m.optimal_power_flow()` finds the cheapest dispatch within the limits in the model: `p_min` to
-`q_max` of the generators, `v_min` and `v_max` of the nodes, `rating_mva`, `angle_min` and `angle_max`
-of the branches. Every generator in service needs its limits and a `cost`, per hour over its output in
-MW:
+`q_max` of the generators, `v_min` and `v_max` of the nodes, `rating_mva` or `rating_a`, `angle_min`
+and `angle_max` of the branches. `rating_a` is the current allowed at each end. A generator with a
+`cost`, per hour over its output in MW, is dispatched between `p_min` and `p_max`, which it has to have:
 
 ```python
 g.cost = {"model": "polynomial", "coefficients": [0, 20, 0.01]}      # 20 p + 0.01 p²
 g.cost = {"model": "piecewise_linear", "points": [[0, 0], [50, 900], [100, 2100]]}
 ```
 
-Nodes without voltage limits are kept within 0.9 and 1.1 per unit, which `notes` then says. The grid
-has to be in one piece, with one angle reference and no external grid. See
+One without a cost keeps its active power, and its reactive power is free within its limits if it holds
+a voltage. At least one needs a cost, as any dispatch would be the cheapest otherwise. Nodes without
+voltage limits are kept within 0.9 and 1.1 per unit. The result's `notes` say where either was so.
+
+Converters move the active power they do in a power flow.
+
+Everything that feeds in or draws power has to be connected by AC, with one angle reference and no external
+grid. See
 [Optimal Power Flow](../opf/index.md) for the method.
 
 ## Changes and speed

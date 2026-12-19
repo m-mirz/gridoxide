@@ -230,6 +230,8 @@ pub struct OuterLoopReport {
     pub total_iterations: usize,
     /// Inner Newton solves run, including the first one.
     pub solves: usize,
+    /// Newton iterations, over all of those solves.
+    pub newton_iterations: usize,
     /// True when every loop reported `Stable` on the final pass. False when
     /// the budget ran out, a loop failed, or an inner solve stopped
     /// converging.
@@ -334,7 +336,8 @@ pub fn solve_with_loops(
         }
     }
 
-    let mut reports = solver.solve(ctx.buses, ctx.ybus, tol, max_iter);
+    let (mut reports, stats) = solver.solve_with_stats(ctx.buses, ctx.ybus, tol, max_iter);
+    let mut newton_iterations = stats.iterations();
     let mut solves = 1usize;
     let mut total = 0usize;
     let mut budget_exhausted = false;
@@ -345,6 +348,7 @@ pub fn solve_with_loops(
                   statuses: &[OuterLoopStatus],
                   total: usize,
                   solves: usize,
+                  newton_iterations: usize,
                   converged: bool,
                   budget_exhausted: bool| {
         let report = OuterLoopReport {
@@ -359,6 +363,7 @@ pub fn solve_with_loops(
                 .collect(),
             total_iterations: total,
             solves,
+            newton_iterations,
             converged,
             budget_exhausted,
         };
@@ -367,7 +372,17 @@ pub fn solve_with_loops(
 
     if loops.is_empty() || !settled(&reports) {
         let ok = settled(&reports);
-        return finish(reports, loops, &counts, &statuses, total, solves, ok, false);
+        return finish(
+            reports,
+            loops,
+            &counts,
+            &statuses,
+            total,
+            solves,
+            newton_iterations,
+            ok,
+            false,
+        );
     }
 
     // Index of the loop that most recently reported `Unstable`. Reaching it
@@ -415,7 +430,10 @@ pub fn solve_with_loops(
                                 solver.invalidate_admittances();
                             }
                         }
-                        reports = solver.solve(ctx.buses, ctx.ybus, tol, max_iter);
+                        let stats;
+                        (reports, stats) =
+                            solver.solve_with_stats(ctx.buses, ctx.ybus, tol, max_iter);
+                        newton_iterations += stats.iterations();
                         solves += 1;
                         counts[i] += 1;
                         total += 1;
@@ -450,6 +468,7 @@ pub fn solve_with_loops(
         &statuses,
         total,
         solves,
+        newton_iterations,
         converged,
         budget_exhausted,
     )

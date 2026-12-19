@@ -12,7 +12,8 @@ use pyo3::types::{PyBool, PyDict, PyList, PyMapping, PyMappingProxy, PyString, P
 use serde_json::Value;
 
 use crate::PowerFlowOptions;
-use crate::model::{Flow, Model, ModelError, PowerFlow, Table, Voltage};
+use crate::model::{Flow, Model, ModelError, PowerFlow, Table, TapResult, Voltage};
+use crate::outerloop::ControllerOutcome;
 
 type Shared = Arc<Mutex<Model>>;
 
@@ -33,6 +34,10 @@ enum Kind {
     Generators,
     ExternalGrids,
     Shunts,
+    DcNodes,
+    DcLines,
+    Converters,
+    Areas,
 }
 
 impl Kind {
@@ -48,6 +53,10 @@ impl Kind {
             Kind::Generators => "generator",
             Kind::ExternalGrids => "external grid",
             Kind::Shunts => "shunt",
+            Kind::DcNodes => "DC node",
+            Kind::DcLines => "DC line",
+            Kind::Converters => "converter",
+            Kind::Areas => "area",
         }
     }
 }
@@ -90,6 +99,22 @@ macro_rules! table {
             }
             Kind::Shunts => {
                 let $t = &mut $model.shunts;
+                $body
+            }
+            Kind::DcNodes => {
+                let $t = &mut $model.dc_nodes;
+                $body
+            }
+            Kind::DcLines => {
+                let $t = &mut $model.dc_lines;
+                $body
+            }
+            Kind::Converters => {
+                let $t = &mut $model.converters;
+                $body
+            }
+            Kind::Areas => {
+                let $t = &mut $model.areas;
                 $body
             }
         }
@@ -337,7 +362,7 @@ impl PyElement {
 /// A grid as its equipment: load it once, change it, and analyse it in several ways.
 ///
 /// `nodes`, `switches`, `lines`, `transformers`, `transformers3`, `loads`, `generators`,
-/// `external_grids` and `shunts` hold the elements by id. Powers are in MW and MVAr, voltages in kV,
+/// `external_grids`, `shunts`, `dc_nodes`, `dc_lines`, `converters` and `areas` hold the elements by id. Powers are in MW and MVAr, voltages in kV,
 /// impedances in ohm, admittances in siemens, angles in degrees.
 ///
 ///     m = gridoxide.Model.load("case14.m")
@@ -375,7 +400,8 @@ impl PyModel {
         Model::new(base_mva).into()
     }
 
-    /// Reads a grid from a MATPOWER case (`.m`) or a power-grid-model input document (`.json`).
+    /// Reads a grid from a MATPOWER case (`.m`), a power-grid-model input document (`.json`) or a
+    /// directory of CGMES profiles.
     #[staticmethod]
     fn load(py: Python<'_>, path: PathBuf) -> PyResult<Self> {
         py.detach(|| crate::load::model(&path))
@@ -458,23 +484,60 @@ impl PyModel {
         self.table(Kind::Shunts)
     }
 
+    #[getter]
+    fn dc_nodes(&self) -> PyTable {
+        self.table(Kind::DcNodes)
+    }
+
+    #[getter]
+    fn dc_lines(&self) -> PyTable {
+        self.table(Kind::DcLines)
+    }
+
+    /// Converters between an AC node and two DC nodes.
+    #[getter]
+    fn converters(&self) -> PyTable {
+        self.table(Kind::Converters)
+    }
+
+    /// Control areas. A node names the one it is in.
+    #[getter]
+    fn areas(&self) -> PyTable {
+        self.table(Kind::Areas)
+    }
+
     /// Solves the power flow, balanced or, with `three_phase=True`, of phases a, b and c.
     ///
     /// `enforce_q_limits`, `tol` (per unit) and `max_iter` are for the balanced one. Raises
     /// `RuntimeError` if it does not converge, and `ValueError` for a model it cannot take.
-    #[pyo3(signature = (three_phase=false, *, enforce_q_limits=None, tol=None, max_iter=None))]
+    ///
+    /// `control_taps=True` moves the tap changers that have a `control` to hold what it says. The
+    /// model keeps its positions; those found are in the result's `taps`.
+    ///
+    /// `control_areas=True` moves the generators until each area has the `export` it is to, but for
+    /// the one with the angle reference. The result's `generators` have what that took.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (three_phase=false, *, enforce_q_limits=None, control_taps=false, control_areas=false, tol=None, max_iter=None))]
     fn power_flow(
         &self,
         py: Python<'_>,
         three_phase: bool,
         enforce_q_limits: Option<bool>,
+        control_taps: bool,
+        control_areas: bool,
         tol: Option<f64>,
         max_iter: Option<usize>,
     ) -> PyResult<PyPowerFlow> {
         if three_phase {
-            if enforce_q_limits.is_some() || tol.is_some() || max_iter.is_some() {
+            if enforce_q_limits.is_some()
+                || control_taps
+                || control_areas
+                || tol.is_some()
+                || max_iter.is_some()
+            {
                 return Err(PyValueError::new_err(
-                    "enforce_q_limits, tol and max_iter are for a balanced power flow",
+                    "enforce_q_limits, control_taps, control_areas, tol and max_iter are for a \
+                     balanced power flow",
                 ));
             }
             let result = py.detach(|| lock(&self.model).power_flow_3ph());
@@ -482,6 +545,18 @@ impl PyModel {
         }
         let mut options = PowerFlowOptions::default();
         options.enforce_q_limits = enforce_q_limits.unwrap_or(options.enforce_q_limits);
+        options.control_taps = control_taps;
+        if control_areas {
+            options.area_interchange = Some(
+                lock(&self.model)
+                    .area_interchange()
+                    .map_err(analysis_error)?,
+            );
+        }
+        if control_taps || control_areas {
+            // A changer moves a few positions per pass, and may have 30 to go.
+            options.max_outer_iter = 60;
+        }
         options.tol = tol.unwrap_or(options.tol);
         options.max_iter = max_iter.unwrap_or(options.max_iter);
         let result = py.detach(|| lock(&self.model).power_flow(options));
@@ -583,6 +658,24 @@ fn voltage<T: Phased>(
     by_id(py, table, |py, v| of(v).to_py(py))
 }
 
+fn tap(py: Python<'_>, t: &TapResult) -> PyResult<Py<PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("transformer", &t.transformer)?;
+    dict.set_item("winding", t.winding)?;
+    dict.set_item("before", t.before)?;
+    dict.set_item("position", t.position)?;
+    let outcome = match t.outcome {
+        ControllerOutcome::InDeadband => "in_deadband",
+        ControllerOutcome::AtLimit => "at_limit",
+        ControllerOutcome::Closest => "closest",
+        ControllerOutcome::Insensitive => "insensitive",
+        ControllerOutcome::Hunting => "hunting",
+        ControllerOutcome::Unfinished => "unfinished",
+    };
+    dict.set_item("outcome", outcome)?;
+    Ok(dict.unbind())
+}
+
 /// A solved power flow, by the ids of the model. A value is a float, or of a three-phase power flow
 /// a tuple of phases a, b and c.
 #[pyclass(frozen, get_all, module = "gridoxide", name = "ModelPowerFlow")]
@@ -604,6 +697,21 @@ pub struct PyPowerFlow {
     /// Id to `(p, q)`: what it feeds in.
     generators: Py<PyDict>,
     external_grids: Py<PyDict>,
+    /// Id to a dict: the `p` and `q` the converter draws from its AC node, MW and MVAr, the voltage
+    /// between its DC nodes `dc_kv`, its `dc_current` in A, positive where it feeds the DC side, and
+    /// its `loss`, MW.
+    converters: Py<PyDict>,
+    /// DC node id to its voltage to earth, kV.
+    dc_voltages: Py<PyDict>,
+    /// DC line id to its current from `from` to `to`, A.
+    dc_lines: Py<PyDict>,
+    /// Area id to what it exports, MW.
+    areas: Py<PyDict>,
+    /// A dict for each tap changer that was to hold something: its `transformer` and `winding`, its
+    /// `position` and the one `before`, and the `outcome`: `"in_deadband"`, `"at_limit"`,
+    /// `"closest"` where no position comes closer, `"insensitive"` where it has no influence on
+    /// what it is to hold, `"hunting"` or `"unfinished"`.
+    taps: Vec<Py<PyDict>>,
     /// What was decided for the model where it left something open.
     notes: Vec<String>,
 }
@@ -633,6 +741,19 @@ impl PyPowerFlow {
             transformers3: flows(py, &r.transformers3)?,
             generators: by_id(py, &r.generators, flow)?,
             external_grids: by_id(py, &r.external_grids, flow)?,
+            converters: by_id(py, &r.converters, |py, c| {
+                let dict = PyDict::new(py);
+                dict.set_item("p", c.p.to_py(py)?)?;
+                dict.set_item("q", c.q.to_py(py)?)?;
+                dict.set_item("dc_kv", c.dc_kv)?;
+                dict.set_item("dc_current", c.dc_current)?;
+                dict.set_item("loss", c.loss)?;
+                Ok(dict.into_any())
+            })?,
+            dc_voltages: by_id(py, &r.dc_voltages, |py, v| v.to_py(py))?,
+            dc_lines: by_id(py, &r.dc_lines, |py, v| v.to_py(py))?,
+            areas: by_id(py, &r.areas, |py, v| v.to_py(py))?,
+            taps: r.taps.iter().map(|t| tap(py, t)).collect::<PyResult<_>>()?,
             notes: r.notes,
         })
     }
@@ -653,6 +774,8 @@ pub struct PyOptimalPowerFlow {
     angle: Py<PyDict>,
     /// Id to `(p, q)`: the output of each generator in service, MW and MVAr.
     generators: Py<PyDict>,
+    /// Id to `(p, q)`: what each converter in service draws from its AC node.
+    converters: Py<PyDict>,
     /// Node id to `(p, q)`: what one more MWh, and one more MVArh, there would cost.
     prices: Py<PyDict>,
     /// Id to `((p, q), (p, q))`: MW and MVAr into it at `from` and at `to`.
@@ -681,6 +804,7 @@ impl PyOptimalPowerFlow {
             v_kv: voltage(py, &r.voltages, |v| v.kv)?,
             angle: voltage(py, &r.voltages, |v| v.angle)?,
             generators: by_id(py, &r.generators, flow)?,
+            converters: by_id(py, &r.converters, flow)?,
             prices: by_id(py, &r.prices, flow)?,
             lines: flows(py, &r.lines)?,
             transformers: flows(py, &r.transformers)?,
