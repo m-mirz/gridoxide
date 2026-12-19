@@ -147,3 +147,21 @@ def test_three_phases_need_the_zero_sequence(model):
     model.shunts["shunt 3"].zero = [0, 0]
     result = model.power_flow(three_phase=True)
     assert result.v_kv["bus 1"] == pytest.approx((112, 112, 112))
+
+
+def test_a_cgmes_folder_is_a_model():
+    folder = Path(__file__).parents[2] / "tests/data/benchmark-grids/cgmes-dynamics/ieee14"
+    if not folder.exists():
+        pytest.skip("the benchmark-grids submodule is not there")
+    try:
+        m = gridoxide.Model.load(folder)
+    except ValueError as e:
+        if "a model is read from" in str(e):
+            pytest.skip("built without the cgmes feature")
+        raise
+    before = m.power_flow()
+    name = {load.name: id for id, load in m.loads.items()}
+    load = m.loads[next(iter(name.values()))]
+    load.in_service = False
+    after = m.power_flow()
+    assert after.v_pu[load.node] > before.v_pu[load.node]

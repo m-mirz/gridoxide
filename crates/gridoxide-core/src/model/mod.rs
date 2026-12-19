@@ -37,8 +37,8 @@ mod topology;
 
 pub use balanced::BalancedNetwork;
 pub use equipment::{
-    Ends, ExternalGrid, Generator, Line, Load, Node, Power, Shunt, Switch, TapChanger, Transformer,
-    Transformer3, Winding, ZeroSequence,
+    Ends, ExternalGrid, Generator, Line, Load, Node, Power, Shunt, Switch, TapChanger, TapStep,
+    Transformer, Transformer3, Winding, ZeroSequence,
 };
 pub use phases::PhaseNetwork;
 pub use result::{Flow, PowerFlow, Voltage};
@@ -181,6 +181,9 @@ impl Model {
 
     /// Solves the balanced power flow. A per-phase load or generator counts with its total.
     ///
+    /// Where a generator holds the voltage of another node, its reactive power is found for that,
+    /// whatever [`PowerFlowOptions::control_remote_voltage`] says.
+    ///
     /// A solve that does not converge is not an error: [`PowerFlow::converged`] says so.
     pub fn power_flow(&self, options: PowerFlowOptions) -> Result<PowerFlow<f64>, ModelError> {
         self.balanced()?.solve(self, options)
@@ -239,6 +242,7 @@ impl Generator {
             p: p.into(),
             q: q.into(),
             voltage: None,
+            voltage_node: None,
             p_min: None,
             p_max: None,
             q_min: None,

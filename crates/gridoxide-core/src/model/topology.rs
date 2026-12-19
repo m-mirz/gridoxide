@@ -3,7 +3,7 @@
 
 use num_complex::Complex;
 
-use super::{Ends, Model, ModelError, Node, Table, Transformer, Winding};
+use super::{Ends, Model, ModelError, Node, Table, TapChanger, Winding};
 use crate::topology::{UnionFind, ZERO_IMPEDANCE_THRESHOLD, clamp_branch_impedance, merge_groups};
 
 /// The buses of a model: its nodes in service, joined by its closed switches.
@@ -11,8 +11,11 @@ use crate::topology::{UnionFind, ZERO_IMPEDANCE_THRESHOLD, clamp_branch_impedanc
 pub struct Topology {
     /// The bus of each node, in the order of [`Model::nodes`]. `None` for a node out of service.
     pub bus_of_node: Vec<Option<usize>>,
-    /// Each bus's nominal voltage, kV.
+    /// The base of each bus's per-unit voltage, kV: its nominal one, or that of the buses lines
+    /// join it to.
     pub kv: Vec<f64>,
+    /// Where nodes joined by lines have different nominal voltages.
+    pub notes: Vec<String>,
 }
 
 fn invalid(kind: &str, id: &str, what: impl std::fmt::Display) -> ModelError {
@@ -44,14 +47,15 @@ impl Topology {
             if switch.open || !nodes[from].in_service || !nodes[to].in_service {
                 continue;
             }
-            if nodes[from].kv != nodes[to].kv {
+            // Neighbours name one voltage level differently, as 380 and 400 kV. More than that is
+            // a mistake.
+            const SAME_LEVEL: f64 = 1.25;
+            let (a, b) = (nodes[from].kv, nodes[to].kv);
+            if a.max(b) > SAME_LEVEL * a.min(b) {
                 return Err(invalid(
                     "switch",
                     id,
-                    format_args!(
-                        "it joins nodes of {} kV and {} kV",
-                        nodes[from].kv, nodes[to].kv
-                    ),
+                    format_args!("it joins nodes of {a} kV and {b} kV"),
                 ));
             }
             joined.union(from, to);
@@ -72,7 +76,59 @@ impl Topology {
                 })
             })
             .collect();
-        Ok(Self { bus_of_node, kv })
+        let mut topology = Self {
+            bus_of_node,
+            kv,
+            notes: Vec::new(),
+        };
+        topology.share_bases(model)?;
+        Ok(topology)
+    }
+
+    /// Gives buses joined by lines one nominal voltage: the one most of them have, of equals the
+    /// higher.
+    ///
+    /// A line has no ratio, so a voltage of 1.0 per unit has to be the same kV at both its ends.
+    /// Nodes do not promise that: one level is 380 kV in one country and 400 kV in the next, and a
+    /// line between them would start with a step of 5% that is not there. A base is a choice, so
+    /// moving it leaves the kV as they are, and a transformer's ratio follows its buses' bases.
+    ///
+    /// Lines out of service count too: whether one is open must not decide what per unit means.
+    fn share_bases(&mut self, model: &Model) -> Result<(), ModelError> {
+        let mut joined = UnionFind::new(self.kv.len());
+        for (id, line) in model.lines.iter() {
+            if let (Some(from), Some(to)) = (
+                self.bus(model, "line", id, &line.from)?,
+                self.bus(model, "line", id, &line.to)?,
+            ) {
+                joined.union(from, to);
+            }
+        }
+        let (groups, count) = merge_groups(self.kv.len(), &mut joined);
+        let mut tally: Vec<Vec<(f64, usize)>> = vec![Vec::new(); count];
+        for (&group, &kv) in groups.iter().zip(&self.kv) {
+            match tally[group].iter_mut().find(|(of, _)| *of == kv) {
+                Some((_, buses)) => *buses += 1,
+                None => tally[group].push((kv, 1)),
+            }
+        }
+        for of in &mut tally {
+            of.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.total_cmp(&a.0)));
+            if let [(kept, _), others @ ..] = of.as_slice()
+                && !others.is_empty()
+            {
+                for (kv, buses) in others {
+                    self.notes.push(format!(
+                        "lines join {buses} bus(es) of {kv} kV to ones of {kept} kV, which is the \
+                         base of their per-unit values"
+                    ));
+                }
+            }
+        }
+        for (kv, &group) in self.kv.iter_mut().zip(&groups) {
+            *kv = tally[group][0].0;
+        }
+        Ok(())
     }
 
     /// The bus an element is at; `None` if its node is out of service.
@@ -185,7 +241,7 @@ impl Branches {
             let from = topology.bus(model, "transformer", id, &t.from)?;
             let to = topology.bus(model, "transformer", id, &t.to)?;
             finite("transformer", id, &[t.r, t.x, t.g, t.b, t.shift])?;
-            let [u_from, u_to] = checked_kv(id, t)?;
+            let tapped = tapped("transformer", id, t.rated_kv, t.tap.as_slice())?;
             let (Some(from), Some(to), Ends([a, b])) = (from, to, t.in_service) else {
                 continue;
             };
@@ -199,9 +255,12 @@ impl Branches {
                 from,
                 to,
                 ends: [a, b],
-                y_series: one / pu(t.r, t.x, base),
+                y_series: one / pu(t.r, tapped[0].x.or(tapped[1].x).unwrap_or(t.x), base),
                 y_shunt: Complex::new(t.g, t.b) * base,
-                tap: Complex::from_polar((u_from * kv_to) / (u_to * kv_from), t.shift.to_radians()),
+                tap: Complex::from_polar(
+                    (tapped[0].kv * kv_to) / (tapped[1].kv * kv_from),
+                    (t.shift + tapped[0].angle - tapped[1].angle).to_radians(),
+                ),
                 windings: t.windings,
                 clock: clock(t.shift),
             });
@@ -214,37 +273,30 @@ impl Branches {
             for (bus, node) in at.iter_mut().zip(&t.nodes) {
                 *bus = topology.bus(model, kind, id, node)?;
             }
-            finite(kind, id, &[t.r, t.x, t.rated_kv].concat())?;
-            finite(kind, id, &[t.g, t.b, t.shift[0], t.shift[1]])?;
-            if let Some(kv) = t.rated_kv.iter().find(|kv| **kv <= 0.0) {
-                return Err(invalid(
-                    kind,
-                    id,
-                    format_args!("a winding is rated {kv} kV"),
-                ));
+            finite(kind, id, &[t.r, t.x, t.g, t.b].concat())?;
+            finite(kind, id, &t.shift)?;
+            let tapped = tapped(kind, id, t.rated_kv, &t.taps)?;
+            // A winding out of service leaves the other two coupled through the star point, so it
+            // is left out alone. One in service at a node out of service takes the rest with it.
+            if (0..3).any(|w| t.in_service.0[w] && at[w].is_none()) {
+                continue;
             }
-            let [Some(first), Some(_), Some(_)] = at else {
+            let Some(first) = (0..3).find(|&w| t.in_service.0[w]) else {
                 continue;
             };
-            if t.in_service == Ends::from(false) {
-                continue;
-            }
-            let kv_star = topology.kv[first];
-            let base = base_ohm(kv_star);
+            let kv_star = topology.kv[at[first].expect("checked above")];
             let star = topology.kv.len() + stars.len();
             stars.push(kv_star);
             for w in 0..3 {
-                let bus = at[w].expect("all three are in service");
-                // The star point has the first winding's voltage, so that leg has no ratio, shift
-                // or vector group of its own.
-                let (tap, shift) = if w == 0 {
-                    (1.0, 0.0)
-                } else {
-                    (
-                        (t.rated_kv[w] * kv_star) / (t.rated_kv[0] * topology.kv[bus]),
-                        -t.shift[w - 1],
-                    )
-                };
+                let Some(bus) = at[w] else { continue };
+                // The star point turns with the first winding, so that leg has no shift or vector
+                // group of its own.
+                let shift = if w == 0 { 0.0 } else { -t.shift[w - 1] };
+                let ratio = (tapped[w].kv * kv_star) / (t.rated_kv[first] * topology.kv[bus]);
+                // The impedance is at the winding's own end of the ideal transformer, and a leg has
+                // it at the star point.
+                let to_star = ratio * ratio;
+                let base = base_ohm(topology.kv[bus]);
                 // The connections decide the zero sequence of the legs after the first, which is
                 // always a path from its winding to the star point.
                 let windings = t.windings.map(|of| match w {
@@ -256,13 +308,9 @@ impl Branches {
                     from: bus,
                     to: star,
                     ends: [t.in_service.0[w], true],
-                    y_series: one / pu(t.r[w], t.x[w], base),
-                    y_shunt: if w == 0 {
-                        Complex::new(t.g, t.b) * base
-                    } else {
-                        Complex::new(0.0, 0.0)
-                    },
-                    tap: Complex::from_polar(tap, shift.to_radians()),
+                    y_series: to_star / pu(t.r[w], tapped[w].x.unwrap_or(t.x[w]), base),
+                    y_shunt: Complex::new(t.g[w], t.b[w]) * (base * to_star),
+                    tap: Complex::from_polar(ratio, (shift + tapped[w].angle).to_radians()),
                     windings,
                     clock: clock(shift),
                 });
@@ -272,25 +320,62 @@ impl Branches {
     }
 }
 
-fn checked_kv(id: &str, t: &Transformer) -> Result<[f64; 2], ModelError> {
-    if let Some(tap) = t.tap
-        && tap.winding > 1
-    {
+/// A winding at its tap changer's position.
+#[derive(Clone, Copy)]
+struct Tapped {
+    kv: f64,
+    angle: f64,
+    x: Option<f64>,
+}
+
+fn tapped<'a, const N: usize>(
+    kind: &str,
+    id: &str,
+    rated_kv: [f64; N],
+    changers: impl IntoIterator<Item = &'a TapChanger>,
+) -> Result<[Tapped; N], ModelError> {
+    if let Some(kv) = rated_kv.iter().find(|kv| !(**kv > 0.0 && kv.is_finite())) {
         return Err(invalid(
-            "transformer",
+            kind,
             id,
-            format_args!("its tap changer is on winding {}, not 0 or 1", tap.winding),
+            format_args!("a winding is rated {kv} kV"),
         ));
     }
-    let kv = t.winding_kv();
-    match kv.iter().find(|kv| !(**kv > 0.0 && kv.is_finite())) {
-        Some(kv) => Err(invalid(
-            "transformer",
-            id,
-            format_args!("a winding is at {kv} kV"),
-        )),
-        None => Ok(kv),
+    let mut windings = rated_kv.map(|kv| Tapped {
+        kv,
+        angle: 0.0,
+        x: None,
+    });
+    let mut has = [false; N];
+    for changer in changers {
+        let w = changer.winding;
+        if w >= N {
+            let what = format_args!(
+                "a tap changer is on winding {w}, counted from 0 to {}",
+                N - 1
+            );
+            return Err(invalid(kind, id, what));
+        }
+        if std::mem::replace(&mut has[w], true) {
+            let what = format_args!("winding {w} has two tap changers");
+            return Err(invalid(kind, id, what));
+        }
+        let Some(step) = changer.step(rated_kv[w]) else {
+            let what = "the tap changer's table does not have one step per position";
+            return Err(invalid(kind, id, what));
+        };
+        finite(kind, id, &[step.angle, step.x.unwrap_or(0.0)])?;
+        let kv = rated_kv[w] * step.ratio;
+        if !(kv > 0.0 && kv.is_finite()) {
+            return Err(invalid(kind, id, format_args!("a winding is at {kv} kV")));
+        }
+        windings[w] = Tapped {
+            kv,
+            angle: step.angle,
+            x: step.x,
+        };
     }
+    Ok(windings)
 }
 
 /// The impedance behind which an external grid's voltage is, in per unit; `None` for an ideal one.

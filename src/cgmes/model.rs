@@ -1,0 +1,999 @@
+//! A CGMES dataset as a [`Model`].
+//!
+//! The rules are those of [`super::cgmes_to_network_with`]; what differs is what they give: the
+//! equipment as the documents have it, so that any of it can be changed, and with it what is out
+//! of service.
+//!
+//! - **Nodes** are the `ConnectivityNode`s where the EQ has them, joined by the switches, so that
+//!   operating a switch changes the grid. Else they are the TP's `TopologicalNode`s.
+//! - **`EnergyConsumer`s, `AsynchronousMachine`s and `EquivalentInjection`s** are loads: what they
+//!   draw is stated, and nothing about them regulates.
+//! - **`SynchronousMachine`s, `PowerElectronicsConnection`s, `ExternalNetworkInjection`s and
+//!   `StaticVarCompensator`s** are generators. The last has no active power.
+//! - **The angle reference** is the one the SV's `TopologicalIsland` names, else the machine of the
+//!   highest `referencePriority`. [`Model`] wants a generator to hold its voltage. Where none does,
+//!   a generator there is given the SV's voltage to hold, or the nominal one without an SV; where
+//!   there is no generator either, an external grid holds it.
+//! - **IGMs merged at their boundary** bring a reference each, and one is kept: see
+//!   [`super::assemble_merged_references`].
+//! - **HVDC converters** are left out, which the notes say.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use super::*;
+use crate::model::{
+    Ends, ExternalGrid, Generator, Line, Load, Model, Node, Shunt, Switch, TapChanger, TapStep,
+    Topology, Transformer, Transformer3,
+};
+use crate::topology::UnionFind;
+
+/// The switching devices. A `Junction` joins what it is between for good.
+const SWITCHES: [&str; 10] = [
+    "Switch",
+    "Breaker",
+    "LoadBreakSwitch",
+    "DisconnectingCircuitBreaker",
+    "Disconnector",
+    "GroundDisconnector",
+    "Jumper",
+    "Cut",
+    "Fuse",
+    "Junction",
+];
+
+/// What feeds in or draws power and is not read.
+const LEFT_OUT: [&str; 4] = [
+    "StationSupply",
+    "EnergySource",
+    "VsConverter",
+    "CsConverter",
+];
+
+/// The equipment of `ds`, in physical units, its per-unit base 100 MVA.
+pub fn to_model(ds: &CimDataset, mode: CgmesTopologyMode) -> Result<Model, CgmesError> {
+    let terminals = Terminals::new(ds, mode)?;
+    let mut reader = Reader {
+        ds,
+        model: Model::new(100.0),
+        terminals,
+        without_node: 0,
+        droops: HashSet::new(),
+    };
+    reader.nodes();
+    reader.switches()?;
+    reader.loads()?;
+    reader.generators()?;
+    reader.lines()?;
+    reader.transformers()?;
+    reader.shunts()?;
+    reader.missing_voltages();
+    reader.references()?;
+
+    let mut model = reader.model;
+    if reader.without_node > 0 {
+        model.notes.push(format!(
+            "{} element(s) with a terminal at no node are left out",
+            reader.without_node
+        ));
+    }
+    for class in LEFT_OUT {
+        let count = by_type(ds, class).len();
+        if count > 0 {
+            model.notes.push(format!(
+                "{count} {class}(s) are left out: they are not read yet"
+            ));
+        }
+    }
+    Ok(model)
+}
+
+fn name(e: &Element) -> Option<String> {
+    let name = e.get_str("IdentifiedObject.name")?.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+fn base_kv(ds: &CimDataset, base: Option<&str>) -> Option<f64> {
+    get(ds, base?, "BaseVoltage")?.get_f64("BaseVoltage.nominalVoltage")
+}
+
+struct Terminals<'a> {
+    /// Each node, and its `TopologicalNode` where it is not one itself.
+    nodes: Vec<(String, Option<String>)>,
+    node_of: HashMap<&'a str, String>,
+    /// By equipment, by `sequenceNumber`.
+    of: HashMap<&'a str, Vec<&'a str>>,
+    connected: HashMap<&'a str, bool>,
+}
+
+impl<'a> Terminals<'a> {
+    fn new(ds: &'a CimDataset, mode: CgmesTopologyMode) -> Result<Self, CgmesError> {
+        let switched = mode.resolve(ds) == CgmesTopologyMode::NodeBreakerFromEq;
+        let mut tn_of_cn: HashMap<&str, &str> = HashMap::new();
+        for cn in by_type(ds, "ConnectivityNode") {
+            if let Some(tn) =
+                own(ds, cn, "ConnectivityNode")?.get_ref("ConnectivityNode.TopologicalNode")
+            {
+                tn_of_cn.insert(cn, tn);
+            }
+        }
+        let class = if switched {
+            "ConnectivityNode"
+        } else {
+            "TopologicalNode"
+        };
+        let mut nodes: Vec<(String, Option<String>)> = sorted_mrids(ds, class)
+            .into_iter()
+            .map(|id| {
+                let tn = switched.then(|| tn_of_cn.get(id.as_str())).flatten();
+                let tn = tn.map(|tn| tn.to_string());
+                (id, tn)
+            })
+            .collect();
+        if nodes.is_empty() {
+            return Err(CgmesError::NoTopologicalNodes);
+        }
+        let mut known: HashSet<String> = nodes.iter().map(|(id, _)| id.clone()).collect();
+
+        let mut node_of = HashMap::new();
+        let mut of: HashMap<&str, Vec<(i64, &str)>> = HashMap::new();
+        let mut connected = HashMap::new();
+        // Terminals at a `ConnectivityNode` the topology does not have.
+        let mut beyond: BTreeMap<&str, Vec<(&str, Option<&str>)>> = BTreeMap::new();
+        for id in by_type(ds, "Terminal") {
+            let t = own(ds, id, "Terminal")?;
+            let equipment = t.get_ref("Terminal.ConductingEquipment");
+            if let Some(equipment) = equipment {
+                let place = t.get_i64("ACDCTerminal.sequenceNumber").unwrap_or(1);
+                of.entry(equipment).or_default().push((place, id));
+            }
+            let in_service = equipment.and_then(|e| ds.entries.get(e)).is_none_or(|e| {
+                equipment_in_service(
+                    e.get_bool("Equipment.inService"),
+                    e.get_bool("Equipment.normallyInService"),
+                )
+            });
+            connected.insert(
+                id.as_str(),
+                in_service && t.get_bool("ACDCTerminal.connected").unwrap_or(true),
+            );
+            let cn = t.get_ref("Terminal.ConnectivityNode");
+            let node = if switched {
+                cn
+            } else {
+                t.get_ref("Terminal.TopologicalNode")
+                    .or_else(|| cn.and_then(|cn| tn_of_cn.get(cn).copied()))
+            };
+            match (node, cn) {
+                (Some(node), _) if known.contains(node) => {
+                    node_of.insert(id.as_str(), node.to_string());
+                }
+                (None, Some(cn)) => beyond.entry(cn).or_default().push((id, equipment)),
+                _ => {}
+            }
+        }
+        // One with an `EquivalentInjection` is where the model ends, and a node. Any other is in a
+        // part of a substation the topology leaves out.
+        for (cn, at) in beyond {
+            let boundary = at.iter().any(|(_, equipment)| {
+                equipment.is_some_and(|e| get(ds, e, "EquivalentInjection").is_some())
+            });
+            if boundary {
+                if known.insert(cn.to_string()) {
+                    nodes.push((cn.to_string(), None));
+                }
+                for (terminal, _) in at {
+                    node_of.insert(terminal, cn.to_string());
+                }
+            }
+        }
+        let of = of
+            .into_iter()
+            .map(|(equipment, mut terminals)| {
+                terminals.sort_by_key(|(place, _)| *place);
+                (equipment, terminals.into_iter().map(|(_, t)| t).collect())
+            })
+            .collect();
+        Ok(Self {
+            nodes,
+            node_of,
+            of,
+            connected,
+        })
+    }
+
+    fn is_connected(&self, terminal: &str) -> bool {
+        self.connected.get(terminal).copied().unwrap_or(true)
+    }
+
+    /// The node of an equipment's `which`-th terminal, and whether it is connected there.
+    fn at(&self, equipment: &str, which: usize) -> Option<(String, bool)> {
+        let terminal = *self.of.get(equipment)?.get(which)?;
+        let node = self.node_of.get(terminal)?.clone();
+        Some((node, self.is_connected(terminal)))
+    }
+
+    fn ends(&self, equipment: &str) -> Option<([String; 2], Ends<2>)> {
+        let (from, a) = self.at(equipment, 0)?;
+        let (to, b) = self.at(equipment, 1)?;
+        Some(([from, to], Ends([a, b])))
+    }
+}
+
+struct Reader<'a> {
+    ds: &'a CimDataset,
+    model: Model,
+    terminals: Terminals<'a>,
+    without_node: usize,
+    /// The compensators whose voltage droops below the one they are set to.
+    droops: HashSet<String>,
+}
+
+impl Reader<'_> {
+    fn nodes(&mut self) {
+        let ds = self.ds;
+        for (id, tn) in &self.terminals.nodes {
+            let volts = connectivity_node_voltage(ds, id)
+                .or_else(|| topological_node_voltage(ds, tn.as_deref().unwrap_or(id)));
+            // Not a number until `missing_voltages`.
+            let mut node = Node::new(volts.map_or(f64::NAN, |v| v / 1e3));
+            node.name = ds.entries.get(id).and_then(name);
+            self.model.nodes.insert(id.as_str(), node);
+        }
+    }
+
+    fn switches(&mut self) -> Result<(), CgmesError> {
+        for class in SWITCHES {
+            for id in sorted_mrids(self.ds, class) {
+                let e = own(self.ds, &id, class)?;
+                let Some(([from, to], _)) = self.terminals.ends(&id) else {
+                    self.without_node += 1;
+                    continue;
+                };
+                // Both at one `TopologicalNode`, which is joined whatever the switch does.
+                if from == to {
+                    continue;
+                }
+                let in_service = equipment_in_service(
+                    e.get_bool("Equipment.inService"),
+                    e.get_bool("Equipment.normallyInService"),
+                );
+                let switch = Switch {
+                    name: name(e),
+                    from,
+                    to,
+                    open: !in_service || e.get_bool("Switch.open").unwrap_or(false),
+                };
+                self.model.switches.insert(id, switch);
+            }
+        }
+        Ok(())
+    }
+
+    fn loads(&mut self) -> Result<(), CgmesError> {
+        for (class, p, q) in [
+            ("EnergyConsumer", "EnergyConsumer.p", "EnergyConsumer.q"),
+            ("ConformLoad", "EnergyConsumer.p", "EnergyConsumer.q"),
+            ("NonConformLoad", "EnergyConsumer.p", "EnergyConsumer.q"),
+            (
+                "AsynchronousMachine",
+                "RotatingMachine.p",
+                "RotatingMachine.q",
+            ),
+            (
+                "EquivalentInjection",
+                "EquivalentInjection.p",
+                "EquivalentInjection.q",
+            ),
+        ] {
+            for id in sorted_mrids(self.ds, class) {
+                let e = own(self.ds, &id, class)?;
+                let Some((node, in_service)) = self.terminals.at(&id, 0) else {
+                    self.without_node += 1;
+                    continue;
+                };
+                let value = |key: &str| e.get_f64(key).unwrap_or(0.0);
+                let load = Load {
+                    name: name(e),
+                    in_service,
+                    ..Load::new(node, value(p), value(q))
+                };
+                self.model.loads.insert(id, load);
+            }
+        }
+        Ok(())
+    }
+
+    /// In the order [`super::cgmes_to_network_with`] reads them in, as the last of several that
+    /// hold one node at different voltages decides.
+    fn generators(&mut self) -> Result<(), CgmesError> {
+        for (class, p, q, q_min, q_max) in [
+            (
+                "PowerElectronicsConnection",
+                Some("PowerElectronicsConnection.p"),
+                "PowerElectronicsConnection.q",
+                "PowerElectronicsConnection.minQ",
+                "PowerElectronicsConnection.maxQ",
+            ),
+            (
+                "SynchronousMachine",
+                Some("RotatingMachine.p"),
+                "RotatingMachine.q",
+                "SynchronousMachine.minQ",
+                "SynchronousMachine.maxQ",
+            ),
+            (
+                "StaticVarCompensator",
+                None,
+                "StaticVarCompensator.q",
+                "StaticVarCompensator.inductiveRating",
+                "StaticVarCompensator.capacitiveRating",
+            ),
+            (
+                "ExternalNetworkInjection",
+                Some("ExternalNetworkInjection.p"),
+                "ExternalNetworkInjection.q",
+                "ExternalNetworkInjection.minQ",
+                "ExternalNetworkInjection.maxQ",
+            ),
+        ] {
+            for id in sorted_mrids(self.ds, class) {
+                let e = own(self.ds, &id, class)?;
+                let Some((node, in_service)) = self.terminals.at(&id, 0) else {
+                    self.without_node += 1;
+                    continue;
+                };
+                // CGMES counts what flows out of the node.
+                let out = |key: &str| -e.get_f64(key).unwrap_or(0.0);
+                let mut g = Generator::new(node, p.map_or(0.0, out), out(q));
+                if class == "StaticVarCompensator" {
+                    // Its ratings are reactances in ohm.
+                    let kv = self.model.nodes.get(&g.node).map(|n| n.kv);
+                    let mvar = |key: &str| {
+                        let x = e.get_f64(key).filter(|x| *x != 0.0)?;
+                        kv.map(|kv| kv * kv / x).filter(|q| q.is_finite())
+                    };
+                    (g.q_min, g.q_max) = (mvar(q_min), mvar(q_max));
+                    (g.p_min, g.p_max) = (Some(0.0), Some(0.0));
+                    if e.get_f64("StaticVarCompensator.slope")
+                        .is_some_and(|slope| slope != 0.0)
+                    {
+                        self.droops.insert(id.clone());
+                    }
+                } else {
+                    (g.q_min, g.q_max) = (e.get_f64(q_min), e.get_f64(q_max));
+                }
+                g.name = name(e);
+                g.in_service = in_service;
+                if let Some((holds, kv)) = self.held_voltage(e, class, in_service)? {
+                    g.voltage = Some(kv);
+                    g.voltage_node = (holds != g.node).then_some(holds);
+                }
+                self.model.generators.insert(id, g);
+            }
+        }
+        Ok(())
+    }
+
+    /// The node whose voltage the equipment holds, and that voltage in kV.
+    fn held_voltage(
+        &self,
+        e: &Element,
+        class: &'static str,
+        in_service: bool,
+    ) -> Result<Option<(String, f64)>, CgmesError> {
+        let Some(control) = e.get_ref("RegulatingCondEq.RegulatingControl") else {
+            return Ok(None);
+        };
+        if e.get_bool("RegulatingCondEq.controlEnabled") != Some(true) {
+            return Ok(None);
+        }
+        let found = get(self.ds, control, "RegulatingControl");
+        // What is out of service may refer to what the set does not have.
+        if found.is_none() && !in_service {
+            return Ok(None);
+        }
+        let rc = match found {
+            Some(rc) => rc,
+            None => require(
+                self.ds,
+                control,
+                "RegulatingControl",
+                class,
+                e.mrid(),
+                "RegulatingControl",
+            )?,
+        };
+        let of_voltage = rc
+            .get_ref("RegulatingControl.mode")
+            .is_some_and(|mode| mode.ends_with(".voltage"));
+        if rc.get_bool("RegulatingControl.enabled") != Some(true) || !of_voltage {
+            return Ok(None);
+        }
+        let Some(node) = rc
+            .get_ref("RegulatingControl.Terminal")
+            .and_then(|t| self.terminals.node_of.get(t))
+        else {
+            return Ok(None);
+        };
+        let Some(target) = rc.get_f64("RegulatingControl.targetValue") else {
+            if in_service {
+                return Err(missing("RegulatingControl", control, "targetValue"));
+            }
+            return Ok(None);
+        };
+        let unit = unit_multiplier(rc.get_ref("RegulatingControl.targetValueUnitMultiplier"));
+        Ok(Some((node.clone(), target * unit / 1e3)))
+    }
+
+    fn lines(&mut self) -> Result<(), CgmesError> {
+        for class in ["ACLineSegment", "SeriesCompensator", "EquivalentBranch"] {
+            for id in sorted_mrids(self.ds, class) {
+                let e = own(self.ds, &id, class)?;
+                let Some(([from, to], in_service)) = self.terminals.ends(&id) else {
+                    self.without_node += 1;
+                    continue;
+                };
+                // Of the whole line, not per km. Only an `ACLineSegment` has a shunt admittance.
+                let value = |key: &str| e.get_f64(&format!("{class}.{key}")).unwrap_or(0.0);
+                let line = Line {
+                    name: name(e),
+                    in_service,
+                    g: value("gch"),
+                    b: value("bch"),
+                    ..Line::new(from, to, value("r"), value("x"))
+                };
+                self.model.lines.insert(id, line);
+            }
+        }
+        Ok(())
+    }
+
+    fn transformers(&mut self) -> Result<(), CgmesError> {
+        let changers = TapChangerIndex::build(self.ds);
+        let mut ends_of: BTreeMap<&str, Vec<&Element>> = BTreeMap::new();
+        for id in by_type(self.ds, "PowerTransformerEnd") {
+            let end = own(self.ds, id, "PowerTransformerEnd")?;
+            let of = end
+                .get_ref("PowerTransformerEnd.PowerTransformer")
+                .ok_or_else(|| missing("PowerTransformerEnd", id, "PowerTransformer"))?;
+            ends_of.entry(of).or_default().push(end);
+        }
+        for (id, mut ends) in ends_of {
+            ends.sort_by_key(|e| e.get_i64("TransformerEnd.endNumber").unwrap_or(0));
+            let terminals = ends
+                .iter()
+                .map(|e| {
+                    e.get_ref("TransformerEnd.Terminal")
+                        .ok_or_else(|| missing("PowerTransformerEnd", e.mrid(), "Terminal"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let on_network = terminals
+                .iter()
+                .filter(|t| self.terminals.node_of.contains_key(**t))
+                .count();
+            match (ends.as_slice(), terminals.as_slice()) {
+                ([one, two], [t1, t2]) => {
+                    if on_network < 2 {
+                        self.without_node += 1;
+                        continue;
+                    }
+                    let t = self.two_windings(&changers, id, [*one, *two], [*t1, *t2])?;
+                    self.model.transformers.insert(id, t);
+                }
+                ([one, two, three], [t1, t2, t3]) => {
+                    if on_network < 2 {
+                        self.without_node += 1;
+                        continue;
+                    }
+                    let t =
+                        self.three_windings(&changers, id, [*one, *two, *three], [*t1, *t2, *t3])?;
+                    self.model.transformers3.insert(id, t);
+                }
+                _ => {
+                    return Err(CgmesError::UnsupportedTransformer {
+                        mrid: id.to_string(),
+                        reason: format!(
+                            "{} PowerTransformerEnds (only 2 or 3 supported)",
+                            ends.len()
+                        ),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// End 1 has the impedance, so it is `to`: see [`super::build_two_winding`].
+    fn two_windings(
+        &self,
+        changers: &TapChangerIndex,
+        id: &str,
+        [one, two]: [&Element; 2],
+        [t1, t2]: [&str; 2],
+    ) -> Result<Transformer, CgmesError> {
+        let unsupported = |reason: &str| CgmesError::UnsupportedTransformer {
+            mrid: id.to_string(),
+            reason: reason.to_string(),
+        };
+        let value = |key: &str| one.get_f64(&format!("PowerTransformerEnd.{key}"));
+        let rated = rated_kv(one)?;
+        let to = self.terminals.node_of[t1].clone();
+        let from = self.terminals.node_of[t2].clone();
+        let nominal = |node: &str| self.model.nodes.get(node).expect("a terminal's node").kv;
+        // Without a rating of its own it is the node's.
+        let rated_two = two
+            .get_f64("PowerTransformerEnd.ratedU")
+            .unwrap_or_else(|| nominal(&from));
+        let tap = match (
+            self.changer(changers, one, 1, rated)?,
+            self.changer(changers, two, 0, rated_two)?,
+        ) {
+            (Some(_), Some(_)) => {
+                return Err(unsupported(
+                    "tap changers on both ends of a 2-winding transformer aren't supported",
+                ));
+            }
+            (None, Some(mut tap)) => {
+                // Its reactance is of an end that has none.
+                for step in tap.table.iter_mut().flatten() {
+                    step.x = None;
+                }
+                Some(tap)
+            }
+            (tap, None) => tap,
+        };
+        let (r, x) = (value("r").unwrap_or(0.0), value("x").unwrap_or(0.0));
+        if r == 0.0 && x == 0.0 {
+            return Err(unsupported(
+                "end 1 has zero series impedance (expected all series impedance on end 1)",
+            ));
+        }
+        Ok(Transformer {
+            name: self.ds.entries.get(id).and_then(name),
+            in_service: Ends([t2, t1].map(|t| self.terminals.is_connected(t))),
+            from,
+            to,
+            rated_kv: [rated_two, rated],
+            r,
+            x,
+            g: value("g").unwrap_or(0.0),
+            b: value("b").unwrap_or(0.0),
+            shift: 0.0,
+            tap,
+            windings: None,
+            rating_mva: None,
+            angle_min: None,
+            angle_max: None,
+        })
+    }
+
+    fn three_windings(
+        &mut self,
+        changers: &TapChangerIndex,
+        id: &str,
+        ends: [&Element; 3],
+        terminals: [&str; 3],
+    ) -> Result<Transformer3, CgmesError> {
+        let value = |key: &str| {
+            let key = format!("PowerTransformerEnd.{key}");
+            ends.map(|end| end.get_f64(&key).unwrap_or(0.0))
+        };
+        let mut t = Transformer3 {
+            name: self.ds.entries.get(id).and_then(name),
+            nodes: Default::default(),
+            in_service: Ends::default(),
+            rated_kv: [rated_kv(ends[0])?, rated_kv(ends[1])?, rated_kv(ends[2])?],
+            r: value("r"),
+            x: value("x"),
+            g: value("g"),
+            b: value("b"),
+            shift: [0.0; 2],
+            taps: Vec::new(),
+            windings: None,
+        };
+        for w in 0..3 {
+            let terminal = terminals[w];
+            if let Some(node) = self.terminals.node_of.get(terminal) {
+                t.nodes[w] = node.clone();
+                t.in_service.0[w] = self.terminals.is_connected(terminal);
+                // Off the network, the SSH has no reason to give the changer a position.
+                t.taps
+                    .extend(self.changer(changers, ends[w], w, t.rated_kv[w])?);
+            } else {
+                // The other two still couple through the star point.
+                let id = format!("{terminal} (no node)");
+                let mut node = Node::new(t.rated_kv[w]);
+                node.in_service = false;
+                self.model.nodes.insert(id.as_str(), node);
+                t.nodes[w] = id;
+                t.in_service.0[w] = false;
+            }
+        }
+        Ok(t)
+    }
+
+    /// The tap changer on this end. Where a ratio and a phase tap changer share it, the positions
+    /// are the phase changer's, with the ratio at its present step in each.
+    fn changer(
+        &self,
+        changers: &TapChangerIndex,
+        end: &Element,
+        winding: usize,
+        rated_kv: f64,
+    ) -> Result<Option<TapChanger>, CgmesError> {
+        let x = end.get_f64("PowerTransformerEnd.x").unwrap_or(0.0);
+        let Some(now) = changers.effect_for_end(self.ds, end.mrid(), x)? else {
+            return Ok(None);
+        };
+        let step = |effect: &TapEffect| TapStep {
+            ratio: effect.tap.norm(),
+            angle: effect.tap.arg().to_degrees(),
+            x: effect.x_override,
+        };
+        let table = changers.steps_for_end(self.ds, end.mrid(), x)?;
+        let equal_steps = changers
+            .ratio
+            .get(end.mrid())
+            .filter(|_| {
+                let same = |of: &HashMap<String, String>| of.contains_key(end.mrid());
+                !(same(&changers.phase_asym)
+                    || same(&changers.phase_sym)
+                    || same(&changers.phase_linear)
+                    || changers.phase_tabular.contains_key(end.mrid()))
+            })
+            .and_then(|id| get(self.ds, id, "RatioTapChanger"))
+            .filter(|e| {
+                e.get_ref("RatioTapChanger.RatioTapChangerTable")
+                    .is_none_or(|table| get(self.ds, table, "RatioTapChangerTable").is_none())
+            });
+        Ok(Some(match table {
+            // The position may be out of the changer's range, or between two steps.
+            Some(table)
+                if usize::try_from(table.position - table.low)
+                    .ok()
+                    .and_then(|at| table.effects.get(at))
+                    .is_some_and(|e| e.tap == now.tap && e.x_override == now.x_override) =>
+            {
+                let percent = equal_steps.map(|e| {
+                    e.get_f64("RatioTapChanger.stepVoltageIncrement")
+                        .unwrap_or(0.0)
+                });
+                TapChanger {
+                    winding,
+                    position: table.position,
+                    low: table.low,
+                    high: table.low + table.effects.len() as i32 - 1,
+                    neutral: table.neutral,
+                    step_kv: percent.map_or(0.0, |percent| percent / 100.0 * rated_kv),
+                    table: match percent {
+                        Some(_) => None,
+                        None => Some(table.effects.iter().map(step).collect()),
+                    },
+                }
+            }
+            _ => TapChanger {
+                winding,
+                position: 0,
+                low: 0,
+                high: 0,
+                neutral: 0,
+                step_kv: 0.0,
+                table: Some(vec![step(&now)]),
+            },
+        }))
+    }
+
+    fn shunts(&mut self) -> Result<(), CgmesError> {
+        let mut points: HashMap<(&str, i64), &Element> = HashMap::new();
+        for id in by_type(self.ds, "NonlinearShuntCompensatorPoint") {
+            let point = own(self.ds, id, "NonlinearShuntCompensatorPoint")?;
+            if let (Some(of), Some(section)) = (
+                point.get_ref("NonlinearShuntCompensatorPoint.NonlinearShuntCompensator"),
+                point.get_i64("NonlinearShuntCompensatorPoint.sectionNumber"),
+            ) {
+                points.entry((of, section)).or_insert(point);
+            }
+        }
+        for class in ["LinearShuntCompensator", "NonlinearShuntCompensator"] {
+            for id in sorted_mrids(self.ds, class) {
+                let e = own(self.ds, &id, class)?;
+                let Some((node, in_service)) = self.terminals.at(&id, 0) else {
+                    self.without_node += 1;
+                    continue;
+                };
+                let sections = e.get_f64("ShuntCompensator.sections").unwrap_or(0.0);
+                let (g, b) = if class == "LinearShuntCompensator" {
+                    let per_section = |key: &str| e.get_f64(key).unwrap_or(0.0) * sections;
+                    (
+                        per_section("LinearShuntCompensator.gPerSection"),
+                        per_section("LinearShuntCompensator.bPerSection"),
+                    )
+                } else {
+                    let point = points.get(&(id.as_str(), sections.round() as i64));
+                    let value = |key: &str| point.and_then(|p| p.get_f64(key)).unwrap_or(0.0);
+                    (
+                        value("NonlinearShuntCompensatorPoint.g"),
+                        value("NonlinearShuntCompensatorPoint.b"),
+                    )
+                };
+                let shunt = Shunt {
+                    name: name(e),
+                    node,
+                    in_service,
+                    g,
+                    b,
+                    zero: None,
+                };
+                self.model.shunts.insert(id, shunt);
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives the nodes in no voltage level, as those at a boundary, the nominal voltage of what is
+    /// at them, or of what a line or a switch joins them to.
+    fn missing_voltages(&mut self) {
+        let mut kv: HashMap<String, f64> = HashMap::new();
+        let known = |id: &str, model: &Model| {
+            let node = model.nodes.get(id).expect("an element's node");
+            Some(node.kv).filter(|kv| kv.is_finite())
+        };
+        for (equipment, terminals) in &self.terminals.of {
+            let base = self.ds.entries.get(*equipment);
+            let base = base.and_then(|e| e.get_ref("ConductingEquipment.BaseVoltage"));
+            let Some(base) = base_kv(self.ds, base) else {
+                continue;
+            };
+            for node in terminals
+                .iter()
+                .filter_map(|t| self.terminals.node_of.get(t))
+            {
+                if known(node, &self.model).is_none() {
+                    // The highest, for one answer whatever the order.
+                    let kv = kv.entry(node.clone()).or_insert(base);
+                    *kv = kv.max(base);
+                }
+            }
+        }
+        let joined: Vec<[&String; 2]> = (self.model.lines.iter().map(|(_, l)| [&l.from, &l.to]))
+            .chain(self.model.switches.iter().map(|(_, s)| [&s.from, &s.to]))
+            .collect();
+        loop {
+            let before = kv.len();
+            for [a, b] in &joined {
+                for (from, to) in [(a, b), (b, a)] {
+                    let of = |id: &str| known(id, &self.model).or(kv.get(id).copied());
+                    if let (Some(value), None) = (of(from), of(to)) {
+                        kv.insert(to.to_string(), value);
+                    }
+                }
+            }
+            if kv.len() == before {
+                break;
+            }
+        }
+        let mut unknown = 0;
+        for (id, _) in &self.terminals.nodes {
+            if known(id, &self.model).is_some() {
+                continue;
+            }
+            let node = self.model.nodes.get_mut(id).expect("every node is in it");
+            match kv.get(id) {
+                Some(kv) => node.kv = *kv,
+                None => {
+                    (node.kv, node.in_service) = (1.0, false);
+                    unknown += 1;
+                }
+            }
+        }
+        if unknown > 0 {
+            self.model.notes.push(format!(
+                "{unknown} node(s) whose nominal voltage nothing tells are out of service"
+            ));
+        }
+    }
+
+    /// Decides who holds the angle, as [`Model`] needs it. See the [module](self).
+    fn references(&mut self) -> Result<(), CgmesError> {
+        struct Reference {
+            /// A node of it.
+            node: String,
+            bus: usize,
+            island_size: usize,
+            kv: Option<f64>,
+            angle: f64,
+        }
+        let ds = self.ds;
+        let topology = Topology::new(&self.model)?;
+        let bus_of = |model: &Model, node: &str| {
+            topology.bus_of_node[model.nodes.position(node).expect("an element's node")]
+        };
+
+        let mut of_tn: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (id, tn) in &self.terminals.nodes {
+            of_tn
+                .entry(tn.as_deref().unwrap_or(id))
+                .or_default()
+                .push(id);
+        }
+        let holders = |model: &Model, bus: usize| -> Vec<String> {
+            let holding = model.generators.iter().filter(|(_, g)| {
+                let at = g.voltage_node.as_ref().unwrap_or(&g.node);
+                g.in_service && g.voltage.is_some() && bus_of(model, at) == Some(bus)
+            });
+            holding.map(|(id, _)| id.to_string()).collect()
+        };
+        // Those at the bus that hold nothing yet, with their active power.
+        let idle = |model: &Model, bus: usize| -> Vec<(String, f64)> {
+            let at = model.generators.iter().filter(|(_, g)| {
+                g.in_service && g.voltage.is_none() && bus_of(model, &g.node) == Some(bus)
+            });
+            at.map(|(id, g)| (id.to_string(), g.p.total())).collect()
+        };
+
+        let mut references: Vec<Reference> = Vec::new();
+        for id in sorted_mrids(ds, "TopologicalIsland") {
+            let island = own(ds, &id, "TopologicalIsland")?;
+            let Some(tn) = island.get_ref("TopologicalIsland.AngleRefTopologicalNode") else {
+                continue;
+            };
+            // Where an open switch splits the node, the part with whoever regulates it.
+            let at = of_tn.get(tn).into_iter().flatten();
+            let at = at.filter_map(|node| Some((*node, bus_of(&self.model, node)?)));
+            let Some((node, bus)) = at.min_by_key(|(_, bus)| {
+                if !holders(&self.model, *bus).is_empty() {
+                    0
+                } else if !idle(&self.model, *bus).is_empty() {
+                    1
+                } else {
+                    2
+                }
+            }) else {
+                continue;
+            };
+            let island_size = island.get_refs("TopologicalIsland.TopologicalNodes").len();
+            if let Some(same) = references.iter_mut().find(|r| r.bus == bus) {
+                same.island_size = same.island_size.max(island_size);
+                continue;
+            }
+            let solved = by_type(ds, "SvVoltage")
+                .iter()
+                .filter_map(|sv| get(ds, sv, "SvVoltage"))
+                .find(|sv| sv.get_ref("SvVoltage.TopologicalNode") == Some(tn));
+            references.push(Reference {
+                node: node.to_string(),
+                bus,
+                island_size,
+                kv: solved.and_then(|sv| sv.get_f64("SvVoltage.v")),
+                angle: solved
+                    .and_then(|sv| sv.get_f64("SvVoltage.angle"))
+                    .unwrap_or(0.0),
+            });
+        }
+        if references.is_empty()
+            && let Some(id) = machine_by_priority(ds, |id| self.terminals.at(id, 0).is_some())
+            && let Some((node, _)) = self.terminals.at(&id, 0)
+            && let Some(bus) = bus_of(&self.model, &node)
+        {
+            references.push(Reference {
+                node,
+                bus,
+                island_size: 0,
+                kv: None,
+                angle: 0.0,
+            });
+        }
+
+        // What a piece of the grid is, through branches in service.
+        let mut joined = UnionFind::new(topology.kv.len());
+        {
+            let model = &self.model;
+            let mut join = |nodes: Vec<&String>| {
+                let mut buses = nodes.into_iter().filter_map(|n| bus_of(model, n));
+                if let Some(first) = buses.next() {
+                    buses.for_each(|bus| joined.union(first, bus));
+                }
+            };
+            for (_, l) in model.lines.iter() {
+                if l.in_service == Ends::default() {
+                    join(vec![&l.from, &l.to]);
+                }
+            }
+            for (_, t) in model.transformers.iter() {
+                if t.in_service == Ends::default() {
+                    join(vec![&t.from, &t.to]);
+                }
+            }
+            for (_, t) in model.transformers3.iter() {
+                let ends = t.nodes.iter().zip(t.in_service.0);
+                join(ends.filter(|(_, on)| *on).map(|(n, _)| n).collect());
+            }
+        }
+
+        references.sort_by_key(|r| (std::cmp::Reverse(r.island_size), r.bus));
+        let mut kept: HashMap<usize, usize> = HashMap::new();
+        for r in &references {
+            let references_here = kept.entry(joined.find(r.bus)).or_default();
+            *references_here += 1;
+            let is_kept = *references_here == 1;
+
+            let mut holding = holders(&self.model, r.bus);
+            if holding.is_empty() {
+                // Another than the kept one holds its voltage only if something generates there:
+                // an IGM's reference is usually a machine whose Q its exporter never scheduled.
+                let candidate = idle(&self.model, r.bus)
+                    .into_iter()
+                    .filter(|(_, p)| is_kept || *p > 0.0)
+                    .max_by(|a, b| a.1.total_cmp(&b.1));
+                let kv = r.kv.unwrap_or(topology.kv[r.bus]);
+                if let Some((id, _)) = candidate {
+                    let g = self.model.generators.get_mut(&id).expect("just found");
+                    g.voltage = Some(kv);
+                    self.model.notes.push(format!(
+                        "generator \"{id}\" is at an angle reference whose voltage nothing holds: \
+                         it holds {kv} kV"
+                    ));
+                    holding.push(id);
+                } else if is_kept {
+                    let grid = ExternalGrid {
+                        angle: r.angle,
+                        ..ExternalGrid::ideal(r.node.as_str(), kv)
+                    };
+                    let id = format!("reference {}", r.node);
+                    self.model.external_grids.insert(id, grid);
+                    self.model.notes.push(format!(
+                        "the angle reference, node \"{}\", has no generator: an external grid \
+                         holds {kv} kV there",
+                        r.node
+                    ));
+                    continue;
+                }
+            } else if is_kept
+                && let Some(kv) = r.kv
+                && holding.iter().any(|id| self.droops.contains(id))
+            {
+                // A compensator with a slope settles off its target as it produces, and the slope
+                // is not modelled, so the solved voltage is the better one.
+                for id in &holding {
+                    let g = self.model.generators.get_mut(id).expect("just found");
+                    g.voltage = Some(kv);
+                }
+            }
+            if is_kept {
+                let node = self.model.nodes.get_mut(&r.node).expect("its node");
+                node.reference = Some(r.angle);
+            }
+        }
+
+        // IGMs meet where one bus has several of their boundary injections: the ties themselves are
+        // there, so the injections that stood in for them go.
+        let mut at_boundary: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        for id in sorted_mrids(ds, "EquivalentInjection") {
+            let Some(load) = self.model.loads.get(&id).filter(|l| l.in_service) else {
+                continue;
+            };
+            if let Some(bus) = bus_of(&self.model, &load.node)
+                && kept.get(&joined.find(bus)).is_some_and(|n| *n > 1)
+            {
+                at_boundary.entry(bus).or_default().push(id);
+            }
+        }
+        let mut replaced = 0;
+        for id in at_boundary.into_values().filter(|i| i.len() > 1).flatten() {
+            let load = self.model.loads.get_mut(&id).expect("just found");
+            load.in_service = false;
+            replaced += 1;
+        }
+        if replaced > 0 {
+            self.model.notes.push(format!(
+                "{replaced} equivalent injection(s) where merged models meet are out of service"
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn rated_kv(end: &Element) -> Result<f64, CgmesError> {
+    end.get_f64("PowerTransformerEnd.ratedU")
+        .ok_or_else(|| missing("PowerTransformerEnd", end.mrid(), "ratedU"))
+}

@@ -27,10 +27,38 @@ In Rust it is `gridoxide::model::Model`, and `gridoxide::load::model` reads a fi
 |---|---|
 | MATPOWER case, `.m` | the matrix and the bus number or 1-based row: `bus 7`, `load 7`, `gen 3`, `branch 3` |
 | power-grid-model input, `.json` | the document's number, as text: `"4"` |
+| CGMES, a directory with the profiles | the mRID, as the files write it: `_0f074167-…` |
 
-Both are read with everything they say about the equipment, also what is out of service. What had to
+Each is read with everything it says about the equipment, also what is out of service. What had to
 be decided on the way is in `m.notes`. Of a power-grid-model input, sensors and faults are not read,
 and its capacitances are taken at 50 Hz.
+
+### CGMES
+
+The EQ and SSH profiles are needed. The SV names the angle reference, and the TP has the nodes where
+the EQ has no `ConnectivityNode`s.
+
+- **Nodes** are the `ConnectivityNode`s, joined by the switches as the SSH sets them. Opening a switch
+  in the model therefore splits a bus as it would in the grid. Without `ConnectivityNode`s they are
+  the `TopologicalNode`s, and a switch inside one changes nothing.
+- **Loads** are the `EnergyConsumer`s, `AsynchronousMachine`s and `EquivalentInjection`s.
+- **Generators** are the `SynchronousMachine`s, `PowerElectronicsConnection`s,
+  `ExternalNetworkInjection`s and `StaticVarCompensator`s, the last without active power.
+- **The angle reference** is the one the SV's `TopologicalIsland` names. Without an SV it is the
+  machine of the highest `referencePriority`.
+- **Merged models** name one reference each. Where they are connected, the one of the largest island is
+  kept, and the `EquivalentInjection`s that stood in for the neighbour at their boundary are out of
+  service.
+
+Names are in an element's `name`, since they need not be unique:
+
+```python
+by_name = {load.name: id for id, load in m.loads.items()}
+m.loads[by_name["Load A"]].p = 250
+```
+
+Not read yet: HVDC converters, operational limits, the zero sequence and the controls of tap changers,
+which stay at their position.
 
 A model depends on no format. One can also be built from nothing: `Model()`, then
 `m.nodes.add("a", kv=10)` and so on.
@@ -47,8 +75,14 @@ nominal voltage is taken to be at 1 kV, so its voltages read as per unit.
 - **A node** is a place equipment connects to. Nodes joined by closed switches are one bus.
 - **`in_service`** of a branch is `True` or `False`, or one of them per end. A line open at one end
   still draws its charging current at the other.
-- **A generator's `voltage`** is what it holds at its node, with the reactive power that takes.
-  `None` means it feeds in `q`.
+- **A generator's `voltage`** is what it holds, with the reactive power that takes. `None` means it
+  feeds in `q`. It holds its own node's, or that of `voltage_node`.
+- **A tap changer** adds `step_kv` to its winding's voltage per position. Where the steps are not
+  equal or turn the voltage, `table` has a `ratio`, an `angle` and, where it changes, the reactance `x`
+  for each position from `low` to `high`.
+- **Nodes joined by lines** are solved on one voltage base, also where their nominal voltages differ,
+  as 380 and 400 kV do at a border: a line has no ratio, so 1.0 per unit has to be the same kV at both
+  its ends. Results are per unit of each node's own nominal voltage.
 - **The angle reference** is a node whose `reference` has an angle, while a generator there holds its
   voltage, or an external grid.
 - **An external grid** is a fixed voltage behind the impedance its `short_circuit_mva` gives, or at

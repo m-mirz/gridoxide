@@ -78,6 +78,9 @@ mod cgmes_microgrid_type3_test;
 #[path = "cgmes_minigrid_test.rs"]
 mod cgmes_minigrid_test;
 #[cfg(feature = "cgmes")]
+#[path = "cgmes_model_test.rs"]
+mod cgmes_model_test;
+#[cfg(feature = "cgmes")]
 #[path = "cgmes_node_breaker_se_test.rs"]
 mod cgmes_node_breaker_se_test;
 #[cfg(feature = "cgmes")]

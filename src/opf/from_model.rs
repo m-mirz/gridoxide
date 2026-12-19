@@ -95,8 +95,8 @@ pub fn solve(model: &Model, options: AcOpfOptions) -> Result<OptimalPowerFlow, M
         voltages.insert(
             id,
             Voltage {
-                pu,
-                kv: pu * node.kv,
+                pu: pu * (balanced.topology.kv[at] / node.kv),
+                kv: pu * balanced.topology.kv[at],
                 angle: result.angles[at].to_degrees() + prepared.reference_angle,
             },
         );
@@ -273,10 +273,10 @@ fn prepare(model: &Model, options: &AcOpfOptions) -> Result<Prepared, ModelOpfEr
     let (mut v_min, mut v_max) = (vec![None::<f64>; n], vec![None::<f64>; n]);
     for ((_, node), at) in model.nodes.iter().zip(&balanced.topology.bus_of_node) {
         let &Some(at) = at else { continue };
-        if let Some(v) = node.v_min.map(|v| v / node.kv) {
+        if let Some(v) = node.v_min.map(|v| v / balanced.topology.kv[at]) {
             v_min[at] = Some(v_min[at].map_or(v, |other| other.max(v)));
         }
-        if let Some(v) = node.v_max.map(|v| v / node.kv) {
+        if let Some(v) = node.v_max.map(|v| v / balanced.topology.kv[at]) {
             v_max[at] = Some(v_max[at].map_or(v, |other| other.min(v)));
         }
     }

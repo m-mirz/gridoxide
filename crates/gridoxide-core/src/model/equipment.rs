@@ -204,11 +204,24 @@ impl Winding {
     }
 }
 
-/// Changes a winding's voltage in equal steps.
+/// What a tap changer does at one position.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct TapStep {
+    /// The winding's voltage over its rated one.
+    pub ratio: f64,
+    /// How far the winding's voltage is turned ahead, degrees.
+    #[serde(default)]
+    pub angle: f64,
+    /// The reactance at this position, ohm, instead of the transformer's `x`.
+    pub x: Option<f64>,
+}
+
+/// Changes a winding's voltage, in equal steps or as a table says.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TapChanger {
-    /// The winding it is on: 0 is `from`, 1 is `to`.
+    /// The winding it is on: 0 is `from`, 1 is `to`. Of three windings, which one, from 0.
     pub winding: usize,
     pub position: i32,
     pub low: i32,
@@ -216,7 +229,31 @@ pub struct TapChanger {
     /// The position at which the winding has its rated voltage.
     pub neutral: i32,
     /// What a step adds to the winding's voltage, kV.
+    #[serde(default)]
     pub step_kv: f64,
+    /// Each position from `low` to `high`, where the steps are not equal or turn the voltage.
+    /// `step_kv` is not read then.
+    pub table: Option<Vec<TapStep>>,
+}
+
+impl TapChanger {
+    /// What it does at its present position, or at the nearest one it has, to a winding of this
+    /// rated voltage. `None` where the table does not have one step per position.
+    pub fn step(&self, rated_kv: f64) -> Option<TapStep> {
+        let (low, high) = (self.low.min(self.high), self.low.max(self.high));
+        let position = self.position.clamp(low, high);
+        match &self.table {
+            None => Some(TapStep {
+                ratio: 1.0 + f64::from(position - self.neutral) * self.step_kv / rated_kv,
+                angle: 0.0,
+                x: None,
+            }),
+            Some(table) if table.len() as i64 == i64::from(high) - i64::from(low) + 1 => {
+                Some(table[(position - low) as usize])
+            }
+            Some(_) => None,
+        }
+    }
 }
 
 /// A two-winding transformer: an ideal one at `from`, then the impedance, with half of the shunt
@@ -251,21 +288,8 @@ pub struct Transformer {
     pub angle_max: Option<f64>,
 }
 
-impl Transformer {
-    /// The windings' voltages at the present tap position, kV.
-    pub fn winding_kv(&self) -> [f64; 2] {
-        let mut kv = self.rated_kv;
-        if let Some(tap) = self.tap {
-            let (low, high) = (tap.low.min(tap.high), tap.low.max(tap.high));
-            let steps = tap.position.clamp(low, high) - tap.neutral;
-            kv[tap.winding.min(1)] += steps as f64 * tap.step_kv;
-        }
-        kv
-    }
-}
-
-/// A three-winding transformer, as a star: an impedance from each winding to a common point, and
-/// the shunt admittance on the first winding's.
+/// A three-winding transformer, as a star: an impedance from each winding to a common point, with
+/// half of the winding's shunt admittance at each of its ends, then an ideal transformer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Transformer3 {
@@ -273,19 +297,22 @@ pub struct Transformer3 {
     pub nodes: [String; 3],
     #[serde(default)]
     pub in_service: Ends<3>,
-    /// The windings' voltages, kV.
+    /// The windings' rated voltages, kV.
     pub rated_kv: [f64; 3],
-    /// Ohm, seen from the first winding. One of them may be negative.
+    /// Ohm, each seen from its own winding. One of them may be negative.
     pub r: [f64; 3],
     pub x: [f64; 3],
-    /// Siemens, seen from the first winding.
+    /// Siemens, each seen from its own winding.
     #[serde(default)]
-    pub g: f64,
+    pub g: [f64; 3],
     #[serde(default)]
-    pub b: f64,
+    pub b: [f64; 3],
     /// How far the first winding's voltage leads the second's and the third's, degrees.
     #[serde(default)]
     pub shift: [f64; 2],
+    /// At most one per winding.
+    #[serde(default)]
+    pub taps: Vec<TapChanger>,
     pub windings: Option<[Winding; 3]>,
 }
 
@@ -322,9 +349,10 @@ pub struct Generator {
     pub p: Power,
     #[serde(default)]
     pub q: Power,
-    /// The voltage it holds at its node, kV, with the reactive power that takes. `None`: it feeds
-    /// in `q`.
+    /// The voltage it holds, kV, with the reactive power that takes. `None`: it feeds in `q`.
     pub voltage: Option<f64>,
+    /// The node whose voltage it holds, where that is not its own.
+    pub voltage_node: Option<String>,
     pub p_min: Option<f64>,
     pub p_max: Option<f64>,
     pub q_min: Option<f64>,

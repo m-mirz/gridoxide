@@ -5,11 +5,12 @@ use num_complex::Complex;
 use super::topology::{Branches, LegOf, PuLine, Topology, grid_impedance};
 use super::{Flow, Model, ModelError, PowerFlow, Table, Voltage};
 use crate::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
-use crate::network::{ShuntAdm, build_ybus, effective_injection, half_open_branch_shunt};
+use crate::network::{ShuntAdm, YBusSparse, build_ybus, classify, connected_components};
+use crate::network::{effective_injection, half_open_branch_shunt, mark_unreferenced_islands};
 use crate::network::{power_injections, stamp_shunts};
 use crate::solver::{IslandStatus, SolveStatus};
-use crate::types::{Bus, BusType, Line, Transformer, ZipKind, ZipTerm};
-use crate::{PowerFlowOptions, TapData, run_power_flow};
+use crate::types::{Bus, BusType, Line, RegulatingMachine, Transformer, ZipKind, ZipTerm};
+use crate::{PowerFlowOptions, RemoteControlData, TapData, run_power_flow_with_remote};
 
 /// What the solvers take, with where each element of the model went.
 #[derive(Clone, Debug)]
@@ -30,6 +31,8 @@ pub struct BalancedNetwork {
     pub transformer3_ends: Vec<[Option<(usize, Terminal)>; 3]>,
     /// By place in [`Model::external_grids`], for one behind an impedance.
     grid_branch: Vec<Option<usize>>,
+    /// The generators that hold a voltage, with the bus they feed in at and the one they hold.
+    pub machines: Vec<RegulatingMachine>,
     /// What was decided for the model where it left something open.
     pub notes: Vec<String>,
 }
@@ -47,6 +50,16 @@ pub(super) fn bus(idx: usize, kv: f64) -> Bus {
         u_rated: kv * 1e3,
         zip_terms: Vec::new(),
     }
+}
+
+/// Takes the buses no reference supplies out of the solve.
+///
+/// The solvers do so too, but only after the starting voltages are found, by one linear solve of
+/// the whole grid. A single bus without supply makes that singular, and Newton's method then starts
+/// from a flat profile, from which a large grid may not converge.
+pub(super) fn without_supply(buses: &mut [Bus], ybus: &YBusSparse) {
+    let classified = classify(buses, &connected_components(ybus));
+    mark_unreferenced_islands(buses, &classified);
 }
 
 /// Adds a power in per unit to what a bus feeds in.
@@ -95,7 +108,7 @@ impl BalancedNetwork {
         let topology = Topology::new(model)?;
         let branches = Branches::new(model, &topology)?;
         let base = model.base_mva;
-        let mut notes = Vec::new();
+        let mut notes = topology.notes.clone();
 
         let mut buses: Vec<Bus> = topology
             .kv
@@ -123,6 +136,7 @@ impl BalancedNetwork {
             q_max: f64,
         }
         let mut held: Vec<Option<Held>> = (0..topology.kv.len()).map(|_| None).collect();
+        let mut machines = Vec::new();
         for (id, g) in model.generators.iter() {
             let at = topology.bus(model, "generator", id, &g.node)?;
             let s = Complex::new(g.p.total(), g.q.total()) / base;
@@ -142,8 +156,30 @@ impl BalancedNetwork {
                     "generator \"{id}\": it holds a voltage, so its power cannot follow it"
                 )));
             }
-            let voltage = kv / topology.kv[at];
-            let here = held[at].get_or_insert(Held {
+            let holds = g.voltage_node.as_ref().unwrap_or(&g.node);
+            let Some(bus) = topology.bus(model, "generator", id, holds)? else {
+                notes.push(format!(
+                    "generator \"{id}\" holds the voltage of node \"{holds}\", which is out of \
+                     service: it feeds in its stated reactive power"
+                ));
+                continue;
+            };
+            let voltage = kv / topology.kv[bus];
+            let (q_min, q_max) = (
+                g.q_min.map_or(f64::NEG_INFINITY, |q| q / base),
+                g.q_max.map_or(f64::INFINITY, |q| q / base),
+            );
+            machines.push(RegulatingMachine {
+                id: id.to_string(),
+                at_bus: at,
+                controls_bus: bus,
+                target_pu: voltage,
+                q_min,
+                q_max,
+                q_scheduled: s.im,
+                key: None,
+            });
+            let here = held[bus].get_or_insert(Held {
                 voltage,
                 q: 0.0,
                 q_min: 0.0,
@@ -151,14 +187,15 @@ impl BalancedNetwork {
             });
             if here.voltage != voltage {
                 notes.push(format!(
-                    "generators hold different voltages at node \"{}\"; that of \"{id}\" is taken",
-                    g.node
+                    "generators hold different voltages at node \"{holds}\"; that of \"{id}\" is taken"
                 ));
             }
             here.voltage = voltage;
-            here.q += s.im;
-            here.q_min += g.q_min.map_or(f64::NEG_INFINITY, |q| q / base);
-            here.q_max += g.q_max.map_or(f64::INFINITY, |q| q / base);
+            if bus == at {
+                here.q += s.im;
+            }
+            here.q_min += q_min;
+            here.q_max += q_max;
         }
         for (bus, held) in buses.iter_mut().zip(&held) {
             if let Some(held) = held {
@@ -291,6 +328,7 @@ impl BalancedNetwork {
             transformer_ends,
             transformer3_ends,
             grid_branch,
+            machines,
             notes,
         })
     }
@@ -299,14 +337,23 @@ impl BalancedNetwork {
     pub(super) fn solve(
         &self,
         model: &Model,
-        options: PowerFlowOptions,
+        mut options: PowerFlowOptions,
     ) -> Result<PowerFlow<f64>, ModelError> {
-        let report = run_power_flow(
-            self.buses.clone(),
+        options.control_remote_voltage |= self.machines.iter().any(|m| m.at_bus != m.controls_bus);
+        let mut ybus = build_ybus(self.buses.len(), &self.lines, &self.transformers);
+        stamp_shunts(&mut ybus, &self.shunts);
+        let ybus = ybus.finish();
+        let mut start = self.buses.clone();
+        without_supply(&mut start, &ybus);
+        let report = run_power_flow_with_remote(
+            start,
             &self.lines,
             &self.transformers,
             &self.shunts,
             TapData::none(),
+            RemoteControlData {
+                machines: &self.machines,
+            },
             options,
         );
         let buses = &report.buses;
@@ -322,13 +369,13 @@ impl BalancedNetwork {
         }
         let mut voltages = Table::default();
         for ((id, node), at) in model.nodes.iter().zip(&self.topology.bus_of_node) {
-            if let Some(bus) = at.filter(|&at| supplied[at]).map(|at| &buses[at]) {
+            if let Some(at) = at.filter(|&at| supplied[at]) {
                 voltages.insert(
                     id,
                     Voltage {
-                        pu: bus.voltage_mag,
-                        kv: bus.voltage_mag * node.kv,
-                        angle: bus.voltage_ang.to_degrees(),
+                        pu: buses[at].voltage_mag * (self.topology.kv[at] / node.kv),
+                        kv: buses[at].voltage_mag * self.topology.kv[at],
+                        angle: buses[at].voltage_ang.to_degrees(),
                     },
                 );
             }
@@ -346,9 +393,7 @@ impl BalancedNetwork {
 
         // What the solve found the buses to feed in beyond what the model says they do: the output
         // of whatever balances the bus.
-        let mut ybus = build_ybus(buses.len(), &self.lines, &self.transformers);
-        stamp_shunts(&mut ybus, &self.shunts);
-        let (p, q) = power_injections(buses, &ybus.finish());
+        let (p, q) = power_injections(buses, &ybus);
         let rest: Vec<Complex<f64>> = self
             .buses
             .iter()

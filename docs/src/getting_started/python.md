@@ -23,7 +23,7 @@ carries a full worked example of that input format.
 
 ## One grid, several analyses
 
-`gridoxide.Model` loads a grid once, from a MATPOWER case or a PGM JSON file, to be changed by the ids of
+`gridoxide.Model` loads a grid once, from a MATPOWER case, a PGM JSON file or a directory of CGMES profiles, to be changed by the ids of
 its equipment and analysed again: see [The Model](./model.md). The classes below each read a file for
 one kind of analysis, and work by index and in per unit.
 

@@ -132,6 +132,7 @@ pub fn to_model(input: &PgmInput, frequency: f64) -> Result<Model, ModelError> {
                     high: t.tap_min.max(t.tap_max),
                     neutral: t.tap_nom,
                     step_kv: t.tap_size / 1e3,
+                    table: None,
                 }),
                 windings: winding(t.winding_from)
                     .zip(winding(t.winding_to))
@@ -249,15 +250,18 @@ fn three_winding(t: &PgmThreeWindingTransformer) -> Transformer3 {
     let (z1, y) = ohmic(u[0], t.sn_1, uk.0, pk.0, t.i0, t.p0);
     let (z2, _) = ohmic(u[0], t.sn_2, uk.1, pk.1, 0.0, 0.0);
     let (z3, _) = ohmic(u[0], t.sn_3, uk.2, pk.2, 0.0, 0.0);
+    // The impedances come out seen from the first winding.
+    let own = u.map(|u_own| (u_own / u[0]).powi(2));
     Transformer3 {
         name: None,
         nodes: [t.node_1, t.node_2, t.node_3].map(|n| n.to_string()),
         in_service: Ends([t.status_1, t.status_2, t.status_3].map(|s| s != 0)),
         rated_kv: u.map(|u| u / 1e3),
-        r: [z1.re, z2.re, z3.re],
-        x: [z1.im, z2.im, z3.im],
-        g: y.re,
-        b: y.im,
+        r: [z1.re, z2.re * own[1], z3.re * own[2]],
+        x: [z1.im, z2.im * own[1], z3.im * own[2]],
+        g: [y.re, 0.0, 0.0],
+        b: [y.im, 0.0, 0.0],
+        taps: Vec::new(),
         shift: [30.0 * t.clock_12 as f64, 30.0 * t.clock_13 as f64],
         windings: match [t.winding_1, t.winding_2, t.winding_3].map(winding) {
             [Some(a), Some(b), Some(c)] => Some([a, b, c]),

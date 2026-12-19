@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use gridoxide::matpower::{self, MatpowerCase};
 use gridoxide::model::{
-    ExternalGrid, Generator, Line, Load, Model, ModelError, Node, Power, PowerFlow, Switch,
-    Transformer, Winding, ZeroSequence,
+    Ends, ExternalGrid, Generator, Line, Load, Model, ModelError, Node, Power, PowerFlow, Switch,
+    TapChanger, TapStep, Transformer, Winding, ZeroSequence,
 };
 use gridoxide::opf::OptStatus;
 use gridoxide::opf::ac::AcOpfOptions;
@@ -500,6 +500,7 @@ fn what_is_missing_is_named() {
     let mut held = small();
     let generator = Generator {
         voltage: Some(10.2),
+        voltage_node: None,
         ..Generator::new("far", 1.0, 0.0)
     };
     held.generators.insert("g", generator);
@@ -550,4 +551,106 @@ fn the_optimal_power_flow_follows_a_change() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("\"bus 2\" has no connection"), "{error}");
+}
+
+/// A line between nodes of 380 and 400 kV has no ratio, so both are solved on one base, and each
+/// node's result is per unit of its own nominal voltage.
+#[test]
+fn nodes_joined_by_a_line_share_a_base() {
+    let mut model = Model::new(100.0);
+    for (id, kv) in [("a", 400.0), ("b", 400.0), ("c", 380.0)] {
+        model.nodes.insert(id, Node::new(kv));
+    }
+    model
+        .external_grids
+        .insert("grid", ExternalGrid::ideal("a", 400.0));
+    model.lines.insert("ab", Line::new("a", "b", 0.5, 5.0));
+    model.lines.insert("bc", Line::new("b", "c", 0.5, 5.0));
+    let result = model.power_flow(PowerFlowOptions::default()).unwrap();
+    assert!(result.converged);
+    let c = result.voltages.get("c").unwrap();
+    assert!((c.kv - 400.0).abs() < 1e-9, "{c:?}");
+    assert!((c.pu - 400.0 / 380.0).abs() < 1e-9, "{c:?}");
+    assert!(
+        result.notes.iter().any(|n| n.contains("380 kV")),
+        "{:?}",
+        result.notes
+    );
+}
+
+/// A tap changer that is a table of one equal step each is the one given by its step, and a table
+/// without a step per position is refused.
+#[test]
+fn a_tap_table_is_equal_steps_written_out() {
+    let mut model = Model::new(100.0);
+    model.nodes.insert("a", Node::new(110.0));
+    model.nodes.insert("b", Node::new(20.0));
+    model
+        .external_grids
+        .insert("grid", ExternalGrid::ideal("a", 110.0));
+    model.loads.insert("load", Load::new("b", 20.0, 5.0));
+    let steps = TapChanger {
+        winding: 0,
+        position: 3,
+        low: -5,
+        high: 5,
+        neutral: 0,
+        step_kv: 1.1,
+        table: None,
+    };
+    let transformer = |tap: TapChanger| Transformer {
+        name: None,
+        from: "a".into(),
+        to: "b".into(),
+        in_service: Ends::default(),
+        rated_kv: [110.0, 20.0],
+        r: 0.05,
+        x: 1.2,
+        g: 0.0,
+        b: 0.0,
+        shift: 0.0,
+        tap: Some(tap),
+        windings: None,
+        rating_mva: None,
+        angle_min: None,
+        angle_max: None,
+    };
+    let mut kv = |tap: TapChanger| {
+        model.transformers.insert("t", transformer(tap));
+        let result = model.power_flow(PowerFlowOptions::default())?;
+        Ok::<_, ModelError>(result.voltages.get("b").unwrap().kv)
+    };
+    let equal = kv(steps.clone()).unwrap();
+    let row = |k: i32| TapStep {
+        ratio: 1.0 + 0.01 * f64::from(k),
+        angle: 0.0,
+        x: None,
+    };
+    let mut table = TapChanger {
+        table: Some((-5..=5).map(row).collect()),
+        ..steps
+    };
+    assert!((kv(table.clone()).unwrap() - equal).abs() < 1e-9);
+    // The reactance of the position it is at counts, instead of the transformer's.
+    table.table.as_mut().unwrap()[8].x = Some(2.4);
+    assert!(kv(table.clone()).unwrap() < equal - 0.1);
+    table.table.as_mut().unwrap().pop();
+    let error = kv(table).unwrap_err().to_string();
+    assert!(error.contains("one step per position"), "{error}");
+}
+
+/// The start of the solve is found for the whole grid at once, which one node without supply must
+/// not spoil for the rest.
+#[test]
+fn what_has_no_supply_does_not_change_the_rest() {
+    let mut model = matpower::to_model(&case("matpower/case118.m")).unwrap();
+    let before = solved(&model);
+    model.nodes.insert("alone", Node::new(110.0));
+    model
+        .loads
+        .insert("unsupplied", Load::new("alone", 5.0, 1.0));
+    let after = solved(&model);
+    assert_eq!(before.iterations, after.iterations);
+    assert!(after.voltages.get("alone").is_none());
+    assert!(difference(&before, &after) < 1e-12);
 }

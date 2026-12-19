@@ -375,7 +375,8 @@ impl PyModel {
         Model::new(base_mva).into()
     }
 
-    /// Reads a grid from a MATPOWER case (`.m`) or a power-grid-model input document (`.json`).
+    /// Reads a grid from a MATPOWER case (`.m`), a power-grid-model input document (`.json`) or a
+    /// directory of CGMES profiles.
     #[staticmethod]
     fn load(py: Python<'_>, path: PathBuf) -> PyResult<Self> {
         py.detach(|| crate::load::model(&path))
