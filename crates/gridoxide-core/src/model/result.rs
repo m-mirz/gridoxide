@@ -1,6 +1,7 @@
 //! A power flow's result by the ids of the model.
 
 use super::Table;
+use crate::outerloop::ControllerOutcome;
 
 /// `T` is `f64` for a balanced result and `[f64; 3]` for phases a, b and c.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -20,6 +21,17 @@ pub struct Flow<T> {
     pub q: T,
 }
 
+/// Where a tap changer that holds something ended.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TapResult {
+    pub transformer: String,
+    pub winding: usize,
+    /// The position in the model, which the solve started from.
+    pub before: i32,
+    pub position: i32,
+    pub outcome: ControllerOutcome,
+}
+
 #[derive(Clone, Debug)]
 pub struct PowerFlow<T> {
     /// Where this is false, nothing below is a solution.
@@ -35,6 +47,8 @@ pub struct PowerFlow<T> {
     pub generators: Table<Flow<T>>,
     /// What each external grid in service feeds in at its node.
     pub external_grids: Table<Flow<T>>,
+    /// The tap changers that were to hold something, if the analysis was to move them.
+    pub taps: Vec<TapResult>,
     /// What was decided for the model where it left something open.
     pub notes: Vec<String>,
 }

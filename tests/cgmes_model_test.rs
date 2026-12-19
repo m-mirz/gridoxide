@@ -472,3 +472,56 @@ fn a_tap_position_is_changed_in_the_model() {
         .position = low;
     assert!((flow(&model) - before).abs() > 1.0);
 }
+
+/// Moved to hold what their controls say, the tap changers end where the network reader's do.
+#[test]
+fn tap_changers_hold_what_they_do_with_the_network_reader() {
+    for (dir, controls) in [
+        ("Svedala/Svedala-Merged", 11),
+        ("PST/PST_PhaseTapChangerTable_Type3", 1),
+        ("PST/PST_PhaseTapChangerLinear_Type1", 1),
+        ("PST/PST_PhaseTapChangerLinear_Type2", 1),
+        ("SmallGrid/SmallGrid-Merged", 0),
+        // Its only control is switched off.
+        ("PowerFlow/PowerFlow", 0),
+    ] {
+        let Some(path) = conformity(dir) else { return };
+        let ds = decode(&[path]);
+        let options = || PowerFlowOptions {
+            control_taps: true,
+            max_outer_iter: 60,
+            ..Default::default()
+        };
+        let net = cgmes_to_network_with(&ds, S_BASE, BusBranchFromTp).unwrap();
+        let there = gridoxide::run_power_flow(
+            net.buses.clone(),
+            &net.lines,
+            &net.transformers,
+            &net.shunts,
+            gridoxide::TapData {
+                changers: &net.tap_changers,
+                regulation: &net.regulation,
+            },
+            options(),
+        );
+        let mut there: Vec<(i32, i32, String)> = (there.outer.iter().flat_map(|o| &o.taps))
+            .map(|c| {
+                (
+                    c.initial_position,
+                    c.final_position,
+                    format!("{:?}", c.outcome),
+                )
+            })
+            .collect();
+        let model = to_model(&ds, BusBranchFromTp).unwrap();
+        let here = model.power_flow(options()).unwrap();
+        assert!(here.converged && here.iterations > 0, "{dir}");
+        let mut here: Vec<(i32, i32, String)> = (here.taps.iter())
+            .map(|t| (t.before, t.position, format!("{:?}", t.outcome)))
+            .collect();
+        there.sort();
+        here.sort();
+        assert_eq!(here.len(), controls, "{dir}");
+        assert_eq!(here, there, "{dir}");
+    }
+}

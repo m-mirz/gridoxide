@@ -22,8 +22,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::*;
 use crate::model::{
-    Ends, ExternalGrid, Generator, Line, Load, Model, Node, Shunt, Switch, TapChanger, TapStep,
-    Topology, Transformer, Transformer3,
+    Ends, ExternalGrid, Generator, Line, Load, Model, Node, Shunt, Switch, TapChanger, TapControl,
+    TapStep, Topology, Transformer, Transformer3,
 };
 use crate::topology::UnionFind;
 
@@ -458,6 +458,8 @@ impl Reader<'_> {
                 .ok_or_else(|| missing("PowerTransformerEnd", id, "PowerTransformer"))?;
             ends_of.entry(of).or_default().push(end);
         }
+        let mut flow_ends = HashMap::new();
+        let mut windings = Vec::new();
         for (id, mut ends) in ends_of {
             ends.sort_by_key(|e| e.get_i64("TransformerEnd.endNumber").unwrap_or(0));
             let terminals = ends
@@ -499,8 +501,128 @@ impl Reader<'_> {
                     });
                 }
             }
+            // As `two_windings` has them, end 1 is `to`.
+            let two = ends.len() == 2;
+            for (k, (end, terminal)) in ends.iter().zip(&terminals).enumerate() {
+                let winding = if two { 1 - k } else { k };
+                flow_ends.insert(*terminal, (id, winding));
+                windings.push((id, winding, end.mrid()));
+            }
         }
+        self.tap_controls(&changers, &flow_ends, &windings);
         Ok(())
+    }
+
+    /// What each tap changer holds. After all transformers are read, since it may be the power
+    /// into another one.
+    fn tap_controls(
+        &mut self,
+        changers: &TapChangerIndex,
+        flow_ends: &HashMap<&str, (&str, usize)>,
+        windings: &[(&str, usize, &str)],
+    ) {
+        for &(id, winding, end) in windings {
+            let control = match self.tap_control(changers, flow_ends, end) {
+                Ok(Some(control)) => control,
+                Ok(None) => continue,
+                Err(why) => {
+                    self.model.notes.push(format!(
+                        "transformer \"{id}\": its tap changer stays at its position, since {why}"
+                    ));
+                    continue;
+                }
+            };
+            let tap = if let Some(t) = self.model.transformers.get_mut(id) {
+                t.tap.as_mut()
+            } else if let Some(t) = self.model.transformers3.get_mut(id) {
+                t.taps.iter_mut().find(|tap| tap.winding == winding)
+            } else {
+                None
+            };
+            if let Some(tap) = tap {
+                tap.control = Some(control);
+            }
+        }
+    }
+
+    /// The control of the tap changer on an end, or why one that is switched on cannot be read.
+    fn tap_control(
+        &self,
+        changers: &TapChangerIndex,
+        flow_ends: &HashMap<&str, (&str, usize)>,
+        end: &str,
+    ) -> Result<Option<TapControl>, String> {
+        let Some((Some(id), switched_on)) = changers.control_of(self.ds, end) else {
+            return Ok(None);
+        };
+        let found = get(self.ds, &id, "TapChangerControl");
+        let enabled = switched_on
+            && found.is_none_or(|rc| rc.get_bool("RegulatingControl.enabled") == Some(true));
+        let read = || -> Result<TapControl, String> {
+            let rc = found.ok_or("its control is not in the files")?;
+            let terminal = rc
+                .get_ref("RegulatingControl.Terminal")
+                .ok_or("its control names no terminal")?;
+            let target = rc
+                .get_f64("RegulatingControl.targetValue")
+                .ok_or("its control has no target")?;
+            let unit = unit_multiplier(rc.get_ref("RegulatingControl.targetValueUnitMultiplier"));
+            let deadband = rc
+                .get_f64("RegulatingControl.targetDeadband")
+                .unwrap_or(0.0)
+                .abs();
+            let mode = rc.get_ref("RegulatingControl.mode").unwrap_or_default();
+            match mode.rsplit('.').next() {
+                Some("voltage") if target <= 0.0 => {
+                    Err(format!("its control holds a voltage of {target}"))
+                }
+                Some("voltage") => Ok(TapControl::Voltage {
+                    node: (self.terminals.node_of.get(terminal))
+                        .ok_or("its control's terminal is at no node")?
+                        .clone(),
+                    target: target * unit / 1e3,
+                    deadband: deadband * unit / 1e3,
+                    enabled,
+                }),
+                Some("activePower") => {
+                    let (branch, end) = self
+                        .flow_end(flow_ends, terminal)
+                        .ok_or("its control's terminal is at no line or transformer")?;
+                    Ok(TapControl::ActivePower {
+                        branch,
+                        end,
+                        target: target * unit / 1e6,
+                        deadband: deadband * unit / 1e6,
+                        enabled,
+                    })
+                }
+                other => Err(format!(
+                    "holding a control of mode \"{}\" is not supported",
+                    other.unwrap_or_default()
+                )),
+            }
+        };
+        match read() {
+            Ok(control) => Ok(Some(control)),
+            Err(_) if !enabled => Ok(None),
+            Err(why) => Err(why),
+        }
+    }
+
+    /// The line or transformer a terminal is of, and which end of it.
+    fn flow_end(
+        &self,
+        flow_ends: &HashMap<&str, (&str, usize)>,
+        terminal: &str,
+    ) -> Option<(String, usize)> {
+        if let Some(&(id, end)) = flow_ends.get(terminal) {
+            let known =
+                self.model.transformers.contains(id) || self.model.transformers3.contains(id);
+            return known.then(|| (id.to_string(), end));
+        }
+        let id = (self.ds.entries.get(terminal)?).get_ref("Terminal.ConductingEquipment")?;
+        let end = (self.terminals.of.get(id)?.iter()).position(|t| *t == terminal)?;
+        (self.model.lines.contains(id)).then(|| (id.to_string(), end))
     }
 
     /// End 1 has the impedance, so it is `to`: see [`super::build_two_winding`].
@@ -669,6 +791,7 @@ impl Reader<'_> {
                         Some(_) => None,
                         None => Some(table.effects.iter().map(step).collect()),
                     },
+                    control: None,
                 }
             }
             _ => TapChanger {
@@ -679,6 +802,7 @@ impl Reader<'_> {
                 neutral: 0,
                 step_kv: 0.0,
                 table: Some(vec![step(&now)]),
+                control: None,
             },
         }))
     }

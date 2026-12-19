@@ -180,7 +180,7 @@ impl PhaseNetwork {
                     ]
                 }
                 LegOf::Three(k, w) => {
-                    transformer3_ends[k][w] = leg.ends[0].then_some((flat, Terminal::From))
+                    transformer3_ends[k][w] = leg.ends[1].then_some((flat, Terminal::To))
                 }
             }
             // `sn` and `uk` only size the weak tie to ground that a side without a zero-sequence
@@ -380,6 +380,7 @@ impl PhaseNetwork {
             transformers3: ends_of(&model.transformers3, &self.transformer3_ends, flow),
             generators,
             external_grids,
+            taps: Vec::new(),
             notes: self.topology.notes.clone(),
         })
     }

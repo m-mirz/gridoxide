@@ -5,6 +5,7 @@ use num_complex::Complex;
 
 use super::{Ends, Model, ModelError, Node, Table, TapChanger, Winding};
 use crate::topology::{UnionFind, ZERO_IMPEDANCE_THRESHOLD, clamp_branch_impedance, merge_groups};
+use crate::types;
 
 /// The buses of a model: its nodes in service, joined by its closed switches.
 #[derive(Clone, Debug)]
@@ -162,7 +163,34 @@ pub(super) enum LegOf {
     Three(usize, usize),
 }
 
-/// A two-winding transformer, or one winding of three with the star point at `to`, in per unit.
+impl LegOf {
+    /// The transformer's id, and the leg's tap changer.
+    pub fn changer<'a>(&self, model: &'a Model) -> (&'a str, Option<&'a TapChanger>) {
+        match *self {
+            LegOf::Two(k) => {
+                let (id, t) = model
+                    .transformers
+                    .iter()
+                    .nth(k)
+                    .expect("a leg's transformer");
+                (id, t.tap.as_ref())
+            }
+            LegOf::Three(k, w) => {
+                let (id, t) = model
+                    .transformers3
+                    .iter()
+                    .nth(k)
+                    .expect("a leg's transformer");
+                (id, t.taps.iter().find(|tap| tap.winding == w))
+            }
+        }
+    }
+}
+
+/// A two-winding transformer, or one winding of three with the star point at `from`, in per unit.
+///
+/// The star point is at `from` so that the winding's impedance is at `to`, beyond the ideal
+/// transformer: a tap changer then moves the ratio alone.
 pub(super) struct Leg {
     pub of: LegOf,
     pub from: usize,
@@ -174,6 +202,8 @@ pub(super) struct Leg {
     pub windings: Option<[Winding; 2]>,
     /// The vector group's hour, 0 to 11, where the shift is a whole one.
     pub clock: i32,
+    /// Of a tap changer that is to hold something, what each of its positions does to the leg.
+    pub changer: Option<types::TapChanger>,
 }
 
 pub(super) struct Branches {
@@ -250,19 +280,39 @@ impl Branches {
             }
             let (kv_from, kv_to) = (topology.kv[from], topology.kv[to]);
             let base = base_ohm(kv_to);
+            let at = |w: [Tapped; 2]| {
+                let y_series = one / pu(t.r, w[0].x.or(w[1].x).unwrap_or(t.x), base);
+                let tap = Complex::from_polar(
+                    (w[0].kv * kv_to) / (w[1].kv * kv_from),
+                    (t.shift + w[0].angle - w[1].angle).to_radians(),
+                );
+                (y_series, tap)
+            };
+            let (y_series, tap) = at(tapped);
+            let changer = t.tap.as_ref().map(|changer| {
+                positions(
+                    "transformer",
+                    id,
+                    changer,
+                    t.rated_kv[changer.winding],
+                    |step| {
+                        let mut windings = tapped;
+                        windings[changer.winding] = step;
+                        at(windings)
+                    },
+                )
+            });
             legs.push(Leg {
                 of: LegOf::Two(k),
                 from,
                 to,
                 ends: [a, b],
-                y_series: one / pu(t.r, tapped[0].x.or(tapped[1].x).unwrap_or(t.x), base),
+                y_series,
                 y_shunt: Complex::new(t.g, t.b) * base,
-                tap: Complex::from_polar(
-                    (tapped[0].kv * kv_to) / (tapped[1].kv * kv_from),
-                    (t.shift + tapped[0].angle - tapped[1].angle).to_radians(),
-                ),
+                tap,
                 windings: t.windings,
                 clock: clock(t.shift),
+                changer: changer.transpose()?.flatten(),
             });
         }
 
@@ -291,28 +341,36 @@ impl Branches {
                 let Some(bus) = at[w] else { continue };
                 // The star point turns with the first winding, so that leg has no shift or vector
                 // group of its own.
-                let shift = if w == 0 { 0.0 } else { -t.shift[w - 1] };
-                let ratio = (tapped[w].kv * kv_star) / (t.rated_kv[first] * topology.kv[bus]);
-                // The impedance is at the winding's own end of the ideal transformer, and a leg has
-                // it at the star point.
-                let to_star = ratio * ratio;
+                let shift = if w == 0 { 0.0 } else { t.shift[w - 1] };
                 let base = base_ohm(topology.kv[bus]);
+                let at = |winding: Tapped| {
+                    let y_series = one / pu(t.r[w], winding.x.unwrap_or(t.x[w]), base);
+                    let tap = Complex::from_polar(
+                        (t.rated_kv[first] * topology.kv[bus]) / (winding.kv * kv_star),
+                        (shift - winding.angle).to_radians(),
+                    );
+                    (y_series, tap)
+                };
+                let (y_series, tap) = at(tapped[w]);
+                let changer = (t.taps.iter().find(|changer| changer.winding == w))
+                    .map(|changer| positions(kind, id, changer, t.rated_kv[w], at));
                 // The connections decide the zero sequence of the legs after the first, which is
                 // always a path from its winding to the star point.
                 let windings = t.windings.map(|of| match w {
                     0 => [Winding::WyeGrounded; 2],
-                    _ => [of[w], of[0]],
+                    _ => [of[0], of[w]],
                 });
                 legs.push(Leg {
                     of: LegOf::Three(k, w),
-                    from: bus,
-                    to: star,
-                    ends: [t.in_service.0[w], true],
-                    y_series: to_star / pu(t.r[w], tapped[w].x.unwrap_or(t.x[w]), base),
-                    y_shunt: Complex::new(t.g[w], t.b[w]) * (base * to_star),
-                    tap: Complex::from_polar(ratio, (shift + tapped[w].angle).to_radians()),
+                    from: star,
+                    to: bus,
+                    ends: [true, t.in_service.0[w]],
+                    y_series,
+                    y_shunt: Complex::new(t.g[w], t.b[w]) * base,
+                    tap,
                     windings,
                     clock: clock(shift),
+                    changer: changer.transpose()?.flatten(),
                 });
             }
         }
@@ -360,22 +418,56 @@ fn tapped<'a, const N: usize>(
             let what = format_args!("winding {w} has two tap changers");
             return Err(invalid(kind, id, what));
         }
-        let Some(step) = changer.step(rated_kv[w]) else {
-            let what = "the tap changer's table does not have one step per position";
-            return Err(invalid(kind, id, what));
-        };
-        finite(kind, id, &[step.angle, step.x.unwrap_or(0.0)])?;
-        let kv = rated_kv[w] * step.ratio;
-        if !(kv > 0.0 && kv.is_finite()) {
-            return Err(invalid(kind, id, format_args!("a winding is at {kv} kV")));
-        }
-        windings[w] = Tapped {
-            kv,
-            angle: step.angle,
-            x: step.x,
-        };
+        windings[w] = winding_at(kind, id, changer, changer.position, rated_kv[w])?;
     }
     Ok(windings)
+}
+
+fn winding_at(
+    kind: &str,
+    id: &str,
+    changer: &TapChanger,
+    position: i32,
+    rated_kv: f64,
+) -> Result<Tapped, ModelError> {
+    let Some(step) = changer.step(position, rated_kv) else {
+        let what = "the tap changer's table does not have one step per position";
+        return Err(invalid(kind, id, what));
+    };
+    finite(kind, id, &[step.angle, step.x.unwrap_or(0.0)])?;
+    let kv = rated_kv * step.ratio;
+    if !(kv > 0.0 && kv.is_finite()) {
+        return Err(invalid(kind, id, format_args!("a winding is at {kv} kV")));
+    }
+    Ok(Tapped {
+        kv,
+        angle: step.angle,
+        x: step.x,
+    })
+}
+
+/// The leg's series admittance and ratio at each position, of a changer that is to hold something.
+fn positions(
+    kind: &str,
+    id: &str,
+    changer: &TapChanger,
+    rated_kv: f64,
+    at: impl Fn(Tapped) -> (Complex<f64>, Complex<f64>),
+) -> Result<Option<types::TapChanger>, ModelError> {
+    if !changer.control.as_ref().is_some_and(|c| c.enabled()) {
+        return Ok(None);
+    }
+    let (low, high) = changer.range();
+    let (series, steps) = (low..=high)
+        .map(|position| Ok(at(winding_at(kind, id, changer, position, rated_kv)?)))
+        .collect::<Result<(Vec<_>, Vec<_>), ModelError>>()?;
+    Ok(Some(types::TapChanger {
+        low,
+        position: changer.position.clamp(low, high),
+        neutral: changer.neutral,
+        steps,
+        series: Some(series),
+    }))
 }
 
 /// The impedance behind which an external grid's voltage is, in per unit; `None` for an ideal one.

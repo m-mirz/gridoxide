@@ -217,6 +217,42 @@ pub struct TapStep {
     pub x: Option<f64>,
 }
 
+/// What a tap changer moves to hold. Its position stays where it is unless an analysis is asked to
+/// move it: see [`PowerFlowOptions::control_taps`](crate::PowerFlowOptions::control_taps).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "holds", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TapControl {
+    /// The voltage of a node, kV, which need not be one of the transformer's.
+    Voltage {
+        node: String,
+        target: f64,
+        /// How wide the band around the target is that is good enough: half of it to each side.
+        deadband: f64,
+        #[serde(default = "yes")]
+        enabled: bool,
+    },
+    /// The active power into a line or transformer, MW.
+    ActivePower {
+        branch: String,
+        /// The end it is measured at: 0 is `from`, 1 is `to`; of three windings, which one.
+        end: usize,
+        target: f64,
+        deadband: f64,
+        #[serde(default = "yes")]
+        enabled: bool,
+    },
+}
+
+impl TapControl {
+    pub fn enabled(&self) -> bool {
+        match self {
+            TapControl::Voltage { enabled, .. } | TapControl::ActivePower { enabled, .. } => {
+                *enabled
+            }
+        }
+    }
+}
+
 /// Changes a winding's voltage, in equal steps or as a table says.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -234,14 +270,20 @@ pub struct TapChanger {
     /// Each position from `low` to `high`, where the steps are not equal or turn the voltage.
     /// `step_kv` is not read then.
     pub table: Option<Vec<TapStep>>,
+    pub control: Option<TapControl>,
 }
 
 impl TapChanger {
-    /// What it does at its present position, or at the nearest one it has, to a winding of this
-    /// rated voltage. `None` where the table does not have one step per position.
-    pub fn step(&self, rated_kv: f64) -> Option<TapStep> {
-        let (low, high) = (self.low.min(self.high), self.low.max(self.high));
-        let position = self.position.clamp(low, high);
+    /// The lowest and the highest position.
+    pub fn range(&self) -> (i32, i32) {
+        (self.low.min(self.high), self.low.max(self.high))
+    }
+
+    /// What it does at a position, or at the nearest one it has, to a winding of this rated
+    /// voltage. `None` where the table does not have one step per position.
+    pub fn step(&self, position: i32, rated_kv: f64) -> Option<TapStep> {
+        let (low, high) = self.range();
+        let position = position.clamp(low, high);
         match &self.table {
             None => Some(TapStep {
                 ratio: 1.0 + f64::from(position - self.neutral) * self.step_kv / rated_kv,

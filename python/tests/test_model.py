@@ -165,3 +165,25 @@ def test_a_cgmes_folder_is_a_model():
     load.in_service = False
     after = m.power_flow()
     assert after.v_pu[load.node] > before.v_pu[load.node]
+
+
+def test_a_tap_changer_holds_a_voltage(model):
+    model.nodes.add("town", kv=20)
+    model.loads.add("town", node="town", p=30, q=10)
+    tap = {"winding": 0, "position": 0, "low": -9, "high": 9, "neutral": 0, "step_kv": 1.1}
+    held = {"holds": "voltage", "node": "town", "target": 20.5, "deadband": 0.3}
+    model.transformers.add(
+        "t", **{"from": "bus 3"}, to="town", rated_kv=(110, 20), r=0.02, x=1.0,
+        tap={**tap, "control": held},
+    )
+    assert model.power_flow().taps == []
+    assert abs(model.power_flow().v_kv["town"] - 20.5) > 0.15
+
+    result = model.power_flow(control_taps=True)
+    (moved,) = result.taps
+    assert (moved["transformer"], moved["before"], moved["outcome"]) == ("t", 0, "in_deadband")
+    assert result.v_kv["town"] == pytest.approx(20.5, abs=0.15)
+    assert model.transformers["t"].tap["position"] == 0
+
+    model.transformers["t"].tap = {**tap, "position": moved["position"]}
+    assert model.power_flow().v_kv["town"] == pytest.approx(result.v_kv["town"], abs=1e-4)

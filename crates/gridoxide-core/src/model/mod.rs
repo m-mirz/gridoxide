@@ -37,11 +37,11 @@ mod topology;
 
 pub use balanced::BalancedNetwork;
 pub use equipment::{
-    Ends, ExternalGrid, Generator, Line, Load, Node, Power, Shunt, Switch, TapChanger, TapStep,
-    Transformer, Transformer3, Winding, ZeroSequence,
+    Ends, ExternalGrid, Generator, Line, Load, Node, Power, Shunt, Switch, TapChanger, TapControl,
+    TapStep, Transformer, Transformer3, Winding, ZeroSequence,
 };
 pub use phases::PhaseNetwork;
-pub use result::{Flow, PowerFlow, Voltage};
+pub use result::{Flow, PowerFlow, TapResult, Voltage};
 pub use table::Table;
 pub use topology::Topology;
 
@@ -184,6 +184,9 @@ impl Model {
     /// Where a generator holds the voltage of another node, its reactive power is found for that,
     /// whatever [`PowerFlowOptions::control_remote_voltage`] says.
     ///
+    /// With [`PowerFlowOptions::control_taps`], the tap changers with a [`TapControl`] move to hold
+    /// what it says. The model keeps its positions; [`PowerFlow::taps`] has those found.
+    ///
     /// A solve that does not converge is not an error: [`PowerFlow::converged`] says so.
     pub fn power_flow(&self, options: PowerFlowOptions) -> Result<PowerFlow<f64>, ModelError> {
         self.balanced()?.solve(self, options)
@@ -192,7 +195,7 @@ impl Model {
     /// Solves the power flow of the three phases. A balanced load or generator has a third in each.
     ///
     /// Lines, transformers and shunts need their zero sequence, and no generator may hold a
-    /// voltage: an error names those in the way.
+    /// voltage: an error names those in the way. Tap changers stay at their position.
     pub fn power_flow_3ph(&self) -> Result<PowerFlow<[f64; 3]>, ModelError> {
         PhaseNetwork::new(self)?.solve(self)
     }

@@ -57,8 +57,7 @@ by_name = {load.name: id for id, load in m.loads.items()}
 m.loads[by_name["Load A"]].p = 250
 ```
 
-Not read yet: HVDC converters, operational limits, the zero sequence and the controls of tap changers,
-which stay at their position.
+Not read yet: HVDC converters, operational limits and the zero sequence.
 
 A model depends on no format. One can also be built from nothing: `Model()`, then
 `m.nodes.add("a", kv=10)` and so on.
@@ -118,6 +117,25 @@ and that of a cable can differ more. MATPOWER cases have no zero sequence.
 
 A generator that holds a voltage is refused in a three-phase power flow, since nothing says which
 phases' voltage it holds or how its reactive power divides over them.
+
+## Tap changers that hold something
+
+A tap changer's `control` says what it is there to hold, the voltage of a node in kV or the active
+power into a line or transformer in MW:
+
+```python
+t.tap = {**t.tap, "control": {"holds": "voltage", "node": "b", "target": 20.5, "deadband": 0.3}}
+t.tap = {**t.tap, "control": {"holds": "active_power", "branch": "line 4", "end": 0,
+                              "target": 100, "deadband": 10}}
+
+result = m.power_flow(control_taps=True)
+result.taps     # [{"transformer": "t", "winding": 0, "before": 0, "position": 4, "outcome": ...}]
+```
+
+Without `control_taps` every tap changer stays at its position. With it, they move in whole steps until
+what they hold is within half the `deadband` of the `target`, or as close as their steps and range
+allow: the `outcome` says which. A deadband narrower than a step may have no position within it. The
+model keeps its own positions.
 
 ## Results
 

@@ -9,11 +9,12 @@ use std::path::{Path, PathBuf};
 use gridoxide::matpower::{self, MatpowerCase};
 use gridoxide::model::{
     Ends, ExternalGrid, Generator, Line, Load, Model, ModelError, Node, Power, PowerFlow, Switch,
-    TapChanger, TapStep, Transformer, Winding, ZeroSequence,
+    TapChanger, TapControl, TapStep, Transformer, Transformer3, Winding, ZeroSequence,
 };
 use gridoxide::opf::OptStatus;
 use gridoxide::opf::ac::AcOpfOptions;
 use gridoxide::opf::from_model;
+use gridoxide::outerloop::ControllerOutcome;
 use gridoxide::pgm::model::to_model;
 use gridoxide::pgm::{PgmInput, PgmNodeAsymOutput, PgmNodeOutput, PgmOutputData};
 use gridoxide::types::ZipKind;
@@ -597,6 +598,7 @@ fn a_tap_table_is_equal_steps_written_out() {
         neutral: 0,
         step_kv: 1.1,
         table: None,
+        control: None,
     };
     let transformer = |tap: TapChanger| Transformer {
         name: None,
@@ -653,4 +655,167 @@ fn what_has_no_supply_does_not_change_the_rest() {
     assert_eq!(before.iterations, after.iterations);
     assert!(after.voltages.get("alone").is_none());
     assert!(difference(&before, &after) < 1e-12);
+}
+
+/// 110 kV behind a three-winding transformer, whose 20 kV winding has the tap changer.
+fn three_windings(position: i32) -> Model {
+    let mut model = Model::new(100.0);
+    for (id, kv) in [("a", 110.0), ("b", 20.0), ("c", 10.0), ("d", 20.0)] {
+        model.nodes.insert(id, Node::new(kv));
+    }
+    (model.external_grids).insert("grid", ExternalGrid::ideal("a", 110.0));
+    model.loads.insert("b", Load::new("d", 20.0, 8.0));
+    model.loads.insert("c", Load::new("c", 5.0, 2.0));
+    model.lines.insert("bd", Line::new("b", "d", 0.1, 0.4));
+    let tap = TapChanger {
+        winding: 1,
+        position,
+        low: -8,
+        high: 8,
+        neutral: 0,
+        step_kv: 0.25,
+        table: None,
+        control: None,
+    };
+    model.transformers3.insert(
+        "t",
+        Transformer3 {
+            name: None,
+            nodes: ["a".into(), "b".into(), "c".into()],
+            in_service: Ends::default(),
+            rated_kv: [110.0, 20.0, 10.0],
+            r: [0.3, 0.02, 0.01],
+            x: [12.0, 0.2, 0.1],
+            g: [1e-6, 0.0, 0.0],
+            b: [-1e-5, -1e-4, 0.0],
+            shift: [0.0, 0.0],
+            taps: vec![tap],
+            windings: None,
+        },
+    );
+    model
+}
+
+/// A controlled tap changer ends where trying every position finds the closest voltage, from
+/// wherever it starts, and the result is that of a model with this position.
+#[test]
+fn a_tap_changer_finds_the_position_that_holds_the_voltage() {
+    const TARGET: f64 = 20.3;
+    let kv = |p: i32| solved(&three_windings(p)).voltages.get("d").unwrap().kv;
+    let best = (-8..=8)
+        .min_by(|a, b| (kv(*a) - TARGET).abs().total_cmp(&(kv(*b) - TARGET).abs()))
+        .unwrap();
+    assert!(best.abs() < 8);
+    for start in [-8, 0, 8] {
+        let mut model = three_windings(start);
+        let control = |enabled| TapControl::Voltage {
+            node: "d".into(),
+            target: TARGET,
+            deadband: 0.25,
+            enabled,
+        };
+        let set = |model: &mut Model, enabled| {
+            model.transformers3.get_mut("t").unwrap().taps[0].control = Some(control(enabled));
+        };
+        let controlled = || PowerFlowOptions {
+            control_taps: true,
+            max_outer_iter: 60,
+            ..options()
+        };
+        set(&mut model, false);
+        let off = model.power_flow(controlled()).unwrap();
+        assert!(off.taps.is_empty());
+        assert!(difference(&off, &solved(&three_windings(start))) < 1e-9);
+
+        set(&mut model, true);
+        assert!(solved(&model).taps.is_empty());
+        let result = model.power_flow(controlled()).unwrap();
+        assert!(result.converged);
+        let [tap] = result.taps.as_slice() else {
+            panic!("{:?}", result.taps);
+        };
+        assert_eq!((tap.transformer.as_str(), tap.winding), ("t", 1));
+        assert_eq!((tap.before, tap.position), (start, best));
+        assert_eq!(tap.outcome, ControllerOutcome::InDeadband);
+
+        let there = solved(&three_windings(best));
+        assert!(difference(&result, &there) < 1e-7);
+        let flows = |r: &PowerFlow<f64>| *r.transformers3.get("t").unwrap();
+        for (a, b) in flows(&result).iter().zip(flows(&there)) {
+            assert!(
+                (a.p - b.p).abs() < 1e-4 && (a.q - b.q).abs() < 1e-4,
+                "{a:?} {b:?}"
+            );
+        }
+        let grid = |r: &PowerFlow<f64>| *r.external_grids.get("grid").unwrap();
+        assert!((grid(&result).q - grid(&there).q).abs() < 1e-4);
+    }
+}
+
+/// A phase shifter in one of two parallel paths holds the power through a line of the other.
+#[test]
+fn a_phase_shifter_holds_the_power_into_a_line() {
+    let mut model = Model::new(100.0);
+    for id in ["a", "m", "b"] {
+        model.nodes.insert(id, Node::new(220.0));
+    }
+    (model.external_grids).insert("grid", ExternalGrid::ideal("a", 220.0));
+    model.loads.insert("load", Load::new("b", 300.0, 50.0));
+    model.lines.insert("direct", Line::new("a", "b", 2.0, 30.0));
+    model.lines.insert("beyond", Line::new("m", "b", 2.0, 30.0));
+    let row = |k: i32| TapStep {
+        ratio: 1.0,
+        angle: f64::from(k),
+        x: None,
+    };
+    let control = |branch: &str, end| TapControl::ActivePower {
+        branch: branch.into(),
+        end,
+        target: 100.0,
+        deadband: 30.0,
+        enabled: true,
+    };
+    let shifter = |control| Transformer {
+        name: None,
+        from: "a".into(),
+        to: "m".into(),
+        in_service: Ends::default(),
+        rated_kv: [220.0, 220.0],
+        r: 0.1,
+        x: 10.0,
+        g: 0.0,
+        b: 0.0,
+        shift: 0.0,
+        tap: Some(TapChanger {
+            winding: 1,
+            position: 0,
+            low: -15,
+            high: 15,
+            neutral: 0,
+            step_kv: 0.0,
+            table: Some((-15..=15).map(row).collect()),
+            control: Some(control),
+        }),
+        windings: None,
+        rating_mva: None,
+        angle_min: None,
+        angle_max: None,
+    };
+    let mut solve = |branch: &str, end| {
+        (model.transformers).insert("shifter", shifter(control(branch, end)));
+        model.power_flow(PowerFlowOptions {
+            control_taps: true,
+            max_outer_iter: 60,
+            ..options()
+        })
+    };
+    let result = solve("direct", 0).unwrap();
+    assert_eq!(result.taps[0].outcome, ControllerOutcome::InDeadband);
+    assert_ne!(result.taps[0].position, 0);
+    let p = result.lines.get("direct").unwrap()[0].p;
+    assert!((p - 100.0).abs() <= 15.0, "{p}");
+
+    let error = |r: Result<PowerFlow<f64>, ModelError>| r.unwrap_err().to_string();
+    assert!(error(solve("nothing", 0)).contains("no line or transformer \"nothing\""));
+    assert!(error(solve("direct", 2)).contains("no end 2"));
 }

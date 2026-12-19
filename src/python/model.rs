@@ -12,7 +12,8 @@ use pyo3::types::{PyBool, PyDict, PyList, PyMapping, PyMappingProxy, PyString, P
 use serde_json::Value;
 
 use crate::PowerFlowOptions;
-use crate::model::{Flow, Model, ModelError, PowerFlow, Table, Voltage};
+use crate::model::{Flow, Model, ModelError, PowerFlow, Table, TapResult, Voltage};
+use crate::outerloop::ControllerOutcome;
 
 type Shared = Arc<Mutex<Model>>;
 
@@ -463,19 +464,23 @@ impl PyModel {
     ///
     /// `enforce_q_limits`, `tol` (per unit) and `max_iter` are for the balanced one. Raises
     /// `RuntimeError` if it does not converge, and `ValueError` for a model it cannot take.
-    #[pyo3(signature = (three_phase=false, *, enforce_q_limits=None, tol=None, max_iter=None))]
+    ///
+    /// `control_taps=True` moves the tap changers that have a `control` to hold what it says. The
+    /// model keeps its positions; those found are in the result's `taps`.
+    #[pyo3(signature = (three_phase=false, *, enforce_q_limits=None, control_taps=false, tol=None, max_iter=None))]
     fn power_flow(
         &self,
         py: Python<'_>,
         three_phase: bool,
         enforce_q_limits: Option<bool>,
+        control_taps: bool,
         tol: Option<f64>,
         max_iter: Option<usize>,
     ) -> PyResult<PyPowerFlow> {
         if three_phase {
-            if enforce_q_limits.is_some() || tol.is_some() || max_iter.is_some() {
+            if enforce_q_limits.is_some() || control_taps || tol.is_some() || max_iter.is_some() {
                 return Err(PyValueError::new_err(
-                    "enforce_q_limits, tol and max_iter are for a balanced power flow",
+                    "enforce_q_limits, control_taps, tol and max_iter are for a balanced power flow",
                 ));
             }
             let result = py.detach(|| lock(&self.model).power_flow_3ph());
@@ -483,6 +488,11 @@ impl PyModel {
         }
         let mut options = PowerFlowOptions::default();
         options.enforce_q_limits = enforce_q_limits.unwrap_or(options.enforce_q_limits);
+        options.control_taps = control_taps;
+        if control_taps {
+            // A changer moves a few positions per pass, and may have 30 to go.
+            options.max_outer_iter = 60;
+        }
         options.tol = tol.unwrap_or(options.tol);
         options.max_iter = max_iter.unwrap_or(options.max_iter);
         let result = py.detach(|| lock(&self.model).power_flow(options));
@@ -584,6 +594,24 @@ fn voltage<T: Phased>(
     by_id(py, table, |py, v| of(v).to_py(py))
 }
 
+fn tap(py: Python<'_>, t: &TapResult) -> PyResult<Py<PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("transformer", &t.transformer)?;
+    dict.set_item("winding", t.winding)?;
+    dict.set_item("before", t.before)?;
+    dict.set_item("position", t.position)?;
+    let outcome = match t.outcome {
+        ControllerOutcome::InDeadband => "in_deadband",
+        ControllerOutcome::AtLimit => "at_limit",
+        ControllerOutcome::Closest => "closest",
+        ControllerOutcome::Insensitive => "insensitive",
+        ControllerOutcome::Hunting => "hunting",
+        ControllerOutcome::Unfinished => "unfinished",
+    };
+    dict.set_item("outcome", outcome)?;
+    Ok(dict.unbind())
+}
+
 /// A solved power flow, by the ids of the model. A value is a float, or of a three-phase power flow
 /// a tuple of phases a, b and c.
 #[pyclass(frozen, get_all, module = "gridoxide", name = "ModelPowerFlow")]
@@ -605,6 +633,11 @@ pub struct PyPowerFlow {
     /// Id to `(p, q)`: what it feeds in.
     generators: Py<PyDict>,
     external_grids: Py<PyDict>,
+    /// A dict for each tap changer that was to hold something: its `transformer` and `winding`, its
+    /// `position` and the one `before`, and the `outcome`: `"in_deadband"`, `"at_limit"`,
+    /// `"closest"` where no position comes closer, `"insensitive"` where it has no influence on
+    /// what it is to hold, `"hunting"` or `"unfinished"`.
+    taps: Vec<Py<PyDict>>,
     /// What was decided for the model where it left something open.
     notes: Vec<String>,
 }
@@ -634,6 +667,7 @@ impl PyPowerFlow {
             transformers3: flows(py, &r.transformers3)?,
             generators: by_id(py, &r.generators, flow)?,
             external_grids: by_id(py, &r.external_grids, flow)?,
+            taps: r.taps.iter().map(|t| tap(py, t)).collect::<PyResult<_>>()?,
             notes: r.notes,
         })
     }

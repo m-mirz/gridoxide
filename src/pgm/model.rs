@@ -133,6 +133,7 @@ pub fn to_model(input: &PgmInput, frequency: f64) -> Result<Model, ModelError> {
                     neutral: t.tap_nom,
                     step_kv: t.tap_size / 1e3,
                     table: None,
+                    control: None,
                 }),
                 windings: winding(t.winding_from)
                     .zip(winding(t.winding_to))

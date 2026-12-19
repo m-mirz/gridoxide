@@ -3,13 +3,16 @@
 use num_complex::Complex;
 
 use super::topology::{Branches, LegOf, PuLine, Topology, grid_impedance};
-use super::{Flow, Model, ModelError, PowerFlow, Table, Voltage};
+use super::{Flow, Model, ModelError, PowerFlow, Table, TapControl, TapResult, Voltage};
 use crate::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
 use crate::network::{ShuntAdm, YBusSparse, build_ybus, classify, connected_components};
 use crate::network::{effective_injection, half_open_branch_shunt, mark_unreferenced_islands};
 use crate::network::{power_injections, stamp_shunts};
+use crate::outerloop::{RegulationMode, TapRegulation};
 use crate::solver::{IslandStatus, SolveStatus};
-use crate::types::{Bus, BusType, Line, RegulatingMachine, Transformer, ZipKind, ZipTerm};
+use crate::types::{
+    Bus, BusType, Line, RegulatingMachine, TapChanger, Transformer, ZipKind, ZipTerm,
+};
 use crate::{PowerFlowOptions, RemoteControlData, TapData, run_power_flow_with_remote};
 
 /// What the solvers take, with where each element of the model went.
@@ -33,6 +36,11 @@ pub struct BalancedNetwork {
     grid_branch: Vec<Option<usize>>,
     /// The generators that hold a voltage, with the bus they feed in at and the one they hold.
     pub machines: Vec<RegulatingMachine>,
+    /// By place in [`transformers`](Self::transformers), for those whose position may be moved.
+    pub changers: Vec<Option<TapChanger>>,
+    /// What those hold.
+    pub regulation: Vec<TapRegulation>,
+    leg_of: Vec<LegOf>,
     /// What was decided for the model where it left something open.
     pub notes: Vec<String>,
 }
@@ -283,7 +291,11 @@ impl BalancedNetwork {
         let mut transformers = Vec::with_capacity(branches.legs.len());
         let mut transformer_ends = vec![[None; 2]; model.transformers.len()];
         let mut transformer3_ends = vec![[None; 3]; model.transformers3.len()];
-        for leg in &branches.legs {
+        let mut changers = Vec::with_capacity(branches.legs.len());
+        let mut leg_of = Vec::with_capacity(branches.legs.len());
+        for leg in branches.legs {
+            leg_of.push(leg.of);
+            changers.push(leg.changer);
             let flat = lines.len() + transformers.len();
             match leg.of {
                 LegOf::Two(k) => {
@@ -293,7 +305,7 @@ impl BalancedNetwork {
                     ]
                 }
                 LegOf::Three(k, w) => {
-                    transformer3_ends[k][w] = leg.ends[0].then_some((flat, Terminal::From))
+                    transformer3_ends[k][w] = leg.ends[1].then_some((flat, Terminal::To))
                 }
             }
             transformers.push(Transformer {
@@ -304,6 +316,86 @@ impl BalancedNetwork {
                 y_series: leg.y_series,
                 y_shunt: leg.y_shunt,
                 tap: leg.tap,
+            });
+        }
+
+        let mut regulation = Vec::new();
+        for (transformer, (of, changer)) in leg_of.iter().zip(&changers).enumerate() {
+            let (id, tap) = of.changer(model);
+            let (Some(_), Some(control)) = (changer, tap.and_then(|t| t.control.as_ref())) else {
+                continue;
+            };
+            let (controlled_bus, mode, target, deadband) = match control {
+                TapControl::Voltage {
+                    node,
+                    target,
+                    deadband,
+                    ..
+                } => {
+                    let Some(bus) = topology.bus(model, "transformer", id, node)? else {
+                        notes.push(format!(
+                            "transformer \"{id}\" holds the voltage of node \"{node}\", which is \
+                             out of service: its tap changer stays at its position"
+                        ));
+                        continue;
+                    };
+                    let kv = topology.kv[bus];
+                    (bus, RegulationMode::Voltage, target / kv, deadband / kv)
+                }
+                TapControl::ActivePower {
+                    branch,
+                    end,
+                    target,
+                    deadband,
+                    ..
+                } => {
+                    let ends = if let Some(k) = model.lines.position(branch) {
+                        line_ends[k].as_slice()
+                    } else if let Some(k) = model.transformers.position(branch) {
+                        transformer_ends[k].as_slice()
+                    } else if let Some(k) = model.transformers3.position(branch) {
+                        transformer3_ends[k].as_slice()
+                    } else {
+                        return Err(ModelError::Invalid(format!(
+                            "transformer \"{id}\": there is no line or transformer \"{branch}\", \
+                             whose power its tap changer holds"
+                        )));
+                    };
+                    let Some(end) = ends.get(*end) else {
+                        return Err(ModelError::Invalid(format!(
+                            "transformer \"{id}\": \"{branch}\", whose power its tap changer \
+                             holds, has no end {end}, counted from 0"
+                        )));
+                    };
+                    let Some((branch, terminal)) = *end else {
+                        notes.push(format!(
+                            "transformer \"{id}\" holds the power into \"{branch}\", which is \
+                             open there: its tap changer stays at its position"
+                        ));
+                        continue;
+                    };
+                    let mode = RegulationMode::ActivePower { branch, terminal };
+                    (0, mode, target / base, deadband / base)
+                }
+            };
+            let possible = match mode {
+                RegulationMode::Voltage => target > 0.0 && target.is_finite(),
+                RegulationMode::ActivePower { .. } => target.is_finite(),
+            };
+            if !(possible && deadband >= 0.0 && deadband.is_finite()) {
+                return Err(ModelError::Invalid(format!(
+                    "transformer \"{id}\": the target or the deadband of its tap changer is not a \
+                     value it can hold"
+                )));
+            }
+            regulation.push(TapRegulation {
+                transformer,
+                controlled_bus,
+                mode,
+                target,
+                deadband,
+                enabled: true,
+                id: id.to_string(),
             });
         }
 
@@ -329,6 +421,9 @@ impl BalancedNetwork {
             transformer3_ends,
             grid_branch,
             machines,
+            changers,
+            regulation,
+            leg_of,
             notes,
         })
     }
@@ -350,7 +445,10 @@ impl BalancedNetwork {
             &self.lines,
             &self.transformers,
             &self.shunts,
-            TapData::none(),
+            TapData {
+                changers: &self.changers,
+                regulation: &self.regulation,
+            },
             RemoteControlData {
                 machines: &self.machines,
             },
@@ -381,7 +479,34 @@ impl BalancedNetwork {
             }
         }
 
-        let params = branch_params(&self.lines, &self.transformers);
+        let outer = report.outer.as_ref();
+        // Where tap changers moved, the flows are those of the network as they left it.
+        let moved = outer.map(|o| &o.transformers).filter(|t| !t.is_empty());
+        let transformers = moved.unwrap_or(&self.transformers);
+        let ybus = match moved {
+            Some(_) => {
+                let mut ybus = build_ybus(self.buses.len(), &self.lines, transformers);
+                stamp_shunts(&mut ybus, &self.shunts);
+                ybus.finish()
+            }
+            None => ybus,
+        };
+        let mut controllers: Vec<_> = outer.into_iter().flat_map(|o| &o.taps).collect();
+        controllers.sort_by_key(|c| c.transformer);
+        let taps = (controllers.into_iter())
+            .map(|c| {
+                let (id, tap) = self.leg_of[c.transformer].changer(model);
+                TapResult {
+                    transformer: id.to_string(),
+                    winding: tap.map_or(0, |t| t.winding),
+                    before: c.initial_position,
+                    position: c.final_position,
+                    outcome: c.outcome,
+                }
+            })
+            .collect();
+
+        let params = branch_params(&self.lines, transformers);
         let v = bus_voltages(buses);
         let flow = |end: Option<(usize, Terminal)>| {
             let (p, q) = end.map_or((0.0, 0.0), |(k, t)| terminal_flow(&params[k], t, &v));
@@ -436,13 +561,15 @@ impl BalancedNetwork {
 
         Ok(PowerFlow {
             converged: report.stats.status == SolveStatus::Converged,
-            iterations: report.stats.iterations(),
+            iterations: (outer.and_then(|o| o.report.as_ref()))
+                .map_or(report.stats.iterations(), |r| r.newton_iterations),
             voltages,
             lines: ends_of(&model.lines, &self.line_ends, flow),
             transformers: ends_of(&model.transformers, &self.transformer_ends, flow),
             transformers3: ends_of(&model.transformers3, &self.transformer3_ends, flow),
             generators: self.generator_output(model, buses, &supplied, &by_grid, &rest)?,
             external_grids,
+            taps,
             notes: self.notes.clone(),
         })
     }
