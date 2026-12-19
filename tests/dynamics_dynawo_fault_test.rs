@@ -398,3 +398,92 @@ fn ieee_57_follows_dynawo_through_a_load_step() {
     let allowed = ([1e-4, 5e-4, 5e-4, 5e-4], [5e-6, 1e-4, 1e-4, 2e-4]);
     assert_eq!(compare(case, &ran, (10.0, 1.0), allowed, None), 7 + 7);
 }
+
+/// IEEE 14 through CGMES: the same fault and curves as for Dynawo's own files above, read from a
+/// model with a DY profile (benchmark-grids' `cgmes-dynamics`).
+///
+/// CGMES states some of it otherwise. The controls have a lag of 1 ms, salient poles no
+/// saturation on the q axis, the step-up transformers are branches, and a capacitor gives the
+/// reactive power of the one load that does.
+#[cfg(feature = "cgmes")]
+#[test]
+fn ieee_14_through_cgmes_follows_dynawo_through_a_fault() {
+    use gridoxide::cgmes::dynamics::{CgmesDynamicsOptions, cgmes_to_dynamics};
+    use gridoxide::cgmes::{cgmes_to_network, load_profiles};
+    use gridoxide::dynamics::json::{AvrSpec, GovSpec, MachineSpec};
+
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/benchmark-grids/cgmes-dynamics/ieee14");
+    let files = ["EQ", "SSH", "TP", "DY"].map(|p| dir.join(format!("ieee14_{p}.xml")));
+    let ds = load_profiles(&files.each_ref().map(|f| f.as_path())).expect("decodes");
+    let name = |mrid: &str| ds.entries[mrid].get_str("IdentifiedObject.name").unwrap();
+    let net = cgmes_to_network(&ds, 100e6).expect("converts");
+    let solved = gridoxide::run_power_flow(
+        net.buses.clone(),
+        &net.lines,
+        &net.transformers,
+        &net.shunts,
+        gridoxide::TapData::none(),
+        gridoxide::PowerFlowOptions::default(),
+    );
+    let options = CgmesDynamicsOptions {
+        speed_voltages: true,
+        ..Default::default()
+    };
+    let mut dynamics = cgmes_to_dynamics(&ds, &net, &solved.buses, &options).expect("builds");
+    assert_eq!(dynamics.report, Default::default());
+    let count =
+        |of: fn(&MachineSpec) -> bool| (dynamics.machines.iter()).filter(|m| of(&m.model)).count();
+    assert_eq!(count(|m| matches!(m, MachineSpec::GenRoundSaturated(_))), 3);
+    assert_eq!(
+        count(|m| matches!(m, MachineSpec::GenSalientSaturated(_))),
+        1
+    );
+    assert_eq!(count(|m| matches!(m, MachineSpec::GenSalient(_))), 1);
+    for m in &dynamics.machines {
+        assert!(matches!(m.avr, Some(AvrSpec::Sexs(_))), "{m:?}");
+        assert!(matches!(m.gov, Some(GovSpec::Tgov1(_))), "{m:?}");
+    }
+    assert!(dynamics.system.max_derivative() < 1e-9);
+
+    // Under the names of Dynawo's recording: `_BUS____2_TN` is `Bus 2` here.
+    let dynawo = |mrid: &str, end: &str| {
+        let (kind, number) = name(mrid).split_once(' ').unwrap();
+        format!("{}{number:_>5}_{end}", kind.to_uppercase())
+    };
+    let labels: Vec<String> = (net.bus_ids.iter())
+        .map(|id| format!("_{}", dynawo(id, "TN")))
+        .collect();
+    let bus = at(&labels, "_BUS____2_TN");
+    let case = "ieee14_fault";
+    let end = recorded(case).1.last().unwrap()[0];
+    let mut report = run_dynamics(
+        &mut dynamics.system,
+        &DynamicsOptions {
+            end_time: end,
+            step: 0.002,
+            events: vec![
+                Event::new(
+                    FAULT,
+                    EventKind::BusFault {
+                        bus,
+                        y: REACTANCE.inv(),
+                    },
+                ),
+                Event::new(CLEARED, EventKind::ClearFault { bus }),
+            ],
+            ..Default::default()
+        },
+    );
+    assert_eq!(report.status, DynamicsStatus::Completed);
+    for series in &mut report.trajectory.names {
+        if let Some((mrid, state)) = series.split_once('.')
+            && ds.entries.contains_key(mrid)
+        {
+            *series = format!("{}.{state}", dynawo(mrid, "SM"));
+        }
+    }
+    let allowed = ([4e-4, 6e-4, 1.2e-3, 1.5e-3], [5e-6, 1e-5, 5e-4, 1e-3]);
+    let ran = (report.trajectory, labels);
+    assert_eq!(compare(case, &ran, (end, 1.0), allowed, None), 14 + 5);
+}

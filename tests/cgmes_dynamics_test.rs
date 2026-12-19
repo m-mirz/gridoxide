@@ -1,15 +1,14 @@
 //! A CGMES model with a DY profile as a dynamic system (`cgmes::dynamics`), on two small grids
 //! written for it (benchmark-grids' `cgmes-dynamics`).
 //!
-//! `kundur13` is the case `dynamics_reference_test.rs` checks against Dynawo, so here it only
-//! has to come out the same through CGMES. `two_area` is checked against ANDES, whose curves are
-//! stored beside it: a fault at bus 8, cleared after 100 ms by tripping one of the two lines to
-//! bus 9.
+//! Both are cases Dynawo has curves for. `kundur13` is the one `dynamics_reference_test.rs` checks
+//! against them, so here it only has to come out the same through CGMES. `ieee14` is compared with
+//! its curves in `dynamics_dynawo_fault_test.rs`.
 
-use std::collections::HashMap;
 use std::path::Path;
 
-use cimmodel::base::FieldValue;
+use cimmodel::base::{Element, FieldValue};
+use cimmodel::registry::type_registry;
 use gridoxide::cgmes::dynamics::{CgmesDynamics, CgmesDynamicsOptions, cgmes_to_dynamics};
 use gridoxide::cgmes::{CgmesNetwork, CimDataset, cgmes_to_network, load_profiles};
 use gridoxide::dynamics::json::{DynamicsData, DynamicsDocument, EventSpec, MachineSpec, UnitSpec};
@@ -17,6 +16,7 @@ use gridoxide::dynamics::{
     DynamicsOptions, DynamicsReport, DynamicsStatus, Event, EventKind, run_dynamics,
 };
 use gridoxide::json::NetworkData;
+use gridoxide::network::{build_ybus, power_injections, stamp_shunts};
 use gridoxide::solver::SolveStatus;
 use gridoxide::types::{Bus, BusType, Line};
 use gridoxide::{PowerFlowOptions, TapData, run_power_flow};
@@ -24,17 +24,13 @@ use num_complex::Complex;
 
 const DIR: &str = "tests/data/benchmark-grids/cgmes-dynamics";
 
-const KUNDUR13: CgmesDynamicsOptions = CgmesDynamicsOptions {
+/// As Dynawo has its machines.
+const DYNAWO: CgmesDynamicsOptions = CgmesDynamicsOptions {
     s_base_va: 100e6,
     f_nom: 50.0,
     speed_voltages: true,
+    typical_data: false,
 };
-const TWO_AREA: CgmesDynamicsOptions = CgmesDynamicsOptions {
-    s_base_va: 100e6,
-    f_nom: 60.0,
-    speed_voltages: false,
-};
-
 fn dataset(name: &str) -> CimDataset {
     let files = ["EQ", "SSH", "TP", "DY"]
         .map(|p| Path::new(DIR).join(name).join(format!("{name}_{p}.xml")));
@@ -85,7 +81,7 @@ fn system(ds: &CimDataset, opts: &CgmesDynamicsOptions) -> (CgmesNetwork, CgmesD
 fn refused(ds: &CimDataset) -> String {
     let net = cgmes_to_network(ds, 100e6).expect("converts");
     // Refused before the operating point matters, so it needs no solve.
-    cgmes_to_dynamics(ds, &net, &net.buses, &TWO_AREA)
+    cgmes_to_dynamics(ds, &net, &net.buses, &DYNAWO)
         .map(|_| ())
         .expect_err("refused")
         .to_string()
@@ -125,9 +121,9 @@ fn kundur13_events(ds: &CimDataset, net: &CgmesNetwork, clear_at: f64) -> Vec<Ev
 /// Nothing happens, so nothing moves: the operating point is one.
 #[test]
 fn undisturbed_machines_stay_where_they_are() {
-    for (name, opts) in [("kundur13", KUNDUR13), ("two_area", TWO_AREA)] {
+    for name in ["kundur13", "ieee14"] {
         let ds = dataset(name);
-        let (_, mut dynamics) = system(&ds, &opts);
+        let (_, mut dynamics) = system(&ds, &DYNAWO);
         assert!(dynamics.system.network_residual_norm() < 1e-9);
         let report = run(&mut dynamics, Vec::new(), 5.0, 0.005);
         let (first, last) = (&report.trajectory.rows[0], report.trajectory.rows.last());
@@ -138,11 +134,11 @@ fn undisturbed_machines_stay_where_they_are() {
     }
 }
 
-/// Grid A through CGMES is the case built by hand from Dynawo's parameters, state for state.
+/// Kundur's example through CGMES is the case built by hand from Dynawo's parameters, state for state.
 #[test]
 fn kundurs_example_is_the_same_through_cgmes() {
     let ds = dataset("kundur13");
-    let (net, mut dynamics) = system(&ds, &KUNDUR13);
+    let (net, mut dynamics) = system(&ds, &DYNAWO);
     assert_eq!(dynamics.infinite_buses.len(), 1);
     assert_eq!(dynamics.report, Default::default());
     let MachineSpec::GenRound(machine) = dynamics.machines[0].model else {
@@ -242,7 +238,7 @@ fn kundurs_example_is_the_same_through_cgmes() {
 fn kundurs_machine_survives_the_short_fault_only() {
     let ds = dataset("kundur13");
     for (clear_at, stays) in [(1.07, true), (1.5, false)] {
-        let (net, mut dynamics) = system(&ds, &KUNDUR13);
+        let (net, mut dynamics) = system(&ds, &DYNAWO);
         let events = kundur13_events(&ds, &net, clear_at);
         let report = run(&mut dynamics, events, 5.0, 0.001);
         let delta = format!("{}.delta", dynamics.machines[0].mrid);
@@ -256,70 +252,11 @@ fn kundurs_machine_survives_the_short_fault_only() {
     }
 }
 
-/// Grid B against ANDES: four machines through a fault and ten seconds of swinging.
-#[test]
-fn the_two_area_grid_swings_as_in_andes() {
-    let ds = dataset("two_area");
-    let (net, mut dynamics) = system(&ds, &TWO_AREA);
-    let bus_of = |i: usize| net.node_bus[&named(&ds, "TopologicalNode", &format!("Bus {i}"))];
-    let line = named(&ds, "ACLineSegment", "Line 8");
-    let branch = net.branch_ids.iter().position(|b| *b == line).unwrap();
-    let bus = bus_of(8);
-    let events = vec![
-        Event::new(
-            1.0,
-            EventKind::BusFault {
-                bus,
-                y: Complex::new(0.0, -1e4),
-            },
-        ),
-        Event::new(1.1, EventKind::ClearFault { bus }),
-        Event::new(1.1, EventKind::BranchTrip { branch }),
-    ];
-    let report = run(&mut dynamics, events, 10.0, 0.001);
-
-    let csv = std::fs::read_to_string(format!("{DIR}/two_area/two_area_andes.csv")).unwrap();
-    let mut lines = csv.lines();
-    let names: Vec<&str> = lines.next().unwrap().split(';').collect();
-    let rows: Vec<Vec<f64>> = lines
-        .map(|l| l.split(';').map(|v| v.parse().unwrap()).collect())
-        .collect();
-    let mut ours: HashMap<String, Vec<f64>> = HashMap::new();
-    for i in 1..=4 {
-        let mrid = named(&ds, "SynchronousMachine", &format!("G{i}"));
-        for state in ["delta", "omega"] {
-            let series = report.trajectory.series(&format!("{mrid}.{state}"));
-            ours.insert(format!("{state}{i}"), series.unwrap());
-        }
-    }
-    for i in 1..=11 {
-        let series = report.trajectory.series(&format!("bus{}.vmag", bus_of(i)));
-        ours.insert(format!("v{i}"), series.unwrap());
-    }
-    let time = &report.trajectory.time;
-    for (k, name) in names.iter().enumerate().skip(1) {
-        let tolerance = match &name[..1] {
-            "d" => 5e-4,
-            "o" => 5e-6,
-            _ => 5e-5,
-        };
-        let worst = rows
-            .iter()
-            .map(|row| {
-                let at = time.iter().position(|t| (t - row[0]).abs() < 1e-6).unwrap();
-                (ours[*name][at] - row[k]).abs()
-            })
-            .fold(0.0f64, f64::max);
-        println!("{name}: {worst:.2e}");
-        assert!(worst < tolerance, "{name} is off by {worst:e}");
-    }
-}
-
 #[test]
 fn a_machine_without_data_is_refused_by_name() {
-    let mut ds = dataset("two_area");
-    let g2 = named(&ds, "SynchronousMachine", "G2");
-    let data = named(&ds, "SynchronousMachineSimplified", "G2");
+    let mut ds = dataset("ieee14");
+    let g2 = named(&ds, "SynchronousMachine", "Gen 2");
+    let data = named(&ds, "SynchronousMachineTimeConstantReactance", "Gen 2");
     edit(
         &mut ds,
         &data,
@@ -328,7 +265,7 @@ fn a_machine_without_data_is_refused_by_name() {
     );
     let why = refused(&ds);
     assert!(
-        why.starts_with("1 of 4 machines") && why.contains(&g2),
+        why.starts_with("1 of 5 machines") && why.contains(&g2),
         "{why}"
     );
 }
@@ -349,23 +286,121 @@ fn a_machine_at_an_infinite_bus_is_left_out() {
     assert!(why.contains("nothing can swing"), "{why}");
 }
 
-/// Two machines on one node: only the sum of their reactive power is known.
+/// A round rotor whose transient and subtransient reactances are equal on the q axis has one
+/// winding there, as salient poles do: the sixth-order machine is then the fifth-order one.
 #[test]
-fn machines_sharing_a_node_are_refused_by_name() {
-    let mut ds = dataset("two_area");
-    let node = named(&ds, "TopologicalNode", "Bus 1");
-    let terminal = named(&ds, "Terminal", "G2 1");
+fn a_round_rotor_with_one_q_winding_swings_as_the_fifth_order() {
+    const DATA: &str = "SynchronousMachineTimeConstantReactance";
+    let mut angles = Vec::new();
+    for rotor in ["roundRotor", "salientPole"] {
+        let mut ds = dataset("kundur13");
+        let data = named(&ds, DATA, "SM");
+        let text = |v: &str| FieldValue::Text(v.into());
+        let kind = format!("http://iec.ch/TC57/CIM100#RotorKind.{rotor}");
+        for (field, value) in [
+            (
+                "SynchronousMachineTimeConstantReactance.rotorType",
+                FieldValue::Resource(kind),
+            ),
+            (
+                "SynchronousMachineTimeConstantReactance.xQuadTrans",
+                text("0.25"),
+            ),
+            (
+                "SynchronousMachineTimeConstantReactance.xQuadSubtrans",
+                text("0.25"),
+            ),
+            ("SynchronousMachineTimeConstantReactance.tpqo", text("0.07")),
+            (
+                "SynchronousMachineTimeConstantReactance.tppqo",
+                text("0.07"),
+            ),
+        ] {
+            edit(&mut ds, &data, field, value);
+        }
+        let (net, mut dynamics) = system(&ds, &DYNAWO);
+        let events = kundur13_events(&ds, &net, 1.07);
+        let report = run(&mut dynamics, events, 5.0, 0.005);
+        let delta = format!("{}.delta", dynamics.machines[0].mrid);
+        angles.push(report.trajectory.series(&delta).unwrap());
+    }
+    let swing = angles[0]
+        .iter()
+        .fold(0.0f64, |m, a| m.max((a - angles[0][0]).abs()));
+    assert!(swing > 0.1, "{swing}");
+    for (round, salient) in angles[0].iter().zip(&angles[1]) {
+        assert!((round - salient).abs() < 1e-6, "{round} and {salient}");
+    }
+}
+
+/// Without data a machine is taken as typical of its kind if that is asked for, and said to be.
+#[test]
+fn a_machine_without_data_can_be_a_typical_one() {
+    let mut ds = dataset("ieee14");
+    let g2 = named(&ds, "SynchronousMachine", "Gen 2");
+    let data = named(&ds, "SynchronousMachineTimeConstantReactance", "Gen 2");
     edit(
         &mut ds,
-        &terminal,
-        "Terminal.TopologicalNode",
-        FieldValue::Resource(node.clone()),
+        &data,
+        "DynamicsFunctionBlock.enabled",
+        FieldValue::Text("false".into()),
     );
-    let why = refused(&ds);
-    for mrid in ["G1", "G2"].map(|g| named(&ds, "SynchronousMachine", g)) {
-        assert!(why.contains(&mrid), "{why}");
+    let opts = CgmesDynamicsOptions {
+        typical_data: true,
+        ..DYNAWO
+    };
+    let (_, mut dynamics) = system(&ds, &opts);
+    for m in &dynamics.machines {
+        assert_eq!(m.typical, m.mrid == g2);
     }
-    assert!(why.contains(&node), "{why}");
+    let of_g2 = dynamics.machines.iter().find(|m| m.mrid == g2).unwrap();
+    let MachineSpec::GenCls(p) = of_g2.model else {
+        panic!("{:?}", of_g2.model);
+    };
+    // The RTS-96's coal unit: 3 MJ/MW at 350 MW and 412 MVA.
+    assert!((p.h - 2.5485).abs() < 1e-4 && p.xdp == 0.3, "{p:?}");
+    // The controls are for the data that is not used.
+    assert!(of_g2.avr.is_none() && of_g2.gov.is_none());
+    assert_eq!(dynamics.report.assumed.len(), 1);
+    let note = &dynamics.report.assumed[0];
+    assert!(
+        note.mrid == g2 && note.note.contains("no data in a DY profile"),
+        "{note:?}"
+    );
+    run(&mut dynamics, Vec::new(), 1.0, 0.005);
+}
+
+/// A wind unit has no rotor to swing, whatever class the model has it as: it needs no data, and
+/// its current holds while the voltage falls.
+#[test]
+fn a_wind_unit_is_a_constant_current() {
+    let mut ds = dataset("ieee14");
+    let g2 = named(&ds, "SynchronousMachine", "Gen 2");
+    let data = named(&ds, "SynchronousMachineTimeConstantReactance", "Gen 2");
+    edit(
+        &mut ds,
+        &data,
+        "DynamicsFunctionBlock.enabled",
+        FieldValue::Text("false".into()),
+    );
+    let wind = Element::new(
+        type_registry().by_type_name("WindGeneratingUnit").unwrap(),
+        "wind".into(),
+    );
+    ds.entries.insert("wind".into(), wind);
+    edit(
+        &mut ds,
+        &g2,
+        "RotatingMachine.GeneratingUnit",
+        FieldValue::Resource("wind".into()),
+    );
+    let (_, mut dynamics) = system(&ds, &DYNAWO);
+    assert_eq!(dynamics.machines.len(), 4);
+    assert_eq!(dynamics.sources.len(), 1);
+    assert_eq!(dynamics.sources[0].mrid, g2);
+    assert!(dynamics.report.assumed.is_empty());
+    assert!(dynamics.report.injecting.is_empty());
+    run(&mut dynamics, Vec::new(), 1.0, 0.005);
 }
 
 /// The machine of Kundur's example with salient poles: the fifth-order model, without the
@@ -383,43 +418,131 @@ fn a_salient_pole_machine_is_of_the_fifth_order() {
             "RotatingMachineDynamics.saturationFactor",
             FieldValue::Text("0.02".into()),
         ),
+        (
+            "RotatingMachineDynamics.saturationFactor120",
+            FieldValue::Text("0.12".into()),
+        ),
     ] {
         edit(&mut ds, &data, field, value);
     }
-    let (_, mut dynamics) = system(&ds, &KUNDUR13);
-    let MachineSpec::GenSalient(p) = dynamics.machines[0].model else {
+    let (_, mut dynamics) = system(&ds, &DYNAWO);
+    let MachineSpec::GenSalientSaturated(salient) = dynamics.machines[0].model else {
         panic!("{:?}", dynamics.machines[0].model);
     };
+    let p = salient.machine;
     assert_eq!(
         (p.xdpp, p.xqpp, p.tq0pp, p.mbase),
         (0.23, 0.25, 0.07, 2220.0)
     );
-    assert_eq!(dynamics.report.simplified.len(), 1);
-    assert_eq!(
-        dynamics.report.simplified[0].note,
-        "saturation is not modelled"
-    );
+    // The curve goes through both factors.
+    let curve = salient.saturation;
+    assert_eq!((curve.md, curve.mq), (0.02, 0.0));
+    assert!((curve.md * 1.2f64.powf(curve.nd) - 0.12).abs() < 1e-12);
+    assert_eq!(dynamics.report, Default::default());
     run(&mut dynamics, Vec::new(), 1.0, 0.005);
 }
 
-/// ENTSO-E's MicroGrid, Belgium: two machines, whose controls and saturation are not modelled,
-/// and five boundary injections that produce.
+/// The classical machine, whose reactance is where its class keeps it.
 #[test]
-fn microgrid_says_what_it_leaves_out() {
+fn a_simplified_machine_is_the_classical_one() {
+    let mut ds = dataset("kundur13");
+    let data = named(&ds, "SynchronousMachineTimeConstantReactance", "SM");
+    let machine = named(&ds, "SynchronousMachine", "SM");
+    let class = "SynchronousMachineSimplified";
+    let mut simplified = Element::new(type_registry().by_type_name(class).unwrap(), data.clone());
+    simplified.add_field(
+        "SynchronousMachineDynamics.SynchronousMachine",
+        FieldValue::Resource(machine),
+    );
+    for (field, value) in [
+        ("RotatingMachineDynamics.inertia", "3.5"),
+        ("RotatingMachineDynamics.damping", "2"),
+        ("RotatingMachineDynamics.statorLeakageReactance", "0.3"),
+    ] {
+        simplified.add_field(field, FieldValue::Text(value.into()));
+    }
+    ds.entries.insert(data, simplified);
+    let (net, mut dynamics) = system(&ds, &DYNAWO);
+    let MachineSpec::GenCls(p) = dynamics.machines[0].model else {
+        panic!("{:?}", dynamics.machines[0].model);
+    };
+    assert_eq!((p.h, p.d, p.xdp, p.mbase), (3.5, 2.0, 0.3, 2220.0));
+    let events = kundur13_events(&ds, &net, 1.07);
+    run(&mut dynamics, events, 5.0, 0.005);
+}
+
+/// A control the models do not have is left out and named, and the machine keeps the other.
+#[test]
+fn a_control_with_no_model_is_left_out() {
+    let mut ds = dataset("ieee14");
+    let exciter = named(&ds, "ExcSEXS", "Gen 1 exciter");
+    edit(
+        &mut ds,
+        &exciter,
+        "ExcSEXS.tc",
+        FieldValue::Text("1".into()),
+    );
+    let g1 = named(&ds, "SynchronousMachine", "Gen 1");
+    let (_, dynamics) = system(&ds, &DYNAWO);
+    let of_g1 = dynamics.machines.iter().find(|m| m.mrid == g1).unwrap();
+    assert!(of_g1.avr.is_none() && of_g1.gov.is_some());
+    let left_out = &dynamics.report.left_out;
+    assert_eq!(left_out.len(), 1);
+    assert!(
+        left_out[0].mrid == exciter && left_out[0].note.contains("PI controller"),
+        "{left_out:?}"
+    );
+}
+
+fn microgrid(sets: &[&str]) -> Option<CimDataset> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase");
     if !dir.exists() {
         eprintln!("skipping: {} not found", dir.display());
-        return;
+        return None;
     }
-    let files: Vec<_> = ["MicroGrid-BD-MAS", "MicroGrid-BE-MAS"]
+    let files: Vec<_> = sets
         .iter()
         .flat_map(|d| std::fs::read_dir(dir.join(d)).unwrap())
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|x| x == "xml"))
         .collect();
     let paths: Vec<&Path> = files.iter().map(|p| p.as_path()).collect();
-    let ds = load_profiles(&paths).expect("decodes");
+    Some(load_profiles(&paths).expect("decodes"))
+}
+
+/// ENTSO-E's MicroGrid, the Netherlands: three machines, all on one node.
+#[test]
+fn microgrid_nl_has_three_machines_on_a_node() {
+    let Some(ds) = microgrid(&["MicroGrid-BD-MAS", "MicroGrid-NL-MAS"]) else {
+        return;
+    };
+    let net = cgmes_to_network(&ds, 100e6).expect("converts");
+    let solved = solve(&net);
+    let options = CgmesDynamicsOptions::default();
+    let mut dynamics = cgmes_to_dynamics(&ds, &net, &solved, &options).expect("builds");
+    assert_eq!(dynamics.machines.len(), 3);
+    assert!(dynamics.report.assumed.is_empty());
+
+    // What the machines of a bus produce is what flows out of it, less what else is there.
+    let mut ybus = build_ybus(net.buses.len(), &net.lines, &net.transformers);
+    stamp_shunts(&mut ybus, &net.shunts);
+    let (p, q) = power_injections(&solved, &ybus.finish());
+    let bus = dynamics.machines[0].bus;
+    assert!(dynamics.machines.iter().all(|m| m.bus == bus));
+    let sum: Complex<f64> = dynamics.machines.iter().map(|m| m.s).sum();
+    assert!((sum - Complex::new(p[bus], q[bus])).norm() < 1e-9, "{sum}");
+    assert!(dynamics.machines.iter().all(|m| m.s.re > 0.5));
+    run(&mut dynamics, Vec::new(), 1.0, 0.005);
+}
+
+/// ENTSO-E's MicroGrid, Belgium: two machines that saturate, whose controls are not modelled, and
+/// five boundary injections that produce.
+#[test]
+fn microgrid_says_what_it_leaves_out() {
+    let Some(ds) = microgrid(&["MicroGrid-BD-MAS", "MicroGrid-BE-MAS"]) else {
+        return;
+    };
     let (_, mut dynamics) = system(&ds, &CgmesDynamicsOptions::default());
 
     assert_eq!(dynamics.machines.len(), 2);
@@ -432,7 +555,16 @@ fn microgrid_says_what_it_leaves_out() {
         );
     }
     assert_eq!(report.left_out.len(), 3);
-    assert_eq!(report.simplified.len(), 2);
+    assert!(report.simplified.is_empty());
+    for m in &dynamics.machines {
+        assert!(
+            matches!(
+                m.model,
+                MachineSpec::GenRoundSaturated(_) | MachineSpec::GenSalientSaturated(_)
+            ),
+            "{m:?}"
+        );
+    }
     assert_eq!(report.injecting.len(), 5);
     run(&mut dynamics, Vec::new(), 1.0, 0.005);
 }

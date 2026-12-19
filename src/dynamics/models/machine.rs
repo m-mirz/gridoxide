@@ -1107,13 +1107,20 @@ impl GenRound {
         require_positive("tq0p", params.tq0p)?;
         require_positive("td0pp", params.td0pp)?;
         require_positive("tq0pp", params.tq0pp)?;
-        // x_l < x'' < x' < x, on both axes.
+        // x_l < x'' < x' < x, on both axes, but that x''q may equal x'q: a rotor with one winding
+        // on that axis, which many data sets state so. The second winding's share `bq` is then
+        // zero, and its flux follows along without acting on anything.
+        if params.xqpp > params.xqp {
+            return Err(InitError::NonPositiveParameter {
+                name: "xqp - xqpp",
+                value: params.xqp - params.xqpp,
+            });
+        }
         for (name, lo, hi) in [
             ("xdpp - xl", params.xl, params.xdpp),
             ("xdp - xdpp", params.xdpp, params.xdp),
             ("xd - xdp", params.xdp, params.xd),
             ("xqpp - xl", params.xl, params.xqpp),
-            ("xqp - xqpp", params.xqpp, params.xqp),
             ("xq - xqp", params.xqp, params.xq),
         ] {
             if hi <= lo {

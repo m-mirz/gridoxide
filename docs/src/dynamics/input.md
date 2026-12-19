@@ -166,17 +166,51 @@ solved power flow, and returns the system at that operating point. Machines are 
 | `SynchronousMachineSimplified` | classical; its reactance is in `statorLeakageReactance`, where that class keeps it |
 | `SynchronousMachineTimeConstantReactance`, `roundRotor` | sixth order |
 | `SynchronousMachineTimeConstantReactance`, `salientPole` | fifth order |
+| `ExcSEXS` | SEXS, unless it has its PI controller (`tc` above zero) |
+| `GovSteam0` | TGOV1 |
 
 Everything per unit is on `RotatingMachine.ratedS`. An `ExternalNetworkInjection` is an infinite bus:
 its voltage and frequency are held, so a generator tripped in a model with one shows no lasting
-frequency dip. All that is not a machine is a constant admittance.
+frequency dip.
 
-**What is refused**: a machine in service without data, or of a class with no model here; and two
-machines on one node, for the same reason as above. **What is reported**: exciters, governors and
-stabilizers, none of which are read yet, so a machine keeps the field voltage and mechanical power of
-its operating point; saturation; machines at an infinite bus; generation that is not a machine, such
-as a boundary injection, which as an admittance grows with the square of the voltage; and islands
-without a machine, whose voltages are held.
+**Wind and solar units** are constant currents that follow the angle of their voltage, also where the
+model has them as a `SynchronousMachine`: behind a converter there is no rotor to swing. So is any
+other net injection, such as a boundary's. As an admittance, a source would grow with the square of the
+voltage.
+
+**Saturation** comes as two factors per axis, at 1.0 and 1.2 per unit: by how much more field current
+than the air-gap line's the machine needs there, with no load. The model's `m·ψ^n` goes through both, so
+`m = S(1.0)` and `n = ln(S(1.2) / S(1.0)) / ln 1.2`. With load, programs differ in which flux they take
+for `ψ`. Here it is the one in the air gap, as in Dynawo.
+
+**Loads** whose `LoadResponseCharacteristic` states exponents follow their voltage by them, starting from
+the power they draw at the operating point. Every other load is a constant admittance.
+
+**Several machines on one node** divide what the power flow has only as a sum. Each keeps its scheduled
+power, and only what the solve added is shared: active power, which a slack bus takes up, by rating, and
+reactive power by the width of the limits of those that regulate a voltage. A wrong division is
+self-consistent and nothing downstream can detect it, so this is an assumption wherever the schedule is
+not what the solve found.
+
+**Without dynamic data** a machine is refused, unless `typical_data` is set. It is then the classical
+machine that the IEEE Reliability Test System 1996 (table 15) gives as typical of its kind:
+
+| `GeneratingUnit` | `X'd` | `H`, s |
+|---|---|---|
+| hydro | 0.28 | 3.30 |
+| nuclear | 0.40 | 4.25 |
+| thermal, or not stated | 0.30 | 2.55 |
+
+Both are on the machine's rating; the table has the inertia per MW of unit size, converted here by its
+own ratio of MW to MVA. A `satDirectTransX` in the model replaces `X'd`. No damping is stated, so none is
+assumed, and neither regulators nor damper windings are there to add any. Runs on such data show how a
+grid of this shape can swing. They are no statement about the real one.
+
+**What is refused** besides: a machine of a class with no model here. With `typical_data` it is a
+typical one too. **What is reported**: machines on typical data; every other exciter and governor,
+without which a machine keeps the field voltage or mechanical power of its operating point, and all
+stabilizers; saturation factors that give no curve; machines at an infinite bus; net injections; and
+islands without a machine, whose voltages are held.
 
 The frequency and the [speed voltages](./validation.md) are options, as the DY profile states
 neither.
