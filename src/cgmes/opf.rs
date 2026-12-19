@@ -1,6 +1,6 @@
 //! Optimal power flow on a CGMES model: [`cgmes_to_opf`] makes the networks [`crate::opf::ac`]
-//! and [`crate::opf::dc`] optimize from the model and a cost file
-//! ([`crate::opf::cost_file`]), since CGMES has no place for a cost curve.
+//! and [`crate::opf::dc`] optimize from the model and a `.gridox.json`
+//! file ([`crate::gridox_file`]), since CGMES has no place for a cost curve.
 //!
 //! The buses and branches are the power flow's ([`super::cgmes_to_network_with`]), reduced to
 //! the largest synchronous island: an OPF here holds one angle reference. On top of it:
@@ -17,7 +17,7 @@
 //! - **Branches** are within their permanent `CurrentLimit`s, each end by its own
 //!   ([`CgmesOpfOptions::ratings`] says whether as a current or as an apparent power). `TATL`s
 //!   are not used: a dispatch is meant to last.
-//! - **Angle differences** are within the cost file's limits.
+//! - **Angle differences** are within the file's limits.
 //!
 //! Voltage targets are not held: the voltages are the optimization's to choose.
 //!
@@ -27,9 +27,9 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::branch_flow::Terminal;
+use crate::gridox_file::GridoxFile;
 use crate::linear::{DcApproximation, DcOptions};
 use crate::opf::ac::{AcGenerator, AcOpfNetwork, AngleLimit, EndLimit, RatedQuantity};
-use crate::opf::cost_file::CostFile;
 use crate::opf::dc::{DcGenerator, DcLoad, DcOpfNetwork};
 use crate::opf::model::CostCurve;
 use crate::types::{BusType, Line, Transformer};
@@ -86,7 +86,7 @@ pub struct OpfImportReport {
     pub held: Vec<OpfNote>,
     /// Data the model did not give, and what was used instead.
     pub assumed: Vec<OpfNote>,
-    /// Entries of the cost file that were not used, and why.
+    /// Costs and angle limits of the file that were not used, and why.
     pub unused: Vec<OpfNote>,
     /// Buses with a default in place of a voltage limit the model does not give.
     pub default_voltage_limits: usize,
@@ -148,16 +148,17 @@ struct Unit {
     assumed: Vec<String>,
 }
 
-/// Builds the OPF of `ds` with the costs and angle limits of `costs`; see the module
+/// Builds the OPF of `ds` with the costs and angle limits of `file`; see the module
 /// documentation for what is read, held and assumed.
 pub fn cgmes_to_opf(
     ds: &CimDataset,
-    costs: &CostFile,
+    file: &GridoxFile,
     opts: &CgmesOpfOptions,
 ) -> Result<CgmesOpf, CgmesError> {
-    if costs.costs.is_empty() {
-        return Err(CgmesError::Opf("no costs: the cost file is empty".into()));
+    if file.costs.is_empty() {
+        return Err(CgmesError::Opf("no costs: the file has none".into()));
     }
+    let (file, _) = super::gridox::fit(file, ds);
     let net = cgmes_to_network_with(ds, opts.s_base_va, opts.topology)?;
     let base = opts.s_base_va / 1e6;
     let mut report = OpfImportReport::default();
@@ -187,7 +188,7 @@ pub fn cgmes_to_opf(
     // --- Units: dispatched, or held ---
     let mut p_load: Vec<f64> = kept.iter().map(|&i| -net.buses[i].p_spec).collect();
     let mut q_load: Vec<f64> = kept.iter().map(|&i| -net.buses[i].q_spec).collect();
-    let cost_of: HashMap<&str, &CostCurve> = costs
+    let cost_of: HashMap<&str, &CostCurve> = file
         .costs
         .iter()
         .map(|c| (c.machine.as_str(), &c.cost))
@@ -247,7 +248,7 @@ pub fn cgmes_to_opf(
         generator_ids.push(unit.mrid);
         scheduled.push((unit.p, unit.q));
     }
-    for c in &costs.costs {
+    for c in &file.costs {
         if !used.contains(c.machine.as_str()) {
             let known = ["SynchronousMachine", "ExternalNetworkInjection"]
                 .iter()
@@ -264,8 +265,8 @@ pub fn cgmes_to_opf(
     }
     if dispatched == 0 {
         return Err(CgmesError::Opf(format!(
-            "no costs: none of the cost file's {} machine(s) can be dispatched",
-            costs.costs.len()
+            "no costs: none of the file's {} machine(s) can be dispatched",
+            file.costs.len()
         )));
     }
 
@@ -351,7 +352,7 @@ pub fn cgmes_to_opf(
 
     // --- Angle differences, in the order of the equipment's terminals ---
     let mut angle_limits = Vec::new();
-    for limit in &costs.angle_limits {
+    for limit in &file.angle_limits {
         let ends: Vec<(usize, Terminal)> = terminals_of
             .get(limit.branch.as_str())
             .into_iter()

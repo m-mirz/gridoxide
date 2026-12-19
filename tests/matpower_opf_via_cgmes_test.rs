@@ -1,6 +1,6 @@
 //! PGLib-OPF cases solved twice: read directly (`matpower::ac_opf_network`), and converted to
 //! CGMES by cimoxide-import and read back through `cgmes::opf`, their costs and angle limits
-//! through a cost file.
+//! through a `.gridox.json` file.
 //!
 //! With the ratings read as MVA, both are the same problem, so the optima must agree far closer
 //! than PGLib's five digits can say; and both must reach the objectives `BASELINE.md` lists.
@@ -13,13 +13,13 @@ use std::path::{Path, PathBuf};
 use gridoxide::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
 use gridoxide::cgmes::opf::{CgmesOpf, CgmesOpfOptions, cgmes_to_opf};
 use gridoxide::cgmes::{CimDataset, cgmes_to_network, load_profiles};
+use gridoxide::gridox_file::GridoxFile;
 use gridoxide::linear::btheta::dc_branches;
 use gridoxide::linear::{DcApproximation, DcOptions};
 use gridoxide::matpower::{self, ConvertedBranch, MatpowerCase};
 use gridoxide::opf::ac::{
     AcOpf, AcOpfFormulation, AcOpfNetwork, AcOpfOptions, AcOpfResult, RatedQuantity,
 };
-use gridoxide::opf::cost_file::CostFile;
 use gridoxide::opf::dc::{DcGenerator, DcLoad, DcOpf, DcOpfNetwork, DcOpfOptions, DcOpfResult};
 use gridoxide::opf::ipm::IpmSolver;
 use gridoxide::opf::nlp::NonlinearProblem;
@@ -85,9 +85,9 @@ fn row(ds: &CimDataset, mrid: &str, of: &str) -> Option<usize> {
         .map(|row| row - 1)
 }
 
-/// The case's cost file, its rows found in the model as cimlens finds them: by description, and
+/// The case's `.gridox.json`, its rows found in the model as cimlens finds them: by description, and
 /// a branch's direction by the bus its first terminal is at.
-fn cost_file(case: &MatpowerCase, ds: &CimDataset) -> CostFile {
+fn gridox_file(case: &MatpowerCase, ds: &CimDataset) -> GridoxFile {
     let machines = ds.by_type["SynchronousMachine"]
         .iter()
         .map(|id| (row(ds, id, "MATPOWER gen ").unwrap(), id.clone()))
@@ -114,13 +114,13 @@ fn cost_file(case: &MatpowerCase, ds: &CimDataset) -> CostFile {
             },
         );
     }
-    let file = matpower::cost_file(case, &machines, &branches).unwrap();
+    let file = matpower::gridox_file(case, &machines, &branches).unwrap();
     assert_eq!(file.costs.len(), case.gens.len());
     // As it is kept: written, and read back.
-    CostFile::parse(&file.to_json()).unwrap()
+    GridoxFile::parse(&file.to_json()).unwrap()
 }
 
-fn opf(ds: &CimDataset, costs: &CostFile, ratings: RatedQuantity) -> CgmesOpf {
+fn opf(ds: &CimDataset, costs: &GridoxFile, ratings: RatedQuantity) -> CgmesOpf {
     cgmes_to_opf(
         ds,
         costs,
@@ -227,7 +227,7 @@ fn compare(large: bool) {
         .filter(|(name, ..)| (*name == "pglib_opf_case1354_pegase") == large)
     {
         let (case, ds) = converted(name);
-        let through = opf(&ds, &cost_file(&case, &ds), RatedQuantity::ApparentPower);
+        let through = opf(&ds, &gridox_file(&case, &ds), RatedQuantity::ApparentPower);
         assert_eq!(through.report.held, [], "{name}");
         assert_eq!(through.report.unused.len(), {
             let off = case.gens.iter().filter(|g| g[7] <= 0.0).count();
@@ -275,7 +275,7 @@ fn compare(large: bool) {
 fn current_ratings_are_held_in_amperes() {
     for name in ["pglib_opf_case30_ieee", "pglib_opf_case118_ieee"] {
         let (case, ds) = converted(name);
-        let costs = cost_file(&case, &ds);
+        let costs = gridox_file(&case, &ds);
         let amperes = opf(&ds, &costs, RatedQuantity::Current);
         let mva = opf(&ds, &costs, RatedQuantity::ApparentPower);
         let result = ac(amperes.ac.clone(), AcOpfFormulation::default());
@@ -332,7 +332,7 @@ fn current_ratings_are_held_in_amperes() {
 #[test]
 fn the_two_readings_of_a_rating_meet_at_nominal_voltage() {
     let (case, ds) = converted("pglib_opf_case14_ieee");
-    let costs = cost_file(&case, &ds);
+    let costs = gridox_file(&case, &ds);
     let slack = |ratings, volts: f64| {
         let network = opf(&ds, &costs, ratings).ac;
         let (n, limits) = (network.n_buses, network.end_limits.len());
@@ -362,7 +362,7 @@ fn the_two_readings_of_a_rating_meet_at_nominal_voltage() {
 #[test]
 fn the_derivatives_of_a_current_rating_are_its_own() {
     let (case, ds) = converted("pglib_opf_case14_ieee");
-    let network = opf(&ds, &cost_file(&case, &ds), RatedQuantity::Current).ac;
+    let network = opf(&ds, &gridox_file(&case, &ds), RatedQuantity::Current).ac;
     for formulation in [AcOpfFormulation::BusInjection, AcOpfFormulation::BranchFlow] {
         let model = AcOpf::build(
             network.clone(),
@@ -433,7 +433,7 @@ fn the_derivatives_of_a_current_rating_are_its_own() {
 #[test]
 fn the_price_of_a_rating_is_what_more_of_it_saves() {
     let (case, ds) = converted("pglib_opf_case30_ieee");
-    let costs = cost_file(&case, &ds);
+    let costs = gridox_file(&case, &ds);
     for ratings in [RatedQuantity::Current, RatedQuantity::ApparentPower] {
         let network = opf(&ds, &costs, ratings).ac;
         let result = ac(network.clone(), AcOpfFormulation::default());
@@ -469,9 +469,9 @@ fn the_price_of_a_rating_is_what_more_of_it_saves() {
 fn a_model_without_usable_costs_is_refused() {
     let (case, ds) = converted("pglib_opf_case14_ieee");
     let options = CgmesOpfOptions::default();
-    let empty = cgmes_to_opf(&ds, &CostFile::default(), &options).unwrap_err();
+    let empty = cgmes_to_opf(&ds, &GridoxFile::default(), &options).unwrap_err();
     assert!(empty.to_string().starts_with("no costs"), "{empty}");
-    let mut foreign = cost_file(&case, &ds);
+    let mut foreign = gridox_file(&case, &ds);
     for c in &mut foreign.costs {
         c.machine = format!("{}x", c.machine);
     }
@@ -483,7 +483,7 @@ fn a_model_without_usable_costs_is_refused() {
 #[test]
 fn a_machine_without_a_cost_is_held() {
     let (case, ds) = converted("pglib_opf_case14_ieee");
-    let mut costs = cost_file(&case, &ds);
+    let mut costs = gridox_file(&case, &ds);
     // The smaller of the two that have a range: the others could not meet the demand without
     // the larger.
     let held = costs.costs.remove(1).machine;
@@ -498,7 +498,7 @@ fn a_machine_without_a_cost_is_held() {
     assert!((result.p_gen[k] - p).abs() < 1e-6);
     assert!((opf.scheduled[k].0 - p).abs() < 1e-12);
     // Priced, it is dispatched, and for less.
-    let all = cost_file(&case, &ds);
+    let all = gridox_file(&case, &ds);
     let free = cgmes_to_opf(&ds, &all, &CgmesOpfOptions::default()).unwrap();
     let cost = &free.ac.generators[k].cost.clone().unwrap();
     let free = ac(free.ac.clone(), AcOpfFormulation::default());
@@ -511,7 +511,7 @@ fn a_machine_without_a_cost_is_held() {
 #[test]
 fn a_power_flow_on_the_optimal_dispatch_overloads_nothing() {
     let (case, ds) = converted("pglib_opf_case118_ieee");
-    let opf = opf(&ds, &cost_file(&case, &ds), RatedQuantity::Current);
+    let opf = opf(&ds, &gridox_file(&case, &ds), RatedQuantity::Current);
     let result = ac(opf.ac.clone(), AcOpfFormulation::default());
 
     let net = cgmes_to_network(&ds, 100e6).unwrap();

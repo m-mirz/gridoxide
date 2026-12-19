@@ -97,14 +97,17 @@ pub struct SolveArgs {
 ///
 /// A PGM JSON document carries its own voltage, power or current sensors. A
 /// MATPOWER case (.m) or a CGMES model (a directory of profiles) carries no
-/// measured values, so its measurements come from --measurements. Newton-Raphson by default; --iterative-linear selects the
-/// faster, less exact linearized method.
+/// measured values, so its measurements come from --measurements, or for a
+/// CGMES model from the `.gridox.json` file in the directory that has some.
+/// Newton-Raphson by default; --iterative-linear selects the faster, less exact
+/// linearized method.
 #[derive(Args)]
 pub struct EstimateArgs {
     /// A PGM JSON document with sensors, a MATPOWER case (.m), or a directory
     /// of CGMES profiles (EQ, SSH, TP)
     pub path: String,
-    /// A MATPOWER case's or CGMES model's measurements, as JSON:
+    /// A MATPOWER case's or CGMES model's measurements: for the model a
+    /// `.gridox.json` file, or for either the list alone, as JSON:
     /// `{"measurements": [{"kind", <place>, "value", "sigma"}]}`. On a MATPOWER
     /// case "vm" | "p_inj" | "q_inj" at "bus": <BUS_I>, "p_from" | "q_from" |
     /// "p_to" | "q_to" at "branch_row": <0-based row>; on a CGMES model "vm" |
@@ -432,20 +435,21 @@ fn parse_complex(raw: &str) -> Result<num_complex::Complex<f64>, String> {
 /// For a PGM JSON document, costs and limits come from a companion document, by
 /// default <network>.opf.json, the pair `gridoxide-matpower` writes. A MATPOWER
 /// case (.m) states its own, in `gencost` and its limit columns, and is solved
-/// as `runopf` would. CGMES has no place for costs, so a directory of profiles
-/// needs --costs. Needs the `opf` feature.
+/// as `runopf` would. CGMES has no place for costs, so for a directory of
+/// profiles they come from a `.gridox.json` file: the one in the directory that
+/// has costs, or the one --gridox names. Needs the `opf` feature.
 #[derive(Args)]
 pub struct OpfArgs {
     /// A PGM JSON document, a MATPOWER case (.m) for the AC problem, or a
     /// directory of CGMES profiles
     pub network: String,
-    /// What the machines of a CGMES model cost, by mRID, with any limits on
-    /// angle differences
-    #[arg(long, value_name = "COSTS.JSON", conflicts_with = "data")]
-    pub costs: Option<String>,
+    /// The `.gridox.json` file with what the machines of a CGMES model cost, by
+    /// mRID, and any limits on angle differences
+    #[arg(long, value_name = "GRIDOX.JSON", conflicts_with = "data")]
+    pub gridox: Option<String>,
     /// Hold a CGMES model's current limits as the MVA they carry at nominal
     /// voltage, as a MATPOWER case has its ratings, not as currents
-    #[arg(long, requires = "costs", conflicts_with = "dc")]
+    #[arg(long, conflicts_with = "dc")]
     pub mva_ratings: bool,
     /// The companion OPF document of a PGM JSON document
     #[arg(long, value_name = "OPF.JSON")]

@@ -152,43 +152,95 @@ fn ac_is_the_default() {
     assert!(!dc.contains("this is a local optimum"), "{dc}");
 }
 
-/// A CGMES model is dispatched with the costs of a cost file, its machines by
-/// name; without one it says what is missing.
+/// A CGMES model is dispatched with the costs of a `.gridox.json` file, its machines by name: the
+/// one beside its profiles, or the one named. Without one it says what is missing, and with two
+/// it does not choose.
 #[cfg(feature = "cgmes")]
 #[test]
-fn a_cgmes_model_needs_and_takes_a_cost_file() {
-    let model = std::path::Path::new(crate::REPO)
+fn a_cgmes_model_takes_its_costs_from_a_gridox_file() {
+    let source = std::path::Path::new(crate::REPO)
         .join("tests/data/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase")
         .join("MicroGrid-BaseCase-Merged");
-    if !model.exists() {
-        eprintln!("skipping: {} not found", model.display());
+    if !source.exists() {
+        eprintln!("skipping: {} not found", source.display());
         return;
     }
-    let model = model.to_str().unwrap();
-    let refused = run(&["opf", model]);
-    assert!(!refused.status.success());
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("--costs"));
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("microgrid-gridox");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for file in std::fs::read_dir(&source).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(file.path(), dir.join(file.file_name())).unwrap();
+    }
+    let model = dir.to_str().unwrap();
+    let error = |args: &[&str]| {
+        let out = run(args);
+        assert!(!out.status.success(), "{args:?}");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let none = error(&["opf", model]);
+    assert!(none.contains("no .gridox.json file"), "{none}");
+    assert!(none.contains("--gridox"), "{none}");
 
-    let costs = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("microgrid.costs.json");
-    // NL-G1 and NL-G2; the other three machines have no cost.
-    std::fs::write(
-        &costs,
-        r#"{"currency": "EUR", "costs": [
+    // NL-G1 and NL-G2, one of them spelled as a URN; the other three machines have no cost. Made
+    // for a model that is not this one, with a section no version has.
+    let costs = dir.join("costs.gridox.json");
+    let text = r#"{"format": "gridox", "version": 1,
+        "models": ["urn:uuid:00000000-0000-4000-8000-000000000001"],
+        "weather": {},
+        "currency": "EUR", "costs": [
             {"machine": "_9c3b8f97-7972-477d-9dc8-87365cc0ad0e", "model": "polynomial", "coefficients": [0, 20, 0.01]},
-            {"machine": "_2844585c-0d35-488d-a449-685bcd57afbf", "model": "polynomial", "coefficients": [0, 30, 0.01]}
-        ]}"#,
+            {"machine": "urn:uuid:2844585c-0d35-488d-a449-685bcd57afbf", "model": "polynomial", "coefficients": [0, 30, 0.01]}
+        ]}"#;
+    std::fs::write(&costs, text).unwrap();
+    // A file with meters alone is not asked for costs, nor the other for meters.
+    let meters = dir.join("meters.gridox.json");
+    std::fs::write(
+        &meters,
+        r#"{"format": "gridox", "version": 1, "measurements": [
+            {"kind": "vm", "node": "_none", "value": 1, "sigma": 0.01}]}"#,
     )
     .unwrap();
-    for formulation in [&[][..], &["--dc"]] {
-        let mut args = vec!["opf", model, "--costs", costs.to_str().unwrap()];
+    for formulation in [&[][..], &["--dc"], &["--gridox", costs.to_str().unwrap()]] {
+        let mut args = vec!["opf", model];
         args.extend_from_slice(formulation);
-        let text = stdout_of(&run(&args));
+        let out = run(&args);
+        let notes = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(notes.contains("made for another model"), "{notes}");
+        assert!(notes.contains("not read: weather"), "{notes}");
+        let text = stdout_of(&out);
+        let found = format!("costs from {}", costs.display());
+        assert_eq!(
+            text.contains(&found),
+            !formulation.contains(&"--gridox"),
+            "{text}"
+        );
         assert!(text.contains("EUR/h"), "{text}");
-        assert!(text.contains("NL-G1"), "{text}");
+        assert!(text.contains("NL-G1") && text.contains("NL-G2"), "{text}");
         assert!(
             text.contains("held at its schedule, BE-G1: no cost"),
             "{text}"
         );
+        assert!(!text.contains("held at its schedule, NL-G2"), "{text}");
         assert!(text.contains("no binding branch limits"), "{text}");
     }
+    // The estimate reads the other one, whose node the model does not have.
+    let estimate = error(&["estimate", model]);
+    assert!(
+        estimate.contains("meters.gridox.json") && estimate.contains("_none"),
+        "{estimate}"
+    );
+
+    std::fs::write(dir.join("other.gridox.json"), text).unwrap();
+    let two = error(&["opf", model]);
+    assert!(two.contains("all have costs"), "{two}");
+    // Only a CGMES model takes one.
+    let case = fixture("pglib_opf_case5_pjm");
+    let pgm = error(&[
+        "opf",
+        case.to_str().unwrap(),
+        "--gridox",
+        costs.to_str().unwrap(),
+    ]);
+    assert!(pgm.contains("--gridox is for a CGMES model"), "{pgm}");
 }

@@ -1105,22 +1105,23 @@ pub struct ConvertedBranch {
     pub reversed: bool,
 }
 
-/// What a case says that its conversion to CGMES cannot, as the cost file an OPF on the converted
-/// model reads: `mpc.gencost`, and the limits on angle differences.
+/// What a case says that its conversion to CGMES cannot, as the `.gridox.json` file an OPF on the
+/// converted model reads: `mpc.gencost`, and the limits on angle differences.
 ///
 /// `machines` and `branches` name the equipment each 0-based row of `mpc.gen` and `mpc.branch`
 /// became; the converter knows, this crate doesn't. A row without one is left out.
+/// `models` is the caller's to fill in, from the headers of the converted files.
 ///
 /// Refused as by [`ac_opf_network`]: a case without `gencost`, or with costs it does not read.
 #[cfg(feature = "opf")]
-pub fn cost_file(
+pub fn gridox_file(
     case: &MatpowerCase,
     machines: &HashMap<usize, String>,
     branches: &HashMap<usize, ConvertedBranch>,
-) -> Result<crate::opf::cost_file::CostFile, MatpowerError> {
-    use crate::opf::cost_file::{BranchAngleLimit, CostFile, MachineCost};
+) -> Result<crate::gridox_file::GridoxFile, MatpowerError> {
+    use crate::gridox_file::{BranchAngleLimit, GridoxFile, MachineCost};
 
-    let mut file = CostFile {
+    let mut file = GridoxFile {
         // MATPOWER's costs are in dollars.
         currency: Some("USD".into()),
         ..Default::default()

@@ -81,6 +81,7 @@
 # CGMES Data Model
 
 - [Reading CGMES Input](./cgmes/index.md)
+  - [What CGMES Cannot Hold: the `.gridox.json` File](./cgmes/gridox_json.md)
   - [Security Analysis and the SAR](./cgmes/security_analysis.md)
   - [The 2026 SV-IOP](./cgmes/sv_iop_2026.md)
 - [Node-Breaker Topology](./cgmes/node_breaker.md)
