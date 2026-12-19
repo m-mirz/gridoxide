@@ -232,22 +232,109 @@ fn load_cgmes_directory(path: &str) -> Result<gridoxide::cgmes::CimDataset, Stri
     gridoxide::cgmes::load_profiles(&refs).map_err(|e| format!("decoding CGMES profiles: {e}"))
 }
 
-/// A CGMES model's state-estimation case: the measurements at `measurements_path`, placed by
-/// node and terminal mRID, on the profiles in the directory `path`, with each bus's name.
+/// The `.gridox.json` file at `path`, read.
+#[cfg(feature = "cgmes")]
+fn read_gridox_file(path: &str) -> Result<gridoxide::gridox_file::GridoxFile, String> {
+    let raw = fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?;
+    gridoxide::gridox_file::GridoxFile::parse(&raw).map_err(|e| format!("{path}: {e}"))
+}
+
+/// The one `.gridox.json` file in the directory `dir` that `has` the section asked for, `what`,
+/// with its path. None or several is an error that says to name one with `flag`.
+#[cfg(feature = "cgmes")]
+fn find_gridox_file(
+    dir: &str,
+    what: &str,
+    flag: &str,
+    has: impl Fn(&gridoxide::gridox_file::GridoxFile) -> bool,
+) -> Result<(String, gridoxide::gridox_file::GridoxFile), String> {
+    let mut paths: Vec<String> = fs::read_dir(dir)
+        .map_err(|e| format!("reading {dir}: {e}"))?
+        .filter_map(|e| Some(e.ok()?.path().to_str()?.to_string()))
+        .filter(|p| {
+            p.to_ascii_lowercase()
+                .ends_with(gridoxide::gridox_file::EXTENSION)
+        })
+        .collect();
+    paths.sort();
+    let mut found = Vec::new();
+    for path in paths {
+        let file = read_gridox_file(&path)?;
+        if has(&file) {
+            found.push((path, file));
+        }
+    }
+    match found.len() {
+        0 => Err(format!(
+            "{dir} is a CGMES model, which has no place for {what}, and no .gridox.json file in \
+             it has any; name one with {flag}"
+        )),
+        1 => {
+            let (path, file) = found.remove(0);
+            println!("{what} from {path}");
+            Ok((path, file))
+        }
+        _ => {
+            let names: Vec<&str> = found.iter().map(|(p, _)| p.as_str()).collect();
+            Err(format!(
+                "{} all have {what}; name one with {flag}",
+                names.join(", ")
+            ))
+        }
+    }
+}
+
+/// Says where `file`, read from `path`, does not fit the model.
+#[cfg(feature = "cgmes")]
+fn print_gridox_fit(
+    path: &str,
+    file: &gridoxide::gridox_file::GridoxFile,
+    fit: &gridoxide::cgmes::gridox::GridoxFit,
+) {
+    if fit.same_model == Some(false) {
+        eprintln!("note: {path} was made for another model than the one loaded");
+    }
+    let unknown = file.unknown_sections();
+    if !unknown.is_empty() {
+        eprintln!("note: {path}: not read: {}", unknown.join(", "));
+    }
+}
+
+/// A CGMES model's state-estimation case: the measurements at `measurements_path`, or those of
+/// the `.gridox.json` file beside the profiles, placed by node and terminal mRID on the profiles
+/// in the directory `path`, with each bus's name.
 #[cfg(feature = "cgmes")]
 fn cgmes_se_case(
     path: &str,
-    measurements_path: &str,
+    measurements_path: Option<&str>,
 ) -> Result<(gridoxide::se::case::SeCase, Vec<String>), String> {
-    use gridoxide::cgmes::{cgmes_to_network, se};
+    use gridoxide::cgmes::{cgmes_to_network, gridox, se};
+    use gridoxide::gridox_file::GridoxFile;
 
     let ds = load_cgmes_directory(path)?;
     let s_base_va = 100e6;
     let net = cgmes_to_network(&ds, s_base_va).map_err(|e| format!("{path}: {e}"))?;
-    let raw = fs::read_to_string(measurements_path)
-        .map_err(|e| format!("reading {measurements_path}: {e}"))?;
-    let file = gridoxide::measurement_file::parse_file(&raw)
-        .map_err(|e| format!("{measurements_path}: {e}"))?;
+    let (measurements_path, file) = match measurements_path {
+        Some(p) => {
+            let raw = fs::read_to_string(p).map_err(|e| format!("reading {p}: {e}"))?;
+            let file = if serde_json::from_str(&raw).is_ok_and(|doc| GridoxFile::is_one(&doc)) {
+                GridoxFile::parse(&raw).map_err(|e| format!("{p}: {e}"))?
+            } else {
+                GridoxFile {
+                    measurements: gridoxide::measurement_file::parse_file(&raw)
+                        .map_err(|e| format!("{p}: {e}"))?,
+                    ..Default::default()
+                }
+            };
+            (p.to_string(), file)
+        }
+        None => find_gridox_file(path, "measurements", "--measurements", |f| {
+            !f.measurements.is_empty()
+        })?,
+    };
+    let (file, fit) = gridox::fit(&file, &ds);
+    print_gridox_fit(&measurements_path, &file, &fit);
+    let file = file.measurements;
     let mut measurements =
         se::measurements(&file.meters).map_err(|e| format!("{measurements_path}: {e}"))?;
     // Readings of the model's own Analogs, placed by its OP profile.
@@ -268,7 +355,10 @@ fn cgmes_se_case(
 }
 
 #[cfg(not(feature = "cgmes"))]
-fn cgmes_se_case(_: &str, _: &str) -> Result<(gridoxide::se::case::SeCase, Vec<String>), String> {
+fn cgmes_se_case(
+    _: &str,
+    _: Option<&str>,
+) -> Result<(gridoxide::se::case::SeCase, Vec<String>), String> {
     Err("this build has no CGMES support; rebuild with `cargo build --features cgmes`".to_string())
 }
 
@@ -301,10 +391,7 @@ fn run_estimate(a: &args::EstimateArgs) -> Result<(), String> {
                     .into(),
             );
         }
-        let measurements = a.measurements.as_deref().ok_or(
-            "a CGMES model carries no measured values; give them with --measurements <json>",
-        )?;
-        let (case, bus_ids) = cgmes_se_case(path, measurements)?;
+        let (case, bus_ids) = cgmes_se_case(path, a.measurements.as_deref())?;
         names = Some(bus_ids);
         case
     } else if is_matpower(path) {
@@ -506,8 +593,19 @@ fn run_estimate(a: &args::EstimateArgs) -> Result<(), String> {
 /// are the reason the answer is not simply "run the cheapest unit".
 #[cfg(feature = "opf")]
 fn run_opf(a: &args::OpfArgs) -> Result<(), String> {
-    if a.costs.is_some() || std::path::Path::new(&a.network).is_dir() {
+    if std::path::Path::new(&a.network).is_dir() {
         return run_cgmes_opf(a);
+    }
+    for (given, flag) in [
+        (a.gridox.is_some(), "--gridox"),
+        (a.mva_ratings, "--mva-ratings"),
+    ] {
+        if given {
+            return Err(format!(
+                "{flag} is for a CGMES model, a directory of profiles; {} is not one",
+                a.network
+            ));
+        }
     }
     if !a.dc {
         return run_ac_opf(a);
@@ -679,7 +777,7 @@ fn run_cgmes_opf(_: &args::OpfArgs) -> Result<(), String> {
 }
 
 /// Optimal power flow over the CGMES profiles in a directory, with the costs
-/// of a cost file: AC, or DC with --dc.
+/// of a `.gridox.json` file: AC, or DC with --dc.
 ///
 /// Names things as the model does, and lists what the import held or assumed:
 /// on a model that was not made for an OPF, that is half the answer.
@@ -688,18 +786,16 @@ fn run_cgmes_opf(a: &args::OpfArgs) -> Result<(), String> {
     use gridoxide::cgmes::opf::{CgmesOpfOptions, OpfNote, cgmes_to_opf};
     use gridoxide::opf::OptStatus;
     use gridoxide::opf::ac::{AcOpf, AcOpfOptions, RatedQuantity};
-    use gridoxide::opf::cost_file::CostFile;
     use gridoxide::opf::dc::{DcOpf, DcOpfOptions};
 
     let path = a.network.as_str();
-    let Some(costs_path) = &a.costs else {
-        return Err(format!(
-            "{path} is a CGMES model, which has no place for costs; name a cost file with --costs"
-        ));
+    let (costs_path, costs) = match &a.gridox {
+        Some(p) => (p.clone(), read_gridox_file(p)?),
+        None => find_gridox_file(path, "costs", "--gridox", |f| !f.costs.is_empty())?,
     };
     let ds = load_cgmes_directory(path)?;
-    let raw = fs::read_to_string(costs_path).map_err(|e| format!("reading {costs_path}: {e}"))?;
-    let costs = CostFile::parse(&raw).map_err(|e| format!("{costs_path}: {e}"))?;
+    let (costs, fit) = gridoxide::cgmes::gridox::fit(&costs, &ds);
+    print_gridox_fit(&costs_path, &costs, &fit);
     let mut options = CgmesOpfOptions::default();
     if a.mva_ratings {
         options.ratings = RatedQuantity::ApparentPower;

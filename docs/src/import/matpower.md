@@ -80,5 +80,6 @@ With `mpc.gencost` and the OPF columns (`VMAX`/`VMIN`, `PMAX`/`PMIN`, `RATE_A`,
 [Optimal Power Flow](../opf/index.md#matpower-cases-read-directly).
 
 A converter to CGMES loses the costs and the angle limits, which CGMES cannot hold.
-`matpower::cost_file` writes them as the [cost file](../opf/index.md#cgmes-models-with-a-cost-file)
-an OPF on the converted model reads, given which machine and branch each row became.
+`matpower::gridox_file` makes of them the [`.gridox.json` file](../cgmes/gridox_json.md) that belongs
+to the converted model. It finds what each row became by the descriptions cimoxide's converter
+writes, `MATPOWER gen 3` for the third row of `mpc.gen`.

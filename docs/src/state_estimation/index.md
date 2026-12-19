@@ -215,6 +215,9 @@ branch it is.
 gridox estimate path/to/profiles/ --measurements meters.json
 ```
 
+The same entries can be the `measurements` of the model's [`.gridox.json` file](../cgmes/gridox_json.md).
+In the directory of the profiles it is found without `--measurements`.
+
 A flow is positive from the terminal's node into its equipment, as `SvPowerFlow`; an injection is
 what the node's loads, machines and sources put in, not its shunts, which are part of the network.
 The same file format reads a MATPOWER case's meters, placed by `bus` and `branch_row` instead

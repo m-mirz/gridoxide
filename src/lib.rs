@@ -26,6 +26,7 @@ pub mod capi;
 pub mod cgmes;
 #[cfg(feature = "dynamics")]
 pub mod dynamics;
+pub mod gridox_file;
 #[cfg(feature = "iidm")]
 pub mod iidm;
 #[cfg(any(

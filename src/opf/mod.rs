@@ -41,7 +41,6 @@
 
 pub mod ac;
 pub mod bnb;
-pub mod cost_file;
 pub mod dc;
 #[cfg(feature = "opf-highs")]
 pub mod highs;

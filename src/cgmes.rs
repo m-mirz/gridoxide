@@ -28,6 +28,7 @@ use crate::types::{Bus, BusType, Line, RegulatingMachine, Transformer};
 pub mod analogs;
 #[cfg(feature = "dynamics")]
 pub mod dynamics;
+pub mod gridox;
 #[cfg(feature = "opf")]
 pub mod opf;
 pub mod sc;

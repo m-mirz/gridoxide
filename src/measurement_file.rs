@@ -32,7 +32,7 @@
 //! sits; whether that place exists is the network's to say (`matpower::se_case`,
 //! `cgmes::se::se_case`).
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// What a meter reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -145,6 +145,47 @@ pub struct MeasurementFile {
     pub readings: Vec<AnalogReading>,
 }
 
+impl MeasurementFile {
+    /// Whether it has neither meters nor readings.
+    pub fn is_empty(&self) -> bool {
+        self.meters.is_empty() && self.readings.is_empty()
+    }
+
+    /// The entries of a `measurements` list that reads as this: the meters, then the readings.
+    pub fn to_list(&self) -> Vec<Value> {
+        let meter = |m: &FileMeasurement| {
+            let mut entry = json!({"kind": m.kind.name(), "value": m.value, "sigma": m.sigma});
+            match &m.at {
+                Place::Bus(bus) => entry["bus"] = json!(bus),
+                Place::BranchRow {
+                    row,
+                    from_bus,
+                    to_bus,
+                } => {
+                    entry["branch_row"] = json!(row);
+                    for (key, bus) in [("from_bus", from_bus), ("to_bus", to_bus)] {
+                        if let Some(bus) = bus {
+                            entry[key] = json!(bus);
+                        }
+                    }
+                }
+                Place::Node(id) => entry["node"] = json!(id),
+                Place::Terminal(id) => entry["terminal"] = json!(id),
+            }
+            entry
+        };
+        let reading = |r: &AnalogReading| {
+            let mut entry = json!({"analog": r.analog, "value": r.value});
+            if let Some(sigma) = r.sigma {
+                entry["sigma"] = json!(sigma);
+            }
+            entry
+        };
+        let meters = self.meters.iter().map(meter);
+        meters.chain(self.readings.iter().map(reading)).collect()
+    }
+}
+
 /// Why a measurement file could not be read. The message names the meter by its position.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MeasurementFileError(pub String);
@@ -191,6 +232,11 @@ pub fn parse_file(text: &str) -> Result<MeasurementFile, MeasurementFileError> {
         },
         _ => return fail("expected an object with a `measurements` list, or a list".into()),
     };
+    parse_list(list)
+}
+
+/// The entries of a `measurements` list, as [`parse_file`] reads them.
+pub(crate) fn parse_list(list: &[Value]) -> Result<MeasurementFile, MeasurementFileError> {
     let mut file = MeasurementFile::default();
     for (k, m) in list.iter().enumerate() {
         let at = |what: String| MeasurementFileError(format!("measurement {k}: {what}"));
