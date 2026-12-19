@@ -109,14 +109,13 @@ because both formulations are internally perfect.
 
 ## Two of Dynawo's fault cases, network and all
 
-Kundur's example was chosen for what it leaves out. Dynawo's `WSCC9_Fault` and `IEEE14_Fault` put it
-back: three and five machines with saturation, step-up transformers, regulators that reach their
-ceilings, and loads that follow the voltage by 1.5 and 2.5. Both are read from Dynawo's own files,
-and a bolted fault at bus 2 lasts 100 ms.
+Dynawo's `WSCC9_Fault` and `IEEE14_Fault` have what Kundur's example does without: three and five
+machines with saturation, step-up transformers, regulators that reach their ceilings, and loads whose
+active and reactive power follow the voltage with exponents of 1.5 and 2.5. Both are read from
+Dynawo's own files, and a bolted fault at bus 2 lasts 100 ms.
 
 The field voltage each machine starts at needs no solver. IEEE 14's five come within 2.3e-3 pu of
-the recorded ones, between 1.1 and 1.5 pu. Then the curves,
-at a step of 2 ms:
+the recorded ones, which lie between 1.1 and 1.5 pu. The curves, at a step of 2 ms:
 
 | largest difference | WSCC 9 | IEEE 14 |
 |---|---|---|
@@ -143,10 +142,6 @@ when it alone is left out:
 65 ms by the fourth second. A second-order method at such steps stretches a 0.7 s swing by some 6 %,
 and that is how much slower the recorded swing of IEEE 14's generator 6 gets, at the same amplitude,
 while here it keeps its period. Quartering the step here moves none of the figures after the fault.
-
-The same comparison found two errors in how gridoxide read IIDM networks: a ratio tap changer was
-applied upside down, and a shunt bank in schema 1.0 was dropped. Neither showed in the power-flow
-gates, whose networks have ratio taps at nominal only and state their banks as later schemas do.
 
 ## The two-area system, against ANDES
 

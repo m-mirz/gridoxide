@@ -109,7 +109,7 @@ salient-pole machine — its parameter set carries no `XpqPu` and no `Tpq0`, so 
 **library name** rather than on which parameters happen to be present, which is the difference
 between reading a model and guessing one from its data.
 
-Two things a generator's set states are easy to pass over, and neither shows as a missing parameter:
+A generator's set also states:
 
 - **Its step-up transformer**, `generator_RTfPu` and `generator_XTfPu`. Dynawo has it inside the
   generator, so the network does not, and the regulator controls the voltage on the machine's side.
@@ -142,8 +142,9 @@ self-consistent and therefore silent. **Two machines on one bus** is the case it
 their share of the bus's solved reactive power is genuinely not in the file, only the total is, so
 it is refused by name.
 
-Loads that restore themselves or sit behind a tap changer, and anything else attached to a static element that is not a generator,
-are treated as static and **named** — the network is right, but their dynamics are not there.
+Loads that restore themselves or sit behind a tap changer, and anything else attached to a static
+element that is not a generator, are treated as static and **named** — the network is right, but
+their dynamics are not there.
 
 **One conversion is inferred rather than read**, and is flagged in the source: `governor_KGover` is a
 gain on the machine's own `governor_PNom`, while the proportional governor wants one on the network
@@ -189,5 +190,5 @@ initialization reproduces Dynawo's `efdPu` exactly.
 PSS/E gives two points on a curve, `S(1.0)` and `S(1.2)`. Dynawo gives an exponential
 characteristic, `md`/`mq`/`nd`/`nq`. The two are not convertible without committing to a curve
 shape. Dynawo's is the one [implemented](./models.md), so its reader uses it; the PSS/E and CGMES
-readers parse theirs and **report a nonzero value** — because ignoring it changes answers, and a silent drop is exactly what
-surfaces later as a small unexplained disagreement with a reference.
+readers parse theirs and **report a nonzero value** — because ignoring it changes answers, and a
+silent drop is exactly what surfaces later as a small unexplained disagreement with a reference.
