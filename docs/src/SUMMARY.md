@@ -50,7 +50,7 @@
 - [Events and Discontinuities](./dynamics/events.md)
 - [Small-Signal Analysis](./dynamics/smallsignal.md)
 - [Reading Dynamic Data](./dynamics/input.md)
-- [Validation Against Dynawo and ANDES](./dynamics/validation.md)
+- [Validation Against Dynawo](./dynamics/validation.md)
 
 # State Estimation
 

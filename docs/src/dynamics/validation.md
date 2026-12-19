@@ -1,4 +1,4 @@
-# Validation Against Dynawo and ANDES
+# Validation Against Dynawo
 
 Every other check in this module is self-supporting: a closed form, an identity, a reduction, an
 oracle. Those catch a great deal, but there is one thing they cannot catch — a formulation that is
@@ -87,19 +87,17 @@ The approximation is the **default**, for two reasons: it is what makes the phas
 coherent in the first place, and every closed-form gate in this crate, the equal-area criterion above
 all, is derived from the power form. A run that wants Dynawo's answer asks for Dynawo's model.
 
-## The two-area system, against ANDES
+## IEEE 14 through CGMES, against Dynawo
 
-Kundur's two-area system is the second external reference: eleven buses and four classical machines
-at 60 Hz, read from CGMES with a DY profile (`tests/data/benchmark-grids/cgmes-dynamics/two_area`).
-A fault at the middle bus is cleared after 100 ms by tripping one of the two lines to the second
-area, and the machines swing for ten seconds. Largest differences from ANDES 2.0.0, every 50 ms:
+Dynawo's IEEE 14 fault case is also there as CGMES with a DY profile
+(`tests/data/benchmark-grids/cgmes-dynamics/ieee14`), five machines of both rotor types, four of which
+saturate, with regulators, governors and loads that follow the voltage. A fault at bus 2 stands for 100 ms.
+Largest differences from Dynawo's own curves after it, read from CGMES and from Dynawo's files:
 
-| | difference |
-|---|---|
-| Rotor angles | 1.2e-4 rad |
-| Rotor speeds | 1.9e-6 |
-| Bus voltages | 7.3e-6 |
+| | CGMES | Dynawo's files |
+|---|---|---|
+| Bus voltages | 1.1e-3 | 1.1e-3 |
+| Rotor speeds | 6.2e-4 | 6.1e-4 |
 
-ANDES's own angles move by 3e-5 rad when its step is halved. It writes the swing equation in power
-and leaves the rotor speed out of the stator equations, so this is the approximate form above, which
-Dynawo's is not.
+CGMES cannot state a regulator or governor that acts at once: their classes require time constants
+above zero, and the case has 1 ms. With 10 ms, the voltages are up to 2.5e-3 off.

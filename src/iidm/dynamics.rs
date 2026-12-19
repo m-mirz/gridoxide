@@ -12,6 +12,7 @@ use crate::dynamics::dyd::{
     CaseOptions, DydError, DydWarning, StaticLoad, StaticNetwork, case_from_network, read_dyd,
     read_par,
 };
+use crate::types::BusType;
 
 /// Reads a whole Dynawo case — the IIDM network and the `.dyd`/`.par` pair —
 /// and returns a system ready to integrate.
@@ -20,13 +21,22 @@ use crate::dynamics::dyd::{
 /// `staticId` names, and each load's `p0`/`q0`, which is what recovers a
 /// machine's own terminal power from its bus's — see
 /// [`case_from_network`].
+///
+/// A bus whose voltage a generator holds is held at the voltage the file
+/// records, where it has one. Dynawo starts from the recorded state, and a
+/// generator at a reactive limit is not at its `targetV` there.
 pub fn load_case(
     iidm_path: impl AsRef<Path>,
     dyd_path: impl AsRef<Path>,
     par_path: impl AsRef<Path>,
     opts: CaseOptions,
 ) -> Result<(DynamicSystem, Vec<DydWarning>), DydError> {
-    let network = super::read(iidm_path).map_err(|e| DydError::Iidm(e.to_string()))?;
+    let mut network = super::read(iidm_path).map_err(|e| DydError::Iidm(e.to_string()))?;
+    for (bus, recorded) in network.buses.iter_mut().zip(&network.recorded_vm) {
+        if let Some(vm) = recorded.filter(|_| bus.bus_type != BusType::PQ) {
+            bus.voltage_mag = vm;
+        }
+    }
     let dyd = read_dyd(dyd_path)?;
     let par = read_par(par_path)?;
 

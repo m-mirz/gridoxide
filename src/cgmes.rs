@@ -3918,6 +3918,21 @@ fn equipment_terminals(ds: &CimDataset) -> HashMap<&str, Vec<&str>> {
         .collect()
 }
 
+/// Whether the SSH has `element` hold a voltage.
+#[cfg(any(feature = "opf", feature = "dynamics"))]
+fn regulates_voltage(ds: &CimDataset, element: &Element) -> bool {
+    element.get_bool("RegulatingCondEq.controlEnabled") == Some(true)
+        && element
+            .get_ref("RegulatingCondEq.RegulatingControl")
+            .and_then(|rc| get(ds, rc, "RegulatingControl"))
+            .is_some_and(|rc| {
+                rc.get_bool("RegulatingControl.enabled") == Some(true)
+                    && rc
+                        .get_ref("RegulatingControl.mode")
+                        .is_some_and(|m| m.ends_with(".voltage"))
+            })
+}
+
 fn equipment_in_service(in_service: Option<bool>, normally_in_service: Option<bool>) -> bool {
     in_service.or(normally_in_service).unwrap_or(true)
 }

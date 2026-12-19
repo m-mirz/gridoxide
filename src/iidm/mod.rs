@@ -192,6 +192,10 @@ pub struct IidmImport {
     /// own bus id; for a node-breaker file it names the voltage level and the
     /// nodes that merged.
     pub bus_labels: Vec<String>,
+    /// Bus index → the voltage magnitude the file records for it, per unit: the
+    /// state somebody solved for, which is not a generator's `targetV` where
+    /// its reactive power is at a limit. A node-breaker file has none here.
+    pub recorded_vm: Vec<Option<f64>>,
     /// Flat branch index (lines then transformers) → the element's IIDM id.
     pub branch_ids: Vec<String>,
     /// Flat branch index → limits, side 1 and side 2. IIDM states them per
@@ -541,6 +545,8 @@ struct Collected {
     curve_envelopes: usize,
     /// Declared nodes, in declaration order, so bus labels are stable.
     nodes: Vec<NodeKey>,
+    /// The `v` of a declared bus, kV.
+    recorded_kv: HashMap<NodeKey, f64>,
     switches: Vec<RawSwitch>,
     branches: Vec<RawBranch>,
     injections: Vec<RawInjection>,
@@ -716,10 +722,14 @@ fn open(
                     None => return,
                 },
             };
-            c.declare(&NodeKey {
+            let node = NodeKey {
                 voltage_level: vl,
                 key,
-            });
+            };
+            c.declare(&node);
+            if let Some(v) = attrs.number("v").filter(|v| *v > 0.0) {
+                c.recorded_kv.insert(node, v);
+            }
         }
         "switch" => {
             let Some(vl) = level.clone() else { return };
@@ -1199,6 +1209,7 @@ fn convert(c: &mut Collected, options: &IidmOptions) -> Result<IidmImport, IidmE
     let n_buses = view.n_buses();
     let mut buses: Vec<Bus> = Vec::with_capacity(n_buses);
     let mut bus_labels = Vec::with_capacity(n_buses);
+    let mut recorded_vm = Vec::with_capacity(n_buses);
     for b in 0..n_buses {
         let nodes = view.nodes_of(crate::topology::model::BusIdx(b));
         let first = nodes.first().map(|n| &c.nodes[n.0]);
@@ -1246,6 +1257,11 @@ fn convert(c: &mut Collected, options: &IidmOptions) -> Result<IidmImport, IidmE
             zip_terms: Vec::new(),
         });
         bus_labels.push(label);
+        recorded_vm.push(
+            (nodes.iter())
+                .find_map(|n| c.recorded_kv.get(&c.nodes[n.0]))
+                .map(|kv| kv * 1e3 / u_rated),
+        );
     }
 
     let bus_of =
@@ -1501,6 +1517,7 @@ fn convert(c: &mut Collected, options: &IidmOptions) -> Result<IidmImport, IidmE
         transformers,
         shunts,
         bus_labels,
+        recorded_vm,
         branch_ids,
         limits,
         tap_changers,

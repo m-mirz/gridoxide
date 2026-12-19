@@ -42,16 +42,15 @@
 //! to have a time constant for — so the reader keys on the library name rather
 //! than on which parameters happen to be present.
 //!
-//! # The one conversion that is inferred
+//! # The governor is on the turbine's rating
 //!
-//! `governor_KGover` is a gain on the machine's own `governor_PNom` base, while
-//! [`GoverProportional`](crate::dynamics::models::GoverProportional) wants one on
-//! the network base, so the reader applies
-//! `k = KGover · PNom / s_base`. Every other quantity is read as stated or is
-//! converted by a model that documents its own rule. This one rests on a
-//! reading of Dynawo's base convention rather than on anything in the file, and
-//! it is flagged here so a comparison against Dynawo knows where to look first
-//! if the frequencies disagree.
+//! Dynawo's governor puts out a per-unit power, and the machine reads it on its
+//! own `generator_PNomTurb`. So `governor_KGover` is a gain on that rating, not
+//! on `governor_PNom`, and the reader applies `k = KGover · PNomTurb / s_base`
+//! for [`GoverProportional`](crate::dynamics::models::GoverProportional), which
+//! wants one on the network base. `governor_PNom` only turns the limits, stated
+//! in MW, into the governor's per unit: they hold `PNomTurb / PNom` times the
+//! power they state. The two ratings are the same in most files.
 //!
 //! # Limits are carried through
 //!
@@ -59,8 +58,7 @@
 //! the models. The field-voltage pair goes through unchanged because
 //! gridoxide's initialization reproduces Dynawo's `efdPu` exactly — the two
 //! agree on what a per-unit field voltage is, which is what makes carrying a
-//! ceiling stated in that base sound. The power pair is stated in MW and
-//! divides by the network base.
+//! ceiling stated in that base sound.
 //!
 //! # The step-up transformer is inside the machine
 //!
@@ -79,10 +77,11 @@
 //!
 //! `LoadAlphaBeta` is [`ExponentialLoad`](crate::dynamics::models::ExponentialLoad).
 //! Dynawo has no low-voltage cutoff on it, so the reader puts one where it
-//! decides nothing. Every other dynamic load is reported, and its static data
-//! stays in the network as a constant admittance.
+//! decides nothing. A load with no model takes the exponents in the parameters
+//! of Dynawo's network model. Every other dynamic load is reported, and its
+//! static data stays in the network as a constant admittance.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use num_complex::Complex;
@@ -576,17 +575,16 @@ pub fn to_units(
                 },
             });
 
-            // The one inferred conversion — see the module doc. KGover is a
-            // gain on the machine's own PNom, and GoverProportional wants one
-            // on the network base. The power limits are stated in MW, so they
-            // divide by the network base directly.
+            // The governor's per unit is the turbine's: see the module doc.
             let k_gover = g("governor_KGover")?;
             let p_nom = g("governor_PNom")?;
+            let p_turbine = par.number(&set, "generator_PNomTurb").unwrap_or(p_nom);
+            let limit = |name| (par.number(&set, name)).map(|p| p / p_nom * p_turbine / s_base);
             gov = Some(GovSpec::GoverProportional {
-                k: k_gover * p_nom / s_base,
+                k: k_gover * p_turbine / s_base,
                 limits: Limits {
-                    min: par.number(&set, "governor_PMin").map(|p| p / s_base),
-                    max: par.number(&set, "governor_PMax").map(|p| p / s_base),
+                    min: limit("governor_PMin"),
+                    max: limit("governor_PMax"),
                 },
             });
         }
@@ -616,8 +614,31 @@ const NO_LOAD_BASE: f64 = 1.0;
 /// nothing beside the fault.
 const LOAD_CUTOFF: f64 = 1e-3;
 
-/// The dynamic loads among `dyd`'s models, each at the bus of the static load it
-/// names. Their terminal power is the static load's.
+/// The two exponents Dynawo's network model gives the loads `dyd` has no model
+/// for, if the case's parameters have its set.
+///
+/// The set's id is stated in the `.jobs` file alone, so it is told by
+/// `load_isControllable`, a parameter only the network model has. A network
+/// whose loads recover with time, or are controlled, has no such exponents.
+fn network_exponents(par: &ParDocument) -> Option<[f64; 2]> {
+    let is = |set: &HashMap<String, String>, name: &str| {
+        set.get(name).map(|v| v.trim().eq_ignore_ascii_case("true"))
+    };
+    let mut sets = (par.sets.iter()).filter(|(_, set)| {
+        is(set, "load_isControllable") == Some(false) && is(set, "load_isRestorative") != Some(true)
+    });
+    let (id, _) = sets.next()?;
+    // With two of them there is no telling which the network takes.
+    if sets.next().is_some() {
+        return None;
+    }
+    Some([par.number(id, "load_alpha")?, par.number(id, "load_beta")?])
+}
+
+/// The loads that follow the voltage by exponents: those with such a model in
+/// `dyd`, each at the bus of the static load it names, and those with no model
+/// at all where the network's parameters say how they follow it. Their terminal
+/// power is the static load's.
 fn to_loads(
     dyd: &DydDocument,
     par: &ParDocument,
@@ -649,6 +670,23 @@ fn to_loads(
             cutoff: LOAD_CUTOFF,
         };
         out.push((spec, load.s));
+    }
+    if let Some(exponents) = network_exponents(par) {
+        let modelled: HashSet<&String> = (dyd.models.iter())
+            .map(|m| m.static_id.as_ref().unwrap_or(&m.id))
+            .collect();
+        for load in loads.iter().filter(|l| !modelled.contains(&l.id)) {
+            let spec = LoadSpec {
+                id: load.id.clone(),
+                bus: load.bus,
+                p: Some(load.s.re),
+                q: Some(load.s.im),
+                zip: None,
+                exponents: Some(exponents),
+                cutoff: LOAD_CUTOFF,
+            };
+            out.push((spec, load.s));
+        }
     }
     Ok(out)
 }

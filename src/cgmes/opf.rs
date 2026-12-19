@@ -37,7 +37,7 @@ use crate::types::{BusType, Line, Transformer};
 use super::{
     CgmesError, CgmesNetwork, CgmesTopologyMode, CimDataset, Element, by_type,
     cgmes_operational_limits, cgmes_to_network_with, equipment_in_service, equipment_terminals,
-    own, sorted_mrids,
+    own, regulates_voltage, sorted_mrids,
 };
 
 /// How [`cgmes_to_opf`] reads a model.
@@ -646,20 +646,6 @@ fn curve_envelope(ds: &CimDataset, curve: &str) -> Option<(f64, f64)> {
             ))
         })
         .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
-}
-
-/// Whether the SSH has `element` hold a voltage.
-fn regulates_voltage(ds: &CimDataset, element: &Element) -> bool {
-    element.get_bool("RegulatingCondEq.controlEnabled") == Some(true)
-        && element
-            .get_ref("RegulatingCondEq.RegulatingControl")
-            .and_then(|rc| super::get(ds, rc, "RegulatingControl"))
-            .is_some_and(|rc| {
-                rc.get_bool("RegulatingControl.enabled") == Some(true)
-                    && rc
-                        .get_ref("RegulatingControl.mode")
-                        .is_some_and(|m| m.ends_with(".voltage"))
-            })
 }
 
 /// The tightest bounds found for one bus, kV.
