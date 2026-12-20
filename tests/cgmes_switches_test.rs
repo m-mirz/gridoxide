@@ -3,11 +3,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use gridoxide::PowerFlowOptions;
 use gridoxide::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
 use gridoxide::cgmes::CgmesTopologyMode::NodeBreakerFromEq;
 use gridoxide::cgmes::model::to_model;
 use gridoxide::model::{BalancedNetwork, Model};
+use gridoxide::powerflow::PowerFlowOptions;
 
 mod cgmes_common;
 use cgmes_common::conformity;

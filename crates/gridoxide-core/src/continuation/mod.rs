@@ -35,11 +35,11 @@ pub mod corrector;
 pub mod direction;
 pub mod events;
 
-use crate::network::{ShuntAdm, YBusSparse, build_ybus, stamp_shunts};
+use crate::network::{ShuntAdm, YBusSparse, admittance_matrix};
 use crate::outerloop::{OuterLoop, OuterLoopContext, ReactiveLimits, SolveContext};
+use crate::powerflow::{PowerFlowMethod, PowerFlowOptions};
 use crate::solver::{IslandReport, JacobianBackend, SolveStatus};
 use crate::types::{Bus, BusType, Line, Transformer};
-use crate::{PowerFlowMethod, PowerFlowOptions};
 
 use augmented::{Layout, Parametrization, dominant_index};
 use corrector::{Constraint, CorrectorStatus, Segment, zip_buses};
@@ -362,17 +362,6 @@ fn tangent_border(
         }
         (_, None) => (vec![n], vec![1.0], 1.0),
     }
-}
-
-fn finished_ybus(
-    n: usize,
-    lines: &[Line],
-    transformers: &[Transformer],
-    shunts: &[ShuntAdm],
-) -> YBusSparse {
-    let mut y = build_ybus(n, lines, transformers);
-    stamp_shunts(&mut y, shunts);
-    y.finish()
 }
 
 /// Traces the P-V curve from the base case to the nose.
@@ -739,7 +728,7 @@ fn trace(
     zip: Vec<usize>,
 ) -> ContinuationCurve {
     let n_buses = buses.len();
-    let mut ybus = finished_ybus(n_buses, lines, transformers, shunts);
+    let mut ybus = admittance_matrix(n_buses, lines, transformers, shunts);
     let (tol, max_iter) = (opts.power_flow.tol, opts.power_flow.max_iter);
     let lu_backend = opts.power_flow.backend.lu_backend();
 
@@ -751,12 +740,14 @@ fn trace(
     // The base case goes through the ordinary entry point, so classification,
     // the chosen initializer and — where asked for — reactive limits at λ = 0
     // are exactly what an ordinary solve would have done.
-    let base_report = crate::run_power_flow(
+    let base_report = crate::powerflow::run_power_flow(
         buses,
-        lines,
-        transformers,
-        shunts,
-        crate::TapData::none(),
+        crate::powerflow::NetworkView {
+            lines,
+            transformers,
+            shunts,
+            ..Default::default()
+        },
         opts.power_flow.clone(),
     );
     if base_report.stats.status != SolveStatus::Converged

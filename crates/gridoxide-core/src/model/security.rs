@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::str::FromStr;
 
 use super::{Ends, Model, ModelError, PowerFlow, Table, TemporaryLimit};
-use crate::PowerFlowOptions;
 use crate::outerloop::SlackDistribution;
+use crate::powerflow::PowerFlowOptions;
 use crate::topology::UnionFind;
 
 /// Who takes up the difference between what is scheduled and what the grid needs.

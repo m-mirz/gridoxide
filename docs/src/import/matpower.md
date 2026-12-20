@@ -6,12 +6,16 @@ function that assigns literal matrices to `mpc.baseMVA`, `mpc.bus`, `mpc.gen`
 and `mpc.branch`, and those four are what `src/matpower.rs` reads.
 
 ```rust
+use gridoxide::powerflow::{NetworkView, PowerFlowOptions, run_power_flow};
+
 let net = gridoxide::matpower::read("case118.m")?;
-let report = gridoxide::run_power_flow(
-    net.buses, &net.lines, &net.transformers, &net.shunts,
-    gridoxide::TapData::none(),
-    PowerFlowOptions { init: PowerFlowInit::Flat, tol: 1e-8, ..Default::default() },
-);
+let network = NetworkView {
+    lines: &net.lines,
+    transformers: &net.transformers,
+    shunts: &net.shunts,
+    ..Default::default()
+};
+let report = run_power_flow(net.buses, network, PowerFlowOptions { tol: 1e-8, ..Default::default() });
 ```
 
 ```python

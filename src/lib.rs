@@ -10,14 +10,9 @@ pub use gridoxide_sparse::{block_sparse, klu_native, ldlt, lu, sparse};
 // on it, state estimation and short circuit, plus `run_power_flow` and its
 // types at the crate root.
 pub use gridoxide_core::{
-    OuterLoopOutcome, PowerFlowInit, PowerFlowMethod, PowerFlowOptions, PowerFlowReport,
-    RemoteControlData, TapData, initialize_newton, run_power_flow, run_power_flow_analysis,
-    run_power_flow_analysis_from_ybus, run_power_flow_with_remote,
-};
-pub use gridoxide_core::{
     ac_sensitivity, batch, branch_flow, continuation, cost, dispatch, injection_hessian, jacobian,
-    json, linear, measurement, model, network, outerloop, qv, roots, scenario, se, shortcircuit,
-    solver, switches, topology, types,
+    json, linear, measurement, model, network, outerloop, powerflow, qv, roots, scenario, se,
+    shortcircuit, solver, switches, topology, types,
 };
 
 #[cfg(feature = "capi")]

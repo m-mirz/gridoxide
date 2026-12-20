@@ -85,7 +85,7 @@ topology up front.
 ## Where this fits in gridoxide today
 
 gridoxide solves **every** solvable component in one call — no mode to choose, no opt-in;
-this is simply what `run_power_flow_analysis`/`run_power_flow_analysis_from_ybus` do.
+this is simply what `powerflow::run_power_flow` does.
 Sourceless components get the zero-voltage placeholder, and each component gets its own
 status.
 
@@ -102,7 +102,7 @@ knows nothing of islands: there is a data-preparation pass before the solve and 
 status-reporting pass after it.
 
 gridoxide has no DC-side traversal in this pass today, so its notion of "component" is
-both notions at once (§1) — `crates/gridoxide-core/src/dc.rs`'s HVDC converters are resolved into AC-side
+both notions at once (§1) — HVDC converters (`model::DcGrid`) are resolved into AC-side
 injections before `build_ybus` runs, so a DC link is not an edge in the graph this pass
 walks, making its components synchronous components by construction.
 
@@ -110,10 +110,9 @@ walks, making its components synchronous components by construction.
 
 The partitioning pipeline lives inside `solver::PersistentSolver::solve` /
 `solver::newton_raphson_with_backend` / `solver::newton_raphson` themselves — not in
-`run_power_flow_analysis_from_ybus`. That means every *production* entry point shares
-**one** mechanism: `run_power_flow_analysis_from_ybus` is a thin convenience wrapper
-(build a Y-bus, run `linear_initial_guess`, construct a one-shot `PersistentSolver`, call
-`.solve()`), and a caller who reaches for `PersistentSolver`, `newton_raphson_with_backend`,
+`powerflow::run_power_flow`. That means every *production* entry point shares
+**one** mechanism: `run_power_flow` builds a Y-bus, makes a starting point and hands both to a
+`PersistentSolver`, and a caller who reaches for `PersistentSolver`, `newton_raphson_with_backend`,
 or `newton_raphson` directly — to reuse a cached factorization, pick a specific backend, or
 set a custom `tol`/`max_iter` — gets the exact same island handling for free, with no
 separate opt-in and no risk of silently bypassing it. All three return
@@ -209,8 +208,7 @@ poisoning a well-formed neighbor; an ambiguous
 coexisting in one call, in `connected_components`'s bus-index-ascending order; and an
 easy-converging island correctly reported `Converged` even while a deliberately hard one
 drags the overall solve to `MaxIterationsReached` — exercised by calling
-`PersistentSolver::solve` directly with a custom low `max_iter`, since
-`run_power_flow_analysis_from_ybus`'s own `tol`/`max_iter` are fixed.
+`PersistentSolver::solve` directly with a custom low `max_iter`.
 
 ## Tool reference
 

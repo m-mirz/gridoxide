@@ -4,28 +4,27 @@ use std::collections::{HashMap, HashSet};
 
 use num_complex::Complex;
 
-use super::reuse::ybus_of;
 use super::topology::{Branches, LegOf, PuLine, Topology, grid_impedance};
 use super::{
     ConverterFlow, DcGrid, Ends, Flow, Generator, ImbalanceSharing, Model, ModelError, PowerFlow,
     Switch, Table, TapControl, TapResult, Voltage,
 };
 use crate::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
-use crate::network::{ShuntAdm, YBusSparse, build_ybus, without_supply};
+use crate::network::power_injections;
+use crate::network::{ShuntAdm, YBusSparse, admittance_matrix, without_supply};
 use crate::network::{effective_injection, half_open_branch_shunt};
-use crate::network::{power_injections, stamp_shunts};
 use crate::outerloop::{
     AreaDefinition, AreaInterchange, RegulationMode, SlackDistribution, TapRegulation,
+};
+use crate::powerflow::{
+    NetworkView, PowerFlowMethod, PowerFlowOptions, initialize_newton, newton_with_loops,
+    run_power_flow,
 };
 use crate::solver::{IslandStatus, PersistentSolver, SolveStatus};
 use crate::switches::switch_admittance;
 use crate::topology::UnionFind;
 use crate::types::{
     Bus, BusType, Line, RegulatingMachine, TapChanger, Transformer, ZipKind, ZipTerm,
-};
-use crate::{
-    PowerFlowMethod, PowerFlowOptions, RemoteControlData, TapData, initialize_newton,
-    newton_with_loops, run_power_flow_with_remote,
 };
 
 /// What the solvers take, with where each element of the model went.
@@ -938,10 +937,27 @@ impl BalancedNetwork {
         }
     }
 
+    /// What connects the buses, as the solvers take it.
+    pub fn view(&self) -> NetworkView<'_> {
+        NetworkView {
+            lines: &self.lines,
+            transformers: &self.transformers,
+            shunts: &self.shunts,
+            changers: &self.changers,
+            regulation: &self.regulation,
+            machines: &self.machines,
+        }
+    }
+
+    /// The admittance matrix.
+    pub fn ybus(&self) -> YBusSparse {
+        self.view().ybus(self.buses.len())
+    }
+
     /// Solves the power flow. `model` is the one the network was made from, unchanged.
     pub fn solve(&self, model: &Model, options: PowerFlowOptions) -> Result<Solved, ModelError> {
         let mut solver = PersistentSolver::new(options.backend);
-        self.solve_on(model, &ybus_of(self), &mut solver, options)
+        self.solve_on(model, &self.ybus(), &mut solver, options)
     }
 
     /// [`solve`](Self::solve) with the network's admittance matrix and a solver that may have
@@ -956,37 +972,13 @@ impl BalancedNetwork {
         options.control_remote_voltage |= self.machines.iter().any(|m| m.at_bus != m.controls_bus);
         let mut start = self.buses.clone();
         without_supply(&mut start, ybus);
-        let taps = TapData {
-            changers: &self.changers,
-            regulation: &self.regulation,
-        };
-        let remote = RemoteControlData {
-            machines: &self.machines,
-        };
-        let (lines, transformers, shunts) = (&self.lines, &self.transformers, &self.shunts);
+        let network = self.view();
         let report = if options.method != PowerFlowMethod::NewtonRaphson {
-            run_power_flow_with_remote(start, lines, transformers, shunts, taps, remote, options)
+            run_power_flow(start, network, options)
         } else {
-            initialize_newton(
-                &mut start,
-                lines,
-                transformers,
-                ybus,
-                options.init,
-                options.dc,
-            );
+            initialize_newton(&mut start, network, ybus, options.init, options.dc);
             let run = |solver: &mut PersistentSolver, start| {
-                newton_with_loops(
-                    solver,
-                    start,
-                    lines,
-                    transformers,
-                    shunts,
-                    taps,
-                    remote,
-                    ybus,
-                    options.clone(),
-                )
+                newton_with_loops(solver, start, network, ybus, options.clone())
             };
             let reused = solver.is_analyzed();
             let mut report = run(solver, start.clone());
@@ -1032,9 +1024,7 @@ impl BalancedNetwork {
         let moved = outer.map(|o| &o.transformers).filter(|t| !t.is_empty());
         let transformers = moved.unwrap_or(&self.transformers);
         let restamped = moved.map(|transformers| {
-            let mut ybus = build_ybus(self.buses.len(), &self.lines, transformers);
-            stamp_shunts(&mut ybus, &self.shunts);
-            ybus.finish()
+            admittance_matrix(self.buses.len(), &self.lines, transformers, &self.shunts)
         });
         let ybus = restamped.as_ref().unwrap_or(ybus);
         let mut controllers: Vec<_> = outer.into_iter().flat_map(|o| &o.taps).collect();

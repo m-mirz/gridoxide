@@ -20,8 +20,8 @@ use gridoxide::opf::{OptStatus, Solver, from_model};
 use gridoxide::outerloop::ControllerOutcome;
 use gridoxide::pgm::model::to_model;
 use gridoxide::pgm::{PgmInput, PgmNodeAsymOutput, PgmNodeOutput, PgmOutputData};
+use gridoxide::powerflow::{NetworkView, PowerFlowOptions, run_power_flow};
 use gridoxide::types::ZipKind;
-use gridoxide::{PowerFlowOptions, TapData, run_power_flow};
 
 fn data(rel: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -82,10 +82,12 @@ fn a_matpower_case_solves_as_without_the_model() {
         let direct = matpower::to_network(&case).unwrap();
         let report = run_power_flow(
             direct.buses,
-            &direct.lines,
-            &direct.transformers,
-            &direct.shunts,
-            TapData::none(),
+            NetworkView {
+                lines: &direct.lines,
+                transformers: &direct.transformers,
+                shunts: &direct.shunts,
+                ..Default::default()
+            },
             options(),
         );
         let result = solved(&matpower::to_model(&case).unwrap());

@@ -1,9 +1,9 @@
 //! The power flow of CGMES grids against the solution published with them, the SV profile: every
 //! node's voltage, and what the generators feed in.
 
-use gridoxide::PowerFlowOptions;
 use gridoxide::cgmes::CgmesTopologyMode::{BusBranchFromTp, NodeBreakerFromEq};
 use gridoxide::cgmes::model::to_model;
+use gridoxide::powerflow::PowerFlowOptions;
 
 mod cgmes_common;
 use cgmes_common::{against_sv, conformity, published_output};

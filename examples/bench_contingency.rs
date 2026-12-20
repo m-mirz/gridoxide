@@ -20,9 +20,9 @@ use std::fs;
 use std::time::Instant;
 
 use gridoxide::batch::{BatchSolver, Scenario};
-use gridoxide::network::{build_ybus, stamp_shunts, structural_component_count};
+use gridoxide::network::structural_component_count;
 use gridoxide::pgm::{node_id_to_idx, pgm_shunts_1ph, pgm_to_buses_and_branches};
-use gridoxide::run_power_flow_analysis_from_ybus;
+use gridoxide::powerflow::{NetworkView, run_power_flow};
 use gridoxide::solver::JacobianBackend;
 use gridoxide::types::{Line, Transformer};
 
@@ -98,9 +98,13 @@ fn main() {
             .filter(|(j, _)| lines.len() + j != b)
             .map(|(_, t)| t.clone())
             .collect();
-        let mut ybus = build_ybus(buses.len(), &keep_lines, &keep_transformers);
-        stamp_shunts(&mut ybus, &shunts);
-        let report = run_power_flow_analysis_from_ybus(buses.clone(), ybus);
+        let network = NetworkView {
+            lines: &keep_lines,
+            transformers: &keep_transformers,
+            shunts: &shunts,
+            ..Default::default()
+        };
+        let report = run_power_flow(buses.clone(), network, Default::default());
         std::hint::black_box(report.buses.len());
     }
     let independent_ms = start.elapsed().as_secs_f64() * 1e3;

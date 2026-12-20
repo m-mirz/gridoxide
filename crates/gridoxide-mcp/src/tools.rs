@@ -5,9 +5,9 @@
 
 use std::fmt::Write as _;
 
-use gridoxide::PowerFlowReport;
 use gridoxide::branch_flow::{Terminal, branch_params, terminal_flow};
 use gridoxide::load::{Network, SolveSettings};
+use gridoxide::powerflow::PowerFlowReport;
 use gridoxide::solver::{IslandStatus, SolveStatus};
 use gridoxide::types::BusType;
 use num_complex::Complex;

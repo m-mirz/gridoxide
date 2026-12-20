@@ -37,7 +37,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use crate::PowerFlowReport;
+use crate::powerflow::PowerFlowReport;
 use num_complex::Complex;
 
 use crate::network::{

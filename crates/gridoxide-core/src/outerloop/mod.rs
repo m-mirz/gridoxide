@@ -41,7 +41,7 @@
 //! it invalidated ([`Invalidates`]) and the driver acts on it.
 
 use crate::network::ShuntAdm;
-use crate::network::{YBusSparse, build_ybus, stamp_shunts};
+use crate::network::{YBusSparse, admittance_matrix};
 use crate::solver::{IslandReport, IslandStatus, JacobianBackend, PersistentSolver};
 use crate::types::{Bus, Line, TapChanger, Transformer};
 
@@ -178,9 +178,7 @@ impl<'a> SolveContext<'a> {
             return;
         }
         let n = self.ybus.n();
-        let mut y = build_ybus(n, self.lines, self.transformers);
-        stamp_shunts(&mut y, self.shunts);
-        *self.ybus = y.finish();
+        *self.ybus = admittance_matrix(n, self.lines, self.transformers, self.shunts);
     }
 }
 

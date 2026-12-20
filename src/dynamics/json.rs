@@ -527,7 +527,14 @@ impl DynamicsDocument {
     pub fn build_with_relays(
         &self,
     ) -> Result<(DynamicSystem, Vec<Event>, Vec<Relay>), DynamicsError> {
-        let report = crate::run_power_flow_analysis(self.network.clone());
+        let report = crate::powerflow::run_power_flow(
+            self.network.buses.clone(),
+            crate::powerflow::NetworkView {
+                lines: &self.network.lines,
+                ..Default::default()
+            },
+            Default::default(),
+        );
         if report.stats.status != SolveStatus::Converged {
             return Err(DynamicsError::PowerFlow(report.stats.status));
         }

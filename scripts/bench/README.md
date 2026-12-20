@@ -517,7 +517,7 @@ comparing the input SV profile against itself. `bench_pypowsybl_cgmes.py` now pr
 stdout; it previously warned only on stderr, which the `2>/dev/null` used to produce these tables discarded.
 
 ² gridoxide's `n=2` reflects that this fixture's published SV set includes `TopologicalNode`s (DC-side detail
-resolved away with the converters, `crates/gridoxide-core/src/dc.rs`) with no AC bus in the solved output — not a
+resolved away with the converters, `crates/gridoxide-core/src/model/dc.rs`) with no AC bus in the solved output — not a
 matching failure. This is the one row **not** re-measured after the two fixes below: reproducing `n=2` needs
 the original profile-file set, and including the `-BD-MAS` boundary files the fixture requires yields `n=4`.
 Treat these four figures as provisional.
@@ -546,7 +546,7 @@ p90=0.423% max=4.318%` — the entire 93% headline is fixture data, and the medi
 iteration_count=0, status_text="Network has no generator with voltage control enabled"`. CGMES
 `VsConverter`/`CsConverter` aren't recognized as AC voltage-controlling sources, so `get_buses()` echoes back
 the state its importer initialized from the input SV profile — both the 0.000% "deviation" and the timing are
-artifacts. gridoxide's DC-aware solve (`crates/gridoxide-core/src/dc.rs`) is the only one of the two that solves this fixture.
+artifacts. gridoxide's DC-aware solve (`crates/gridoxide-core/src/model/dc.rs`) is the only one of the two that solves this fixture.
 
 Where both tools have comparable `n` (PowerFlow, PST, MicroGrid-BE, Svedala, RealGrid), accuracy against the
 published reference is close — consistent with §5, and not with either tool being systematically more correct.

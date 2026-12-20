@@ -1462,7 +1462,7 @@ fn solve_distributing_slack(
     network: &Network<'_>,
     scenarios: &[Scenario],
     ac: &AcOptions<'_>,
-) -> Vec<crate::PowerFlowReport> {
+) -> Vec<crate::powerflow::PowerFlowReport> {
     let n = network.buses.len();
     let n_branches = network.n_branches();
     // Generation where the caller supplied it, net injection otherwise. The
@@ -1526,7 +1526,7 @@ fn solve_distributing_slack(
             // statuses carry the convergence verdict; `stats` describes a
             // single inner solve, of which this path runs several.
             let converged = islands.iter().all(|i| i.status == IslandStatus::Converged);
-            crate::PowerFlowReport {
+            crate::powerflow::PowerFlowReport {
                 buses,
                 islands,
                 stats: crate::solver::SolveStats {

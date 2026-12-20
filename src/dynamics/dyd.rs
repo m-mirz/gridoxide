@@ -88,8 +88,8 @@ use num_complex::Complex;
 use quick_xml::Reader;
 use quick_xml::events::Event as XmlEvent;
 
-use crate::PowerFlowOptions;
-use crate::network::{ShuntAdm, build_ybus, power_injections, stamp_shunts};
+use crate::network::{ShuntAdm, admittance_matrix, power_injections};
+use crate::powerflow::PowerFlowOptions;
 use crate::solver::SolveStatus;
 use crate::types::{Bus, Line, Transformer};
 
@@ -792,12 +792,14 @@ pub fn case_from_network(
         });
     }
 
-    let report = crate::run_power_flow(
+    let report = crate::powerflow::run_power_flow(
         network.buses.to_vec(),
-        network.lines,
-        network.transformers,
-        network.shunts,
-        crate::TapData::none(),
+        crate::powerflow::NetworkView {
+            lines: network.lines,
+            transformers: network.transformers,
+            shunts: network.shunts,
+            ..Default::default()
+        },
         PowerFlowOptions::default(),
     );
     if report.stats.status != SolveStatus::Converged {
@@ -805,9 +807,13 @@ pub fn case_from_network(
     }
     let buses = report.buses;
 
-    let mut ybus = build_ybus(buses.len(), network.lines, network.transformers);
-    stamp_shunts(&mut ybus, network.shunts);
-    let (p_calc, q_calc) = power_injections(&buses, &ybus.finish());
+    let ybus = admittance_matrix(
+        buses.len(),
+        network.lines,
+        network.transformers,
+        network.shunts,
+    );
+    let (p_calc, q_calc) = power_injections(&buses, &ybus);
 
     // Loads are stated, so they come off exactly; whatever is left at a bus is
     // its machine's.

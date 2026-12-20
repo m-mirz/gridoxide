@@ -13,13 +13,13 @@
 //! against an independently-constructed slow one, as `ac_contingency_test`'s
 //! `direct_solve` does.
 
-use gridoxide::PowerFlowOptions;
 use gridoxide::continuation::augmented::Parametrization;
 use gridoxide::continuation::{
     ContinuationError, ContinuationOptions, ContinuationStatus, CriticalPointKind, CurveBranch,
     LoadingDirection, StopCriterion, run_continuation,
 };
 use gridoxide::network::{build_ybus, effective_injection, power_injections};
+use gridoxide::powerflow::PowerFlowOptions;
 use gridoxide::solver::JacobianBackend;
 use gridoxide::types::{Bus, BusType, Line};
 
@@ -218,12 +218,12 @@ fn newton_converges_below_the_nose_and_fails_above() {
                 ..b.clone()
             })
             .collect();
-        gridoxide::run_power_flow(
+        gridoxide::powerflow::run_power_flow(
             scaled,
-            &lines,
-            &[],
-            &[],
-            gridoxide::TapData::none(),
+            gridoxide::powerflow::NetworkView {
+                lines: &lines,
+                ..Default::default()
+            },
             PowerFlowOptions {
                 max_iter: 60,
                 ..Default::default()

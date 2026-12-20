@@ -4,8 +4,8 @@ mod common;
 
 use std::path::PathBuf;
 
-use gridoxide::PowerFlowOptions;
 use gridoxide::pgm::PgmLineOutput;
+use gridoxide::powerflow::PowerFlowOptions;
 
 #[test]
 fn branch_flows_match_pgm() {

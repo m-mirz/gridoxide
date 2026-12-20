@@ -25,7 +25,7 @@ use gridoxide::opf::from_model;
 use gridoxide::opf::ipm::IpmSolver;
 use gridoxide::opf::nlp::NonlinearProblem;
 use gridoxide::opf::{OptStatus, Solver};
-use gridoxide::{PowerFlowInit, PowerFlowOptions};
+use gridoxide::powerflow::{PowerFlowInit, PowerFlowOptions};
 
 /// PGLib v23.07's DC and AC objectives, from `BASELINE.md`. Infinite where it has none: the
 /// DC problem is infeasible within the `__sad` variant's angle limits.

@@ -10,8 +10,8 @@
 //! exact formulation (fix `|V|` at the controlled bus, free `Q` at the
 //! controller) asserts, without needing that formulation to be implemented.
 
-use gridoxide::PowerFlowOptions;
 use gridoxide::outerloop::RemoteOutcome;
+use gridoxide::powerflow::PowerFlowOptions;
 use gridoxide::solver::SolveStatus;
 use gridoxide::types::{Bus, BusType, Line, RegulatingMachine, Transformer};
 use num_complex::Complex;
@@ -94,14 +94,15 @@ fn solve(
     transformers: &[Transformer],
     machines: &[RegulatingMachine],
     on: bool,
-) -> gridoxide::PowerFlowReport {
-    gridoxide::run_power_flow_with_remote(
+) -> gridoxide::powerflow::PowerFlowReport {
+    gridoxide::powerflow::run_power_flow(
         buses,
-        lines,
-        transformers,
-        &[],
-        gridoxide::TapData::none(),
-        gridoxide::RemoteControlData { machines },
+        gridoxide::powerflow::NetworkView {
+            lines,
+            transformers,
+            machines,
+            ..Default::default()
+        },
         PowerFlowOptions {
             control_remote_voltage: on,
             enforce_q_limits: true,
@@ -148,12 +149,13 @@ fn the_setpoint_it_lands_on_is_a_fixed_point_of_the_exact_formulation() {
         pinned[1].bus_type = BusType::PQ;
         pinned[2].bus_type = BusType::PV;
         pinned[2].voltage_mag = settled;
-        let plain = gridoxide::run_power_flow(
+        let plain = gridoxide::powerflow::run_power_flow(
             pinned,
-            &lines,
-            &transformers,
-            &[],
-            gridoxide::TapData::none(),
+            gridoxide::powerflow::NetworkView {
+                lines: &lines,
+                transformers: &transformers,
+                ..Default::default()
+            },
             PowerFlowOptions {
                 max_iter: 40,
                 ..Default::default()
@@ -356,12 +358,13 @@ fn a_machine_beside_a_load_is_clamped_at_its_own_limit() {
 #[test]
 fn the_option_is_inert_without_data() {
     let (buses, lines, transformers) = network(1.02);
-    let bare = gridoxide::run_power_flow(
+    let bare = gridoxide::powerflow::run_power_flow(
         buses.clone(),
-        &lines,
-        &transformers,
-        &[],
-        gridoxide::TapData::none(),
+        gridoxide::powerflow::NetworkView {
+            lines: &lines,
+            transformers: &transformers,
+            ..Default::default()
+        },
         PowerFlowOptions {
             control_remote_voltage: true,
             ..Default::default()

@@ -66,10 +66,14 @@ fn smib_with(h: f64, damping: f64) -> (DynamicSystem, f64) {
         b_shunt: 0.0,
         g_shunt: 0.0,
     }];
-    let report = gridoxide::run_power_flow_analysis(gridoxide::json::NetworkData {
+    let report = gridoxide::powerflow::run_power_flow(
         buses,
-        lines: lines.clone(),
-    });
+        gridoxide::powerflow::NetworkView {
+            lines: &lines,
+            ..Default::default()
+        },
+        Default::default(),
+    );
     let buses = report.buses;
     let ybus = build_ybus(buses.len(), &lines, &[]).finish();
     let (p_calc, q_calc) = power_injections(&buses, &ybus);
@@ -296,10 +300,14 @@ fn smib_transient() -> DynamicSystem {
         b_shunt: 0.0,
         g_shunt: 0.0,
     }];
-    let report = gridoxide::run_power_flow_analysis(gridoxide::json::NetworkData {
+    let report = gridoxide::powerflow::run_power_flow(
         buses,
-        lines: lines.clone(),
-    });
+        gridoxide::powerflow::NetworkView {
+            lines: &lines,
+            ..Default::default()
+        },
+        Default::default(),
+    );
     let buses = report.buses;
     let ybus = build_ybus(buses.len(), &lines, &[]).finish();
     let (p_calc, q_calc) = power_injections(&buses, &ybus);
@@ -455,10 +463,14 @@ fn two_machine_island() -> DynamicSystem {
             g_shunt: 0.0,
         },
     ];
-    let report = gridoxide::run_power_flow_analysis(gridoxide::json::NetworkData {
+    let report = gridoxide::powerflow::run_power_flow(
         buses,
-        lines: lines.clone(),
-    });
+        gridoxide::powerflow::NetworkView {
+            lines: &lines,
+            ..Default::default()
+        },
+        Default::default(),
+    );
     let buses = report.buses;
     let ybus = build_ybus(buses.len(), &lines, &[]).finish();
     let (p_calc, q_calc) = power_injections(&buses, &ybus);

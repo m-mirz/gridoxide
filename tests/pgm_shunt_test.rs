@@ -2,7 +2,6 @@ mod common;
 
 use gridoxide::network::{build_ybus, stamp_shunts};
 use gridoxide::pgm::{node_id_to_idx, pgm_shunts_1ph, pgm_to_buses_and_branches};
-use gridoxide::run_power_flow_analysis_from_ybus;
 use std::path::PathBuf;
 
 fn data_dir(rel: &str) -> PathBuf {
@@ -23,7 +22,7 @@ fn test_pgm_shunt_sym() {
     let n = buses.len();
     let mut ybus = build_ybus(n, &lines, &transformers);
     stamp_shunts(&mut ybus, &shunts);
-    let result = run_power_flow_analysis_from_ybus(buses, ybus).buses;
+    let result = common::solve_ybus(buses, ybus).buses;
 
     let tol = 1e-5;
     for node_out in &expected.data.node {

@@ -19,10 +19,10 @@ use crate::linear::{
     dc_branches, linear_power_flow, shunts_as_load,
 };
 use crate::model::{BalancedNetwork, Model};
-use crate::network::{YBusSparse, build_ybus, linear_initial_guess, stamp_shunts, without_supply};
+use crate::network::{YBusSparse, linear_initial_guess, without_supply};
+use crate::powerflow::{PowerFlowInit, PowerFlowMethod};
 use crate::solver::{IslandReport, IslandStatus, JacobianBackend, PersistentSolver, SolveStatus};
 use crate::types::{Bus, BusType};
-use crate::{PowerFlowInit, PowerFlowMethod};
 
 fn parse_method(name: &str) -> PyResult<PowerFlowMethod> {
     match name {
@@ -44,13 +44,6 @@ fn parse_init(name: &str) -> PyResult<PowerFlowInit> {
             "unknown init '{other}', expected 'flat', 'linear_impedance', or 'dc'"
         ))),
     }
-}
-
-fn ybus_of(network: &BalancedNetwork) -> YBusSparse {
-    let (lines, transformers) = (&network.lines, &network.transformers);
-    let mut ybus = build_ybus(network.buses.len(), lines, transformers);
-    stamp_shunts(&mut ybus, &network.shunts);
-    ybus.finish()
 }
 
 /// A `Model` as the solvers take it: buses and branches by index, values per unit on `base_mva` and
@@ -98,7 +91,7 @@ pub(super) struct CompiledModel {
     solved: bool,
     islands: Vec<IslandReport>,
     dc_solution: Option<DcSolution>,
-    outer: Option<crate::OuterLoopOutcome>,
+    outer: Option<crate::powerflow::OuterLoopOutcome>,
 }
 
 impl CompiledModel {
@@ -123,7 +116,7 @@ impl CompiledModel {
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let nodes = model.nodes.ids().iter().cloned();
         let branch_ids = network.branch_ids(model).into_iter();
-        let ybus = ybus_of(&network);
+        let ybus = network.ybus();
         let mut start = network.buses.clone();
         without_supply(&mut start, &ybus);
         Ok(Self {
@@ -375,7 +368,7 @@ impl CompiledModel {
                  whose ends are one bus all the same is never a branch"
             )));
         }
-        self.ybus = ybus_of(&self.network);
+        self.ybus = self.network.ybus();
         self.start = self.network.buses.clone();
         without_supply(&mut self.start, &self.ybus);
         // Not only the values: a part that loses its supply changes the number of unknowns.
@@ -466,10 +459,9 @@ impl CompiledModel {
             PowerFlowMethod::NewtonRaphson => {
                 self.buses = self.start.clone();
                 let network = &self.network;
-                crate::initialize_newton(
+                crate::powerflow::initialize_newton(
                     &mut self.buses,
-                    &network.lines,
-                    &network.transformers,
+                    network.view(),
                     &self.ybus,
                     init,
                     self.dc_opts,
@@ -485,19 +477,10 @@ impl CompiledModel {
                 };
                 self.islands =
                     if enforce_q_limits || distribution.is_some() || control_taps || remote {
-                        let report = crate::run_power_flow_with_remote(
+                        let report = crate::powerflow::run_power_flow(
                             std::mem::take(&mut self.buses),
-                            &network.lines,
-                            &network.transformers,
-                            &network.shunts,
-                            crate::TapData {
-                                changers: &network.changers,
-                                regulation: &network.regulation,
-                            },
-                            crate::RemoteControlData {
-                                machines: &network.machines,
-                            },
-                            crate::PowerFlowOptions {
+                            network.view(),
+                            crate::powerflow::PowerFlowOptions {
                                 control_taps,
                                 control_remote_voltage: remote,
                                 tap_max_shift: max_tap_shift,
@@ -745,7 +728,7 @@ impl CompiledModel {
             &self.network.shunts,
             bus,
             QvOptions {
-                pf: crate::PowerFlowOptions {
+                pf: crate::powerflow::PowerFlowOptions {
                     enforce_q_limits,
                     tol,
                     max_iter,

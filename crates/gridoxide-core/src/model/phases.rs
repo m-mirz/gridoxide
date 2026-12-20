@@ -10,11 +10,12 @@ use super::topology::{Branches, LegOf, Topology, grid_impedance};
 use super::{DcGrid, Flow, Model, ModelError, PowerFlow, Table, Voltage};
 use crate::branch_flow::{Terminal, bus_voltages};
 use crate::network::{
-    ShuntAdm3Ph, TransformerEarth, YBus, branch_calc_param, stamp_shunts_3ph,
-    stamp_transformers_3ph, transformer_seq_params, transformer3ph_blocks, without_supply,
+    ShuntAdm3Ph, TransformerEarth, YBus, YBusSparse, branch_calc_param, linear_initial_guess,
+    stamp_shunts_3ph, stamp_transformers_3ph, transformer_seq_params, transformer3ph_blocks,
+    without_supply,
 };
-use crate::run_power_flow_analysis_from_ybus;
-use crate::solver::{IslandStatus, SolveStatus};
+use crate::powerflow::PowerFlowOptions;
+use crate::solver::{IslandStatus, PersistentSolver, SolveStatus};
 use crate::types::{Bus, BusType, Transformer3PhSeq, ZipKind};
 
 const PHASE_ANGLE: [f64; 3] = [0.0, -2.0 * PI / 3.0, 2.0 * PI / 3.0];
@@ -321,23 +322,30 @@ impl PhaseNetwork {
     }
 
     /// The admittance matrix over the phases.
-    pub fn ybus(&self) -> YBus {
+    pub fn ybus(&self) -> YBusSparse {
         let mut ybus = YBus::new(self.buses.len());
         stamp_transformers_3ph(&mut ybus, &self.branches);
         stamp_shunts_3ph(&mut ybus, &self.shunts);
-        ybus
+        ybus.finish()
     }
 
     /// Solves the power flow. `model` is the one the network was made from, unchanged.
     pub(super) fn solve(&self, model: &Model) -> Result<PowerFlow<[f64; 3]>, ModelError> {
-        let mut start = self.buses.clone();
-        without_supply(&mut start, &self.ybus().finish());
-        let report = run_power_flow_analysis_from_ybus(start, self.ybus());
-        let buses = &report.buses;
+        let ybus = self.ybus();
+        let mut buses = self.buses.clone();
+        without_supply(&mut buses, &ybus);
+        linear_initial_guess(&mut buses, &ybus);
+        let options = PowerFlowOptions::default();
+        let (islands, stats) = PersistentSolver::new(options.backend).solve_with_stats(
+            &mut buses,
+            &ybus,
+            options.tol,
+            options.max_iter,
+        );
         let base = model.base_mva / 3.0;
 
         let mut supplied = vec![true; buses.len()];
-        for island in &report.islands {
+        for island in &islands {
             if island.status == IslandStatus::NoReferenceBus {
                 for &i in &island.bus_indices {
                     supplied[i] = false;
@@ -365,7 +373,7 @@ impl PhaseNetwork {
             }
         }
 
-        let v = bus_voltages(buses);
+        let v = bus_voltages(&buses);
         let blocks: Vec<_> = self.branches.iter().map(transformer3ph_blocks).collect();
         let flow = |end: Option<(usize, Terminal)>| {
             let Some((k, terminal)) = end else {
@@ -406,8 +414,7 @@ impl PhaseNetwork {
         }
 
         let mut external_grids = Table::default();
-        let ybus = self.ybus().finish();
-        let (p, q) = crate::network::power_injections(buses, &ybus);
+        let (p, q) = crate::network::power_injections(&buses, &ybus);
         for (k, (id, grid)) in model.external_grids.iter().enumerate() {
             let at = self.topology.bus(model, "external grid", id, &grid.node)?;
             let Some(at) = at.filter(|_| grid.in_service) else {
@@ -441,8 +448,8 @@ impl PhaseNetwork {
         }
 
         Ok(PowerFlow {
-            converged: report.stats.status == SolveStatus::Converged,
-            iterations: report.stats.iterations(),
+            converged: stats.status == SolveStatus::Converged,
+            iterations: stats.iterations(),
             voltages,
             lines: ends_of(&model.lines, &self.line_ends, flow),
             transformers: ends_of(&model.transformers, &self.transformer_ends, flow),

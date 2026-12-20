@@ -10,7 +10,7 @@
 //! it valid.
 //!
 //! ```
-//! use gridoxide_core::PowerFlowOptions;
+//! use gridoxide_core::powerflow::PowerFlowOptions;
 //! use gridoxide_core::model::{ExternalGrid, Line, Load, Model, Node};
 //!
 //! let mut model = Model::default();
@@ -69,8 +69,8 @@ pub use short_circuit::{
 pub use table::Table;
 pub use topology::Topology;
 
-use crate::PowerFlowOptions;
 use crate::outerloop::AreaDefinition;
+use crate::powerflow::PowerFlowOptions;
 use reuse::Reuse;
 
 /// Why a model cannot be analysed.

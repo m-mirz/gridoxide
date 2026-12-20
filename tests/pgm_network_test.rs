@@ -2,7 +2,6 @@ mod common;
 
 use gridoxide::network::{build_ybus, stamp_shunts};
 use gridoxide::pgm::{PgmNodeOutput, node_id_to_idx, pgm_shunts_1ph, pgm_to_buses_and_branches};
-use gridoxide::run_power_flow_analysis_from_ybus;
 use std::path::PathBuf;
 
 fn data_dir(rel: &str) -> PathBuf {
@@ -24,7 +23,7 @@ fn test_pgm_network_symmetric_transmission_case() {
     let n = buses.len();
     let mut ybus = build_ybus(n, &lines, &transformers);
     stamp_shunts(&mut ybus, &shunts);
-    let result = run_power_flow_analysis_from_ybus(buses, ybus).buses;
+    let result = common::solve_ybus(buses, ybus).buses;
 
     let tol = 1e-5;
     for node_out in &expected.data.node {
@@ -52,7 +51,7 @@ fn test_pgm_network_symmetric_distribution_case() {
         let (buses, lines, transformers) = pgm_to_buses_and_branches(input, 1e6, 50.0);
         let n = buses.len();
         let ybus = build_ybus(n, &lines, &transformers);
-        let result = run_power_flow_analysis_from_ybus(buses, ybus).buses;
+        let result = common::solve_ybus(buses, ybus).buses;
 
         // Transformer result values aren't validated against pandapower in this
         // fixture (modelling differences, per its README) — only node voltages.

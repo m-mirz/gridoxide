@@ -1,17 +1,18 @@
-//! `run_power_flow` and `PowerFlowOptions`: that the new front door reproduces
-//! the old one exactly under default options, that each method reports through
-//! its own channel, and that the initializers are interchangeable starting
-//! points for the same Newton solve rather than different answers.
+//! `run_power_flow` and `PowerFlowOptions`: what the default options do, that
+//! each method reports through its own channel, and that the initializers are
+//! interchangeable starting points for the same Newton solve rather than
+//! different answers.
 
 use std::path::{Path, PathBuf};
 
 use gridoxide::linear::{DcApproximation, DcIslandStatus, DcOptions, LinearIslandStatus};
 use gridoxide::network::{ShuntAdm, build_ybus, stamp_shunts};
 use gridoxide::pgm::{node_id_to_idx, pgm_shunts_1ph, pgm_to_buses_and_branches};
+use gridoxide::powerflow::{
+    NetworkView, PowerFlowInit, PowerFlowMethod, PowerFlowOptions, run_power_flow,
+};
 use gridoxide::solver::{IslandStatus, SolveStatus};
 use gridoxide::types::{Bus, BusType, Line, Transformer};
-use gridoxide::{PowerFlowInit, PowerFlowMethod, PowerFlowOptions};
-use gridoxide::{run_power_flow, run_power_flow_analysis_from_ybus};
 
 mod common;
 
@@ -31,35 +32,35 @@ fn load(path: &Path) -> (Vec<Bus>, Vec<Line>, Vec<Transformer>, Vec<ShuntAdm>) {
     (buses, lines, transformers, shunts)
 }
 
-/// The backward-compatibility guarantee: default options must reproduce
-/// `run_power_flow_analysis_from_ybus` bit for bit, because that function's
-/// hard-coded `1e-6`/`20`/`Scalar`/`linear_initial_guess` *are* the defaults.
+/// By default it is one Newton solve from the linear start on the Y-bus of what it is given.
 #[test]
-fn default_options_reproduce_the_original_entry_point() {
+fn the_default_is_one_newton_solve_from_the_linear_start() {
     for name in ["symmetric/transmission-case", "symmetric/distribution-case"] {
         let path = fixture(name);
 
         let (buses, lines, transformers, shunts) = load(&path);
         let mut ybus = build_ybus(buses.len(), &lines, &transformers);
         stamp_shunts(&mut ybus, &shunts);
-        let original = run_power_flow_analysis_from_ybus(buses, ybus);
+        let direct = common::solve_ybus(buses, ybus);
 
         let (buses, lines, transformers, shunts) = load(&path);
         let via_options = run_power_flow(
             buses,
-            &lines,
-            &transformers,
-            &shunts,
-            gridoxide::TapData::none(),
+            NetworkView {
+                lines: &lines,
+                transformers: &transformers,
+                shunts: &shunts,
+                ..Default::default()
+            },
             PowerFlowOptions::default(),
         );
 
         assert_eq!(
-            original.stats.iterations(),
+            direct.stats.iterations(),
             via_options.stats.iterations(),
             "{name}: iteration count differs"
         );
-        for (a, b) in original.buses.iter().zip(&via_options.buses) {
+        for (a, b) in direct.buses.iter().zip(&via_options.buses) {
             assert_eq!(
                 a.voltage_mag.to_bits(),
                 b.voltage_mag.to_bits(),
@@ -85,10 +86,12 @@ fn each_method_reports_through_its_own_channel() {
     let (buses, lines, transformers, shunts) = load(&path);
     let newton = run_power_flow(
         buses,
-        &lines,
-        &transformers,
-        &shunts,
-        gridoxide::TapData::none(),
+        NetworkView {
+            lines: &lines,
+            transformers: &transformers,
+            shunts: &shunts,
+            ..Default::default()
+        },
         PowerFlowOptions::default(),
     );
     assert!(!newton.islands.is_empty());
@@ -98,10 +101,12 @@ fn each_method_reports_through_its_own_channel() {
     let (buses, lines, transformers, shunts) = load(&path);
     let dc = run_power_flow(
         buses,
-        &lines,
-        &transformers,
-        &shunts,
-        gridoxide::TapData::none(),
+        NetworkView {
+            lines: &lines,
+            transformers: &transformers,
+            shunts: &shunts,
+            ..Default::default()
+        },
         PowerFlowOptions {
             method: PowerFlowMethod::Dc,
             ..Default::default()
@@ -122,10 +127,12 @@ fn each_method_reports_through_its_own_channel() {
     let (buses, lines, transformers, shunts) = load(&path);
     let linear = run_power_flow(
         buses,
-        &lines,
-        &transformers,
-        &shunts,
-        gridoxide::TapData::none(),
+        NetworkView {
+            lines: &lines,
+            transformers: &transformers,
+            shunts: &shunts,
+            ..Default::default()
+        },
         PowerFlowOptions {
             method: PowerFlowMethod::LinearImpedance,
             ..Default::default()
@@ -158,10 +165,12 @@ fn dc_options_reach_the_solver() {
         };
         let report = run_power_flow(
             buses,
-            &lines,
-            &transformers,
-            &shunts,
-            gridoxide::TapData::none(),
+            NetworkView {
+                lines: &lines,
+                transformers: &transformers,
+                shunts: &shunts,
+                ..Default::default()
+            },
             opts,
         );
         report
@@ -217,10 +226,12 @@ fn every_converging_initializer_reaches_the_same_solution() {
             };
             let report = run_power_flow(
                 buses,
-                &lines,
-                &transformers,
-                &shunts,
-                gridoxide::TapData::none(),
+                NetworkView {
+                    lines: &lines,
+                    transformers: &transformers,
+                    shunts: &shunts,
+                    ..Default::default()
+                },
                 opts,
             );
             if report.stats.status != SolveStatus::Converged {
@@ -277,10 +288,12 @@ fn both_warm_starts_rescue_a_case_flat_start_cannot_solve() {
         };
         run_power_flow(
             buses,
-            &lines,
-            &transformers,
-            &shunts,
-            gridoxide::TapData::none(),
+            NetworkView {
+                lines: &lines,
+                transformers: &transformers,
+                shunts: &shunts,
+                ..Default::default()
+            },
             opts,
         )
         .stats
@@ -334,10 +347,12 @@ fn dc_init_starts_somewhere_other_than_flat() {
         };
         let report = run_power_flow(
             buses,
-            &lines,
-            &transformers,
-            &shunts,
-            gridoxide::TapData::none(),
+            NetworkView {
+                lines: &lines,
+                transformers: &transformers,
+                shunts: &shunts,
+                ..Default::default()
+            },
             opts,
         );
         report
@@ -424,7 +439,14 @@ fn the_dc_initializer_changes_nothing_but_the_starting_angles() {
             init,
             ..Default::default()
         };
-        run_power_flow(buses, &lines, &[], &[], gridoxide::TapData::none(), opts)
+        run_power_flow(
+            buses,
+            NetworkView {
+                lines: &lines,
+                ..Default::default()
+            },
+            opts,
+        )
     };
 
     let reference = solve(PowerFlowInit::LinearImpedance);
@@ -450,7 +472,7 @@ fn the_dc_initializer_changes_nothing_but_the_starting_angles() {
 
     // And the island report must be the one Newton's own pass produces, not
     // one the initializer pre-decided.
-    let statuses = |r: &gridoxide::PowerFlowReport| {
+    let statuses = |r: &gridoxide::powerflow::PowerFlowReport| {
         r.islands
             .iter()
             .map(|i| (i.bus_indices.clone(), i.status))
@@ -478,10 +500,12 @@ fn enforce_q_limits_reaches_the_outer_loop() {
     };
     let report = run_power_flow(
         buses,
-        &lines,
-        &transformers,
-        &shunts,
-        gridoxide::TapData::none(),
+        NetworkView {
+            lines: &lines,
+            transformers: &transformers,
+            shunts: &shunts,
+            ..Default::default()
+        },
         opts,
     );
 

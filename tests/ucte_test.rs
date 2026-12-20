@@ -7,8 +7,8 @@
 
 use std::path::PathBuf;
 
-use gridoxide::PowerFlowOptions;
 use gridoxide::model::{Model, TapChanger, TapControl, TapStep};
+use gridoxide::powerflow::PowerFlowOptions;
 use gridoxide::types::{Bus, BusType};
 use gridoxide::ucte::{self, UcteError};
 

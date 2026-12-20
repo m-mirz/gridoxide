@@ -14,7 +14,10 @@ use std::path::{Path, PathBuf};
 use gridoxide::cgmes::model::to_model;
 use gridoxide::cgmes::{CgmesTopologyMode, load_profiles};
 use gridoxide::model::PowerFlow;
-use gridoxide::{PowerFlowInit, PowerFlowOptions, ucte};
+use gridoxide::{
+    powerflow::{PowerFlowInit, PowerFlowOptions},
+    ucte,
+};
 
 /// Per-unit magnitude and radians.
 const AGREE: f64 = 1e-9;

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::balanced::BalancedNetwork;
-use crate::network::{YBusSparse, build_ybus, stamp_shunts};
+use crate::network::YBusSparse;
 use crate::solver::{JacobianBackend, PersistentSolver};
 
 /// The admittance matrix and the solver, with its factorizations, of the network solved last.
@@ -11,12 +11,6 @@ use crate::solver::{JacobianBackend, PersistentSolver};
 pub(super) struct Reuse {
     last: Option<(Arc<BalancedNetwork>, YBusSparse)>,
     solver: Option<(JacobianBackend, PersistentSolver)>,
-}
-
-pub(super) fn ybus_of(network: &BalancedNetwork) -> YBusSparse {
-    let mut ybus = build_ybus(network.buses.len(), &network.lines, &network.transformers);
-    stamp_shunts(&mut ybus, &network.shunts);
-    ybus.finish()
 }
 
 impl Reuse {
@@ -39,7 +33,7 @@ impl Reuse {
         let ybus = match self.last.take() {
             Some((last, ybus)) if same(&last, network) => ybus,
             last => {
-                let ybus = ybus_of(network);
+                let ybus = network.ybus();
                 match last.is_some_and(|(_, old)| old.same_pattern(&ybus)) {
                     true => solver.invalidate_admittances(),
                     false => solver.reset(),

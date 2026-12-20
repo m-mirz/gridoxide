@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 
 use num_complex::Complex;
 
-use gridoxide::PowerFlowOptions;
 use gridoxide::measurement::MeasurementKind;
 use gridoxide::model::{
     EstimationNetwork, EstimationOptions, ExternalGrid, Flow, Line, Load, MeasuredAt, Measurement,
@@ -15,6 +14,7 @@ use gridoxide::model::{
     ZeroSequence,
 };
 use gridoxide::pgm::model::to_model;
+use gridoxide::powerflow::PowerFlowOptions;
 use gridoxide::se::nr::{SeMethod, SeOptions, SeStatus, estimate, flat_start, linear_start};
 use gridoxide::solver::JacobianBackend;
 
