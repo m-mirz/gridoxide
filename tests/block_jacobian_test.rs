@@ -1,10 +1,10 @@
 mod common;
 
-use gridoxide::json::NetworkData;
+use gridoxide::network::Bus;
+use gridoxide::network::NetworkData;
 use gridoxide::network::{build_ybus, linear_initial_guess, stamp_shunts};
 use gridoxide::pgm::{PgmNodeOutput, node_id_to_idx, pgm_shunts_1ph, pgm_to_buses_and_branches};
-use gridoxide::solver::{JacobianBackend, newton_raphson_with_backend};
-use gridoxide::types::Bus;
+use gridoxide::powerflow::solver::{JacobianBackend, newton_raphson_with_backend};
 use std::fs;
 use std::path::PathBuf;
 
@@ -59,7 +59,7 @@ fn block_backend_matches_scalar_backend_with_pv_bus() {
     assert!(
         buses
             .iter()
-            .any(|b| matches!(b.bus_type, gridoxide::types::BusType::PV)),
+            .any(|b| matches!(b.bus_type, gridoxide::network::BusType::PV)),
         "fixture must contain a PV bus to exercise this backend's PV handling"
     );
     let ybus = build_ybus(buses.len(), &network_data.lines, &[]).finish();

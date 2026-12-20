@@ -583,8 +583,11 @@ fn an_action_conditional_on_a_healthy_cnec_is_never_offered() {
     assert!(margin("FFR4AA1  DDE1AA1  1 - preventive") > 0.0);
     assert!(margin("FFR4AA1  DDE1AA1  1 - co1_fr2_fr3_1 - curative") > 0.0);
 
-    let branches =
-        gridoxide::linear::btheta::dc_branches(&net.lines, &net.transformers, Default::default());
+    let branches = gridoxide::powerflow::linear::btheta::dc_branches(
+        &net.lines,
+        &net.transformers,
+        Default::default(),
+    );
     let constrained = Constrained::from_result(
         &start,
         ObjectiveUnit::Megawatt,

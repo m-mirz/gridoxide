@@ -31,8 +31,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use gridoxide::model::{EstimationNetwork, MeasuredAt, Model, Reading};
+use gridoxide::network::Bus;
 use gridoxide::se::nr::{SeMethod, SeOptions, SeStatus, estimate, flat_start};
-use gridoxide::types::Bus;
 
 /// `--emit <dir>`, if given.
 fn emit_dir() -> Option<PathBuf> {

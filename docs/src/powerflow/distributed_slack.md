@@ -28,8 +28,8 @@ schedule. Then:
 4. Solve again, and repeat until \\(|\Delta|\\) is below tolerance.
 
 ```rust
-use gridoxide::outerloop::{DistributedSlack, OuterLoop, SlackDistribution, SolveContext};
-use gridoxide::solver::JacobianBackend;
+use gridoxide::powerflow::outerloop::{DistributedSlack, OuterLoop, SlackDistribution, SolveContext};
+use gridoxide::powerflow::solver::JacobianBackend;
 
 // Every generator bus — Slack and PV — takes an equal share.
 let distribution = SlackDistribution::uniform(&buses);
@@ -38,7 +38,7 @@ let mut slack = DistributedSlack::new(distribution);
 let (islands, _) = {
     let mut ctx = SolveContext::new(&mut buses, &mut ybus);
     let mut list: Vec<&mut dyn OuterLoop> = vec![&mut slack];
-    gridoxide::outerloop::solve_with_loops(&mut ctx, 1e-10, 30, JacobianBackend::Scalar, &mut list, 20)
+    gridoxide::powerflow::outerloop::solve_with_loops(&mut ctx, 1e-10, 30, JacobianBackend::Scalar, &mut list, 20)
 };
 let report = slack.report();
 

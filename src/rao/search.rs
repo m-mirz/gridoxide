@@ -266,14 +266,14 @@ pub struct SearchResult {
     /// redispatch lives *only* here, so a consumer that carries the
     /// transformers and forgets the buses reproduces a network in which no
     /// injection ever moved.
-    pub buses: Vec<crate::types::Bus>,
+    pub buses: Vec<crate::network::Bus>,
     /// The transformers at the winning leaf, tap movements included.
     ///
     /// Returned rather than applied in place. `optimize` mutates because it
     /// explores one path; a search explores many, and leaving the caller's
     /// network at whichever leaf happened to be evaluated last would be worse
     /// than useless. Together with `open_branches` this is the winning network.
-    pub transformers: Vec<crate::types::Transformer>,
+    pub transformers: Vec<crate::network::Transformer>,
 }
 
 impl SearchResult {
@@ -317,7 +317,7 @@ fn effect_of(
     action: &NetworkAction,
     crac: &Crac,
     resolution: &Resolution,
-    tap_changers: &[Option<crate::types::TapChanger>],
+    tap_changers: &[Option<crate::network::TapChanger>],
     lines: usize,
 ) -> Option<Effect> {
     let mut effect = Effect {
@@ -461,7 +461,7 @@ pub fn search(
 /// # Why this is a parameter and not a pre-modified network
 ///
 /// The obvious way to say "these branches are already open" is to write
-/// [`OPEN_BRANCH_Z`](crate::topology::reduction::OPEN_BRANCH_Z) into a copy of
+/// [`OPEN_BRANCH_Z`](crate::network::topology::OPEN_BRANCH_Z) into a copy of
 /// the lines before searching. That is what this used to do, and it made a
 /// **closing** remedial action structurally impossible: a close is expressed by
 /// removing a branch from the open set, so with the set emptied into the
@@ -505,10 +505,10 @@ pub fn search_with_open(
         options.linear.flow_model,
         options.linear.held.as_ref(),
     );
-    let branches = crate::linear::btheta::dc_branches(
+    let branches = crate::powerflow::linear::btheta::dc_branches(
         network.lines,
         network.transformers,
-        crate::linear::DcOptions::default(),
+        crate::powerflow::linear::DcOptions::default(),
     );
     let constrained = Constrained::from_result(
         &starting,
@@ -936,8 +936,8 @@ struct Evaluated {
     margin_mw: f64,
     setpoints: Vec<Setpoint>,
     held_setpoints: Vec<Setpoint>,
-    transformers: Vec<crate::types::Transformer>,
-    buses: Vec<crate::types::Bus>,
+    transformers: Vec<crate::network::Transformer>,
+    buses: Vec<crate::network::Bus>,
 }
 
 /// The network state one candidate puts in force: which branches are open, and
@@ -959,8 +959,8 @@ struct Applied<'a> {
 /// set-point to a position and lets the equipment decide the angle. The CRAC's
 /// angle is the fallback for a shifter the network does not describe.
 pub(super) fn apply_taps(
-    transformers: &mut [crate::types::Transformer],
-    tap_changers: &[Option<crate::types::TapChanger>],
+    transformers: &mut [crate::network::Transformer],
+    tap_changers: &[Option<crate::network::TapChanger>],
     lines: usize,
     taps: &[(usize, i32, f64)],
 ) {
@@ -1022,8 +1022,8 @@ fn optimize_with_open(
     let mut transformers = network.transformers.clone();
     for &branch in if split { &[][..] } else { open } {
         if branch < lines.len() {
-            lines[branch].r = crate::topology::reduction::OPEN_BRANCH_Z;
-            lines[branch].x = crate::topology::reduction::OPEN_BRANCH_Z;
+            lines[branch].r = crate::network::topology::OPEN_BRANCH_Z;
+            lines[branch].x = crate::network::topology::OPEN_BRANCH_Z;
             lines[branch].b_shunt = 0.0;
             lines[branch].g_shunt = 0.0;
         } else if let Some(t) = transformers.get_mut(branch - lines.len()) {
@@ -1152,7 +1152,7 @@ fn worst_of(crac: &Crac, result: &super::evaluate::SecurityResult, perimeter: &[
 fn branch_countries(
     network: &Network<'_>,
     branch: usize,
-    dc: &[crate::linear::btheta::DcBranch],
+    dc: &[crate::powerflow::linear::btheta::DcBranch],
 ) -> Vec<String> {
     let Some(b) = dc.iter().find(|b| b.index == branch) else {
         return Vec::new();
@@ -1170,7 +1170,7 @@ fn branch_countries(
 /// border no branch crosses is not a border this network has.
 fn country_boundaries(
     network: &Network<'_>,
-    dc: &[crate::linear::btheta::DcBranch],
+    dc: &[crate::powerflow::linear::btheta::DcBranch],
 ) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for b in dc {
@@ -1260,10 +1260,10 @@ fn near_most_limiting(
     if network.bus_countries.is_empty() {
         return available;
     }
-    let dc = crate::linear::btheta::dc_branches(
+    let dc = crate::powerflow::linear::btheta::dc_branches(
         network.lines,
         network.transformers,
-        crate::linear::DcOptions::default(),
+        crate::powerflow::linear::DcOptions::default(),
     );
 
     // The most limiting element, measured on the network as it stands and with

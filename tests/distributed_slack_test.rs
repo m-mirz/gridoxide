@@ -13,15 +13,15 @@
 //! returned state and compares against what the schedules say they should be.
 //! Nothing is read back out of the solver's own bookkeeping.
 
+use gridoxide::network::{Bus, BusType, Line, Transformer};
 use gridoxide::network::{YBusSparse, build_ybus, effective_injection, power_injections};
-use gridoxide::outerloop::{
+use gridoxide::powerflow::outerloop::{
     DistributedSlack, OuterLoop, SlackDistribution, SlackDistributionReport, SolveContext,
 };
-use gridoxide::solver::{IslandReport, IslandStatus, JacobianBackend, newton_raphson};
-use gridoxide::types::{Bus, BusType, Line, Transformer};
+use gridoxide::powerflow::solver::{IslandReport, IslandStatus, JacobianBackend, newton_raphson};
 
 /// Distributed slack is one outer loop among the list
-/// [`gridoxide::outerloop::solve_with_loops`] drives. This wraps the
+/// [`gridoxide::powerflow::outerloop::solve_with_loops`] drives. This wraps the
 /// three-line set-up so the assertions below stay about the physics rather
 /// than about the plumbing — it is the whole of what the deleted
 /// `newton_raphson_distributing_slack` entry point used to do.
@@ -39,7 +39,10 @@ fn distributing_slack(
     let islands = {
         let mut ctx = SolveContext::new(buses, &mut ybus);
         let mut list: Vec<&mut dyn OuterLoop> = vec![&mut slack];
-        gridoxide::outerloop::solve_with_loops(&mut ctx, tol, max_iter, backend, &mut list, cap).0
+        gridoxide::powerflow::outerloop::solve_with_loops(
+            &mut ctx, tol, max_iter, backend, &mut list, cap,
+        )
+        .0
     };
     (islands, slack.into_report())
 }

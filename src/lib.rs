@@ -6,14 +6,8 @@ pub use gridoxide_sparse::sparse_klu;
 #[cfg(feature = "pardiso")]
 pub use gridoxide_sparse::sparse_pardiso;
 pub use gridoxide_sparse::{block_sparse, klu_native, ldlt, lu, sparse};
-// Likewise the solvers: the network model, power flow and the analyses built
-// on it, state estimation and short circuit, plus `run_power_flow` and its
-// types at the crate root.
-pub use gridoxide_core::{
-    ac_sensitivity, batch, branch_flow, continuation, cost, dispatch, injection_hessian, jacobian,
-    json, linear, measurement, model, network, outerloop, powerflow, qv, roots, scenario, se,
-    shortcircuit, solver, switches, topology, types,
-};
+// Likewise the solvers.
+pub use gridoxide_core::{analysis, model, network, powerflow, se, shortcircuit};
 
 #[cfg(feature = "capi")]
 pub mod capi;

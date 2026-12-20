@@ -195,7 +195,7 @@ fn a_reliability_margin_tightens_the_limit() {
 #[test]
 fn base_case_flows_are_the_dc_solution() {
     // The evaluator must not have its own idea of what the flows are.
-    use gridoxide::linear::btheta::dc_power_flow;
+    use gridoxide::powerflow::linear::btheta::dc_power_flow;
     let c = case();
     let mut buses = c.net.buses.clone();
     let expected = dc_power_flow(
@@ -233,8 +233,8 @@ fn base_case_flows_are_the_dc_solution() {
 /// does not involve the CRAC layer at all.
 #[test]
 fn screened_outage_flows_match_a_full_resolve() {
-    use gridoxide::linear::btheta::{dc_branches, dc_power_flow};
-    use gridoxide::linear::sensitivity::DcSensitivity;
+    use gridoxide::powerflow::linear::btheta::{dc_branches, dc_power_flow};
+    use gridoxide::powerflow::linear::sensitivity::DcSensitivity;
 
     let c = case();
     let options = Default::default();

@@ -292,7 +292,7 @@ option, `--shed-price` re-prices it, `--ignore-r` selects the textbook \\(b = 1/
 ### Rust
 
 ```rust
-use gridoxide::linear::DcApproximation;
+use gridoxide::powerflow::linear::DcApproximation;
 use gridoxide::opf::dc::{DcOpf, DcOpfOptions};
 use gridoxide::opf::ipm::IpmSolver;
 use gridoxide::opf::Solver;

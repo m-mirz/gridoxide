@@ -23,14 +23,14 @@
 use std::io::Write;
 use std::path::Path;
 
-use gridoxide::batch::uniform_load_scaling;
-use gridoxide::jacobian::JacobianPattern;
+use gridoxide::network::{Bus, BusType};
 use gridoxide::network::{
     build_ybus, effective_injection, linear_initial_guess, power_injections, stamp_shunts,
 };
-use gridoxide::solver::{JacobianBackend, PersistentSolver, SolveStatus};
+use gridoxide::powerflow::batch::uniform_load_scaling;
+use gridoxide::powerflow::jacobian::JacobianPattern;
+use gridoxide::powerflow::solver::{JacobianBackend, PersistentSolver, SolveStatus};
 use gridoxide::sparse::RealFactorization;
-use gridoxide::types::{Bus, BusType};
 
 fn write_f64(dir: &Path, name: &str, data: &[f64]) {
     let mut f = std::fs::File::create(dir.join(name)).unwrap();

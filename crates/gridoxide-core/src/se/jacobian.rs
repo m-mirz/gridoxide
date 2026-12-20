@@ -19,7 +19,7 @@
 //! # Why the normal equations
 //!
 //! `H` is rectangular (`m × n`), and gridoxide's
-//! [`LinearSolver`](crate::solver::LinearSolver) backends are
+//! [`LinearSolver`](crate::powerflow::solver::LinearSolver) backends are
 //! all square — they are power flow's Jacobian solvers. Forming the normal
 //! equations `G Δx = HᵀW r` makes the system square *and* symmetric, so all
 //! five backends carry state estimation with no new solver abstraction. The
@@ -27,11 +27,11 @@
 //! orthogonal method stays an open option and why `se::constraints` prefers
 //! equality constraints over huge weights.
 
-use crate::measurement::{AngleFrame, Measurement, MeasurementKind, Target};
+use crate::network::Bus;
 use crate::se::functional::{
     Partial, current_partials_of, local_current_partials_of, power_partials_of,
 };
-use crate::types::Bus;
+use crate::se::measurement::{AngleFrame, Measurement, MeasurementKind, Target};
 
 use super::SeNetwork;
 
@@ -393,8 +393,8 @@ pub fn gain_and_rhs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::branch_flow::Terminal;
-    use crate::measurement::Target;
+    use crate::network::branch_flow::Terminal;
+    use crate::se::measurement::Target;
     use crate::se::measurement_functions;
 
     /// Every row of `H` against central differences of `h(x)`.
@@ -602,7 +602,7 @@ mod tests {
 
         let layout = StateLayout::new(&buses, &finite, &net);
         let residuals = [0.1, 0.2];
-        let pattern = |ms: &[crate::measurement::Measurement]| {
+        let pattern = |ms: &[crate::se::measurement::Measurement]| {
             let rows = measurement_jacobian(ms, &buses, &net, &layout);
             let (triplets, _, _) = gain_and_rhs(&rows, ms, &residuals);
             triplets

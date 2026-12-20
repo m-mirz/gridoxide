@@ -4,7 +4,7 @@
 use num_complex::Complex;
 
 use crate::network::ShuntAdm3Ph;
-use crate::types::Transformer3PhSeq;
+use crate::network::Transformer3PhSeq;
 
 /// One source, reduced to the Norton equivalent a short-circuit calculation
 /// needs: an internal admittance at its node, behind a fixed EMF.

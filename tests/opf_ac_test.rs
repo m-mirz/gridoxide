@@ -25,7 +25,7 @@
 
 #![cfg(feature = "opf")]
 
-use gridoxide::injection_hessian::{injection_jacobian, weighted_injection_hessian};
+use gridoxide::analysis::injection_hessian::{injection_jacobian, weighted_injection_hessian};
 use gridoxide::network::power_injections;
 use gridoxide::opf::OptStatus;
 use gridoxide::opf::ac::{AcOpf, AcOpfFormulation, AcOpfOptions};
@@ -578,10 +578,10 @@ fn the_locational_marginal_price_is_the_cost_of_one_more_megawatt() {
 /// wrong.
 #[test]
 fn ac_and_dc_prices_agree_to_within_losses() {
-    use gridoxide::linear::DcApproximation;
     use gridoxide::opf::Solver;
     use gridoxide::opf::dc::{DcOpf, DcOpfOptions};
     use gridoxide::opf::ipm::IpmSolver;
+    use gridoxide::powerflow::linear::DcApproximation;
 
     let name = "pglib_opf_case5_pjm";
     let dir = pglib::dir();

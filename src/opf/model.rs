@@ -38,7 +38,7 @@
 
 use serde::Deserialize;
 
-pub use gridoxide_core::cost::CostCurve;
+pub use gridoxide_core::model::cost::CostCurve;
 
 /// One dispatchable unit.
 #[derive(Clone, Debug, Deserialize)]

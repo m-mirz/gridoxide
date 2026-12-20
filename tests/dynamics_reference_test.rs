@@ -34,9 +34,9 @@ use std::collections::HashMap;
 use gridoxide::dynamics::dyd;
 use gridoxide::dynamics::json::{DynamicsData, DynamicsDocument, EventSpec};
 use gridoxide::dynamics::{DynamicsOptions, DynamicsStatus, Trajectory, run_dynamics};
-use gridoxide::json::NetworkData;
 use gridoxide::model::dynamics::MachineSpec;
-use gridoxide::types::{Bus, BusType, Line};
+use gridoxide::network::NetworkData;
+use gridoxide::network::{Bus, BusType, Line};
 use num_complex::Complex;
 
 const DIR: &str = "tests/data/benchmark-grids/dynawo/kundur13";

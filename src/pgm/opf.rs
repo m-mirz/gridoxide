@@ -17,7 +17,7 @@ pub fn to_model(
     opf: &OpfData,
     freq_hz: f64,
 ) -> Result<crate::model::Model, crate::model::ModelError> {
-    use crate::cost::CostCurve;
+    use crate::model::cost::CostCurve;
     use crate::model::{Generator, ModelError, Table};
 
     let invalid = |what: String| ModelError::Invalid(what);

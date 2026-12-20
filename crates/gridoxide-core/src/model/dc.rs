@@ -15,7 +15,7 @@
 use gridoxide_sparse::sparse::solve_dense;
 
 use super::{Converter, ConverterControl, ConverterFlow, Model, ModelError, Table};
-use crate::topology::UnionFind;
+use crate::network::topology::UnionFind;
 
 /// A converter's state.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

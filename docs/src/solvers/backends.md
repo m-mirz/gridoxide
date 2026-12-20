@@ -43,7 +43,7 @@ same.
 as many times as needed; only the first call pays for symbolic factorization.
 
 ```rust
-use gridoxide::solver::{JacobianBackend, PersistentSolver};
+use gridoxide::powerflow::solver::{JacobianBackend, PersistentSolver};
 
 let mut solver = PersistentSolver::new(JacobianBackend::Klu);
 for scenario in scenarios {

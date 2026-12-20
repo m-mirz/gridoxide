@@ -268,7 +268,7 @@ for event in curve.events:
 ```
 
 ```rust
-use gridoxide::continuation::{run_continuation, ContinuationOptions, LoadingDirection};
+use gridoxide::analysis::continuation::{run_continuation, ContinuationOptions, LoadingDirection};
 
 let direction = LoadingDirection::scale_loads(&buses);
 let curve = run_continuation(

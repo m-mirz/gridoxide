@@ -7,10 +7,10 @@ use serde_json::Value;
 
 use super::model::{Phased, analysis_error, by_id, flow, flows, from_py, voltage};
 use super::parse_backend;
-use crate::measurement::MeasurementKind;
 use crate::model::{
     EstimationOptions, Measurement, Model, Observability, Residual, StateEstimation, Table,
 };
+use crate::se::measurement::MeasurementKind;
 use crate::se::nr::{SeMethod, SeStatus};
 use crate::se::observability::Quantity;
 

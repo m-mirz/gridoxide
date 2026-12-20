@@ -9,20 +9,20 @@ use std::f64::consts::PI;
 use num_complex::Complex;
 
 use super::{
-    BalancedNetwork, Flow, MeasuredAt, Measurement, Model, ModelError, PhaseNetwork, Reading,
-    Table, Topology, Voltage,
+    BalancedNetwork, Flow, MeasuredAt, Measurement, Model, ModelError, Reading, Table, Topology,
+    UnbalancedNetwork, Voltage,
 };
-use crate::branch_flow::{Terminal, bus_voltages};
-use crate::measurement::{AngleFrame, Measurement as Row, MeasurementKind, Target};
+use crate::network::Bus;
+use crate::network::branch_flow::{Terminal, bus_voltages};
 use crate::se::SeNetwork;
 use crate::se::bad_data::{self, Candidates};
 use crate::se::batch::{SeBatchSolver, align_scenarios};
 use crate::se::constraints::Constraints;
 use crate::se::functional::CurrentFunctional;
 use crate::se::jacobian::StateLayout;
+use crate::se::measurement::{AngleFrame, Measurement as Row, MeasurementKind, Target};
 use crate::se::nr::{SeOptions, SeReport, SeStatus, estimate_from_starts, linear_start};
 use crate::se::observability::{self, Quantity};
-use crate::types::Bus;
 
 /// By how much each phase's angle differs from phase a's in a balanced grid.
 const PHASE_ANGLE: [f64; 3] = [0.0, -2.0 * PI / 3.0, 2.0 * PI / 3.0];
@@ -251,7 +251,7 @@ impl EstimationNetwork {
 
     /// The network of phases a, b and c. A closed switch makes its nodes one bus, measured or not.
     pub fn phases(model: &Model, zero_injection: bool) -> Result<Self, ModelError> {
-        let net = PhaseNetwork::for_estimation(model)?;
+        let net = UnbalancedNetwork::for_estimation(model)?;
         let parts = Parts {
             notes: net.topology.notes.clone(),
             buses: net.buses.len() / 3,

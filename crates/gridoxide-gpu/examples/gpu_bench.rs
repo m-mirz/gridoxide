@@ -26,10 +26,10 @@
 
 use std::time::Instant;
 
-use gridoxide::batch::{BatchSolver, BatchStart};
 use gridoxide::network::{build_ybus, linear_initial_guess, stamp_shunts};
-use gridoxide::scenario::{BusOverride, Scenario};
-use gridoxide::solver::{JacobianBackend, PersistentSolver, SolveStatus};
+use gridoxide::powerflow::batch::{BatchSolver, BatchStart};
+use gridoxide::powerflow::scenario::{BusOverride, Scenario};
+use gridoxide::powerflow::solver::{JacobianBackend, PersistentSolver, SolveStatus};
 use gridoxide_gpu::{BatchOptions, BatchReport, GpuBatchSolver, Outcome};
 
 /// A deterministic standard normal: splitmix64 into Box-Muller.

@@ -19,12 +19,12 @@ use std::env;
 use std::fs;
 use std::time::Instant;
 
-use gridoxide::batch::{BatchSolver, Scenario};
 use gridoxide::network::structural_component_count;
+use gridoxide::network::{Line, Transformer};
 use gridoxide::pgm::{node_id_to_idx, pgm_shunts_1ph, pgm_to_buses_and_branches};
+use gridoxide::powerflow::batch::{BatchSolver, Scenario};
+use gridoxide::powerflow::solver::JacobianBackend;
 use gridoxide::powerflow::{NetworkView, run_power_flow};
-use gridoxide::solver::JacobianBackend;
-use gridoxide::types::{Line, Transformer};
 
 fn main() {
     let mut args = env::args().skip(1);
@@ -81,7 +81,7 @@ fn main() {
     let batched_ms = start.elapsed().as_secs_f64() * 1e3;
     let converged = reports
         .iter()
-        .filter(|r| r.stats.status == gridoxide::solver::SolveStatus::Converged)
+        .filter(|r| r.stats.status == gridoxide::powerflow::solver::SolveStatus::Converged)
         .count();
 
     let start = Instant::now();

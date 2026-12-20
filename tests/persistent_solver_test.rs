@@ -1,12 +1,12 @@
 use std::fs;
 use std::path::PathBuf;
 
-use gridoxide::json::NetworkData;
+use gridoxide::network::Bus;
+use gridoxide::network::NetworkData;
 use gridoxide::network::{YBusSparse, build_ybus, build_ybus_with_outages, linear_initial_guess};
-use gridoxide::solver::{
+use gridoxide::powerflow::solver::{
     IslandStatus, JacobianBackend, PersistentSolver, newton_raphson_with_backend,
 };
-use gridoxide::types::Bus;
 
 fn load_network() -> (Vec<Bus>, YBusSparse) {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

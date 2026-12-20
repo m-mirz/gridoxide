@@ -29,16 +29,16 @@
 //! Not yet here: handing the values and the mismatch to cuDSS on the device
 //! (phase 3).
 
-use gridoxide_core::jacobian::JacobianPattern;
 use gridoxide_core::network::YBusSparse;
-use gridoxide_core::scenario::Scenario;
-use gridoxide_core::types::{Bus, BusType, ZipKind};
+use gridoxide_core::network::{Bus, BusType, ZipKind};
+use gridoxide_core::powerflow::jacobian::JacobianPattern;
+use gridoxide_core::powerflow::scenario::Scenario;
 
 use rayon::prelude::*;
 use std::collections::{BTreeSet, HashMap};
 
 use gridoxide_core::network::ShuntAdm;
-use gridoxide_core::types::{Line, Transformer};
+use gridoxide_core::network::{Line, Transformer};
 
 use crate::cuda::{DeviceBuffer, Stream, cuda, ffi};
 use crate::newton::{BatchError, Contingencies, Delta, check_buses, contingencies, csr_jacobian};

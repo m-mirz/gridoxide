@@ -22,9 +22,9 @@
 //! to converge; it means the measurements disagree with each other, which is
 //! what bad-data detection is for.
 
-use crate::measurement::Measurement;
-use crate::solver::JacobianBackend;
-use crate::types::Bus;
+use crate::network::Bus;
+use crate::powerflow::solver::JacobianBackend;
+use crate::se::measurement::Measurement;
 use gridoxide_sparse::lu::SparseLu;
 
 use super::constraints::Constraints;
@@ -186,7 +186,7 @@ pub fn starts(buses: &[Bus], net: &SeNetwork, measurements: &[Measurement]) -> V
     // rather than a starting one.
     let mut flat = buses.to_vec();
     for b in flat.iter_mut() {
-        if !matches!(b.bus_type, crate::types::BusType::Slack) {
+        if !matches!(b.bus_type, crate::network::BusType::Slack) {
             b.voltage_mag = 1.0;
             b.voltage_ang = 0.0;
         }
@@ -332,7 +332,7 @@ pub fn estimate_from_starts(
 /// diagonal for an island without one (which then stays near zero). Left as
 /// they are if the system cannot be factorized.
 fn dc_angles(buses: &mut [Bus], net: &SeNetwork) {
-    use crate::types::BusType;
+    use crate::network::BusType;
     let n = buses.len();
     let fixed = |i: usize| {
         matches!(buses[i].bus_type, BusType::Slack)
@@ -392,8 +392,8 @@ const PLAUSIBLE_MAGNITUDE: std::ops::RangeInclusive<f64> = 0.5..=1.5;
 fn apply_measured_magnitudes(buses: &mut [Bus], measurements: &[Measurement]) {
     for m in measurements {
         if let (
-            crate::measurement::MeasurementKind::VoltageMagnitude,
-            crate::measurement::Target::Bus(bus),
+            crate::se::measurement::MeasurementKind::VoltageMagnitude,
+            crate::se::measurement::Target::Bus(bus),
         ) = (m.kind, m.target)
         {
             if m.value.is_finite() && m.value > 0.0 {
@@ -645,7 +645,7 @@ fn objective(measurements: &[Measurement], residuals: &[f64]) -> f64 {
 /// business; for a sequence of them — a time series, a scenario sweep, a live
 /// feed refreshing the same telemetry — it is repeated work, and measurably so.
 /// Power flow solved the identical problem with
-/// [`PersistentSolver`](crate::solver::PersistentSolver); this is its
+/// [`PersistentSolver`](crate::powerflow::solver::PersistentSolver); this is its
 /// counterpart.
 ///
 /// # When a cached factorization stays valid
@@ -778,7 +778,7 @@ pub fn estimate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::measurement::{MeasurementKind, Target};
+    use crate::se::measurement::{MeasurementKind, Target};
 
     fn m(kind: MeasurementKind, target: Target, value: f64, sigma: f64) -> Measurement {
         Measurement {
@@ -811,14 +811,14 @@ mod tests {
                 MeasurementKind::ActivePower,
                 Target::BranchTerminal {
                     branch: 0,
-                    terminal: crate::branch_flow::Terminal::From,
+                    terminal: crate::network::branch_flow::Terminal::From,
                 },
             ),
             (
                 MeasurementKind::ReactivePower,
                 Target::BranchTerminal {
                     branch: 0,
-                    terminal: crate::branch_flow::Terminal::From,
+                    terminal: crate::network::branch_flow::Terminal::From,
                 },
             ),
         ];
@@ -1025,7 +1025,7 @@ mod tests {
                 MeasurementKind::ActivePower,
                 Target::BranchTerminal {
                     branch: 0,
-                    terminal: crate::branch_flow::Terminal::From,
+                    terminal: crate::network::branch_flow::Terminal::From,
                 },
                 0.0,
                 0.01,

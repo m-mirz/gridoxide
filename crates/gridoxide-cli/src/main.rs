@@ -9,15 +9,17 @@ use std::fs;
 #[cfg(feature = "opf")]
 use std::path::PathBuf;
 
-use gridoxide::ac_sensitivity::{AcSensitivity, Function, Variable};
-use gridoxide::branch_flow::{Terminal, branch_params, terminal_flow};
-use gridoxide::linear::{DcApproximation, DcOptions, DcSensitivity, dc_branches, dc_power_flow};
+use gridoxide::analysis::ac_sensitivity::{AcSensitivity, Function, Variable};
 use gridoxide::network::admittance_matrix;
+use gridoxide::network::branch_flow::{Terminal, branch_params, terminal_flow};
 use gridoxide::pgm::{PgmInput, pgm_to_buses_and_branches};
 use gridoxide::powerflow::PowerFlowOptions;
+use gridoxide::powerflow::linear::{
+    DcApproximation, DcOptions, DcSensitivity, dc_branches, dc_power_flow,
+};
 use gridoxide::powerflow::run_power_flow;
+use gridoxide::powerflow::solver::SolveStatus;
 use gridoxide::shortcircuit::{SequenceValue, VoltageScaling};
-use gridoxide::solver::SolveStatus;
 
 fn main() {
     use args::{Command, DynamicsCommand};
@@ -72,9 +74,9 @@ fn verdict(result: Result<bool, String>) -> i32 {
 /// What `dc`, `sensitivity`, `qv` and `continuation` read: buses, branches and
 /// the shunts beside them, at a base.
 struct Grid {
-    buses: Vec<gridoxide::types::Bus>,
-    lines: Vec<gridoxide::types::Line>,
-    transformers: Vec<gridoxide::types::Transformer>,
+    buses: Vec<gridoxide::network::Bus>,
+    lines: Vec<gridoxide::network::Line>,
+    transformers: Vec<gridoxide::network::Transformer>,
     shunts: Vec<gridoxide::network::ShuntAdm>,
     s_base_va: f64,
 }
@@ -525,8 +527,8 @@ fn run_opf(a: &args::OpfArgs) -> Result<(), String> {
         // The true series susceptance, not the `1/x` the `dc` command uses; see
         // `DcOpfOptions` for why the two differ.
         let approximation = match a.ignore_r {
-            true => gridoxide::linear::DcApproximation::IgnoreR,
-            false => gridoxide::linear::DcApproximation::IgnoreG,
+            true => gridoxide::powerflow::linear::DcApproximation::IgnoreR,
+            false => gridoxide::powerflow::linear::DcApproximation::IgnoreG,
         };
         let mut options = DcOpfOptions {
             allow_shedding: !a.no_shedding,
@@ -875,7 +877,7 @@ fn run_import(_: &args::ImportArgs) -> Result<(), String> {
 #[cfg(feature = "dynamics")]
 fn run_dynamics_cli(a: &args::SimulateArgs) -> Result<(), String> {
     use gridoxide::dynamics::{DynamicsOptions, DynamicsStatus, run_dynamics};
-    use gridoxide::solver::JacobianBackend;
+    use gridoxide::powerflow::solver::JacobianBackend;
 
     let (mut system, events, relays) = read_dynamics(&a.document)?
         .build_with_relays()
@@ -1334,7 +1336,7 @@ fn parse_shift(a: &args::ModesArgs) -> Result<Option<num_complex::Complex<f64>>,
 
 /// `gridox qv` — a bus's reactive margin.
 fn run_qv_cli(a: &args::QvArgs) -> Result<(), String> {
-    use gridoxide::qv::{QvOptions, QvStatus, qv_curve};
+    use gridoxide::analysis::qv::{QvOptions, QvStatus, qv_curve};
 
     let Grid {
         buses,
@@ -1471,8 +1473,8 @@ fn run_qv_cli(a: &args::QvArgs) -> Result<(), String> {
 
 /// `gridox continuation` — trace the P-V curve to the point of collapse.
 fn run_continuation_cli(a: &args::ContinuationArgs) -> Result<(), String> {
-    use gridoxide::continuation::augmented::Parametrization;
-    use gridoxide::continuation::{
+    use gridoxide::analysis::continuation::augmented::Parametrization;
+    use gridoxide::analysis::continuation::{
         ContinuationOptions, ContinuationStatus, CriticalPointKind, CurveBranch, LoadingDirection,
         QLimitKind, StopCriterion, run_continuation,
     };
@@ -1787,7 +1789,7 @@ fn print_forward(
     terminal: Terminal,
     flag: &str,
     index: usize,
-    buses: &[gridoxide::types::Bus],
+    buses: &[gridoxide::network::Bus],
 ) -> Result<(), String> {
     let flows = sensitivity
         .branch_response(variable, terminal)
@@ -2170,7 +2172,7 @@ fn run_switches(a: &args::SwitchesArgs) -> Result<(), String> {
             solved.flow.iterations
         );
         let branches = branch_params(&network.lines, &solved.transformers);
-        let v = gridoxide::branch_flow::bus_voltages(&solved.buses);
+        let v = gridoxide::network::branch_flow::bus_voltages(&solved.buses);
         for (flow, branch) in flows.iter_mut().zip(&network.switch_branch) {
             *flow = branch.map(|k| terminal_flow(&branches[k], Terminal::From, &v));
         }
@@ -2810,8 +2812,8 @@ fn run_rao(_: &args::RaoArgs) -> Result<bool, String> {
     feature = "matpower"
 ))]
 fn run_solve(a: &args::SolveArgs) -> Result<(), String> {
-    use gridoxide::outerloop::ControllerOutcome;
-    use gridoxide::solver::SolveStatus;
+    use gridoxide::powerflow::outerloop::ControllerOutcome;
+    use gridoxide::powerflow::solver::SolveStatus;
 
     let path = a.network.as_str();
     let settings = gridoxide::load::SolveSettings {
@@ -2847,7 +2849,7 @@ fn run_solve(a: &args::SolveArgs) -> Result<(), String> {
     // Real networks come with a long tail of de-energized one-bus islands —
     // Svedala alone has 78 — so the interesting ones are listed and the rest
     // counted. A `NoReferenceBus` island is a reported verdict, not a failure.
-    use gridoxide::solver::IslandStatus;
+    use gridoxide::powerflow::solver::IslandStatus;
     let mut trivial = 0usize;
     let mut trivial_buses = 0usize;
     for (i, island) in report.islands.iter().enumerate() {
@@ -2875,7 +2877,7 @@ fn run_solve(a: &args::SolveArgs) -> Result<(), String> {
         } else {
             let ybus =
                 admittance_matrix(net.buses.len(), &net.lines, &net.transformers, &net.shunts);
-            let split = gridoxide::dispatch::allocate(
+            let split = gridoxide::analysis::dispatch::allocate(
                 &net.machines,
                 &net.nonregulating_q,
                 &report.buses,

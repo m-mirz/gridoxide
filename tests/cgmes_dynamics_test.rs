@@ -14,10 +14,10 @@ use gridoxide::cgmes::{CgmesTopologyMode, CimDataset, load_profiles};
 use gridoxide::dynamics::from_model::{Disturbance, ModelDynamics, Options, What, build};
 use gridoxide::dynamics::json::{DynamicsData, DynamicsDocument, EventSpec, UnitSpec};
 use gridoxide::dynamics::{DynamicsOptions, DynamicsReport, DynamicsStatus, run_dynamics};
-use gridoxide::json::NetworkData;
 use gridoxide::model::Model;
 use gridoxide::model::dynamics::MachineSpec;
-use gridoxide::types::{Bus, BusType, Line};
+use gridoxide::network::NetworkData;
+use gridoxide::network::{Bus, BusType, Line};
 
 const DIR: &str = "tests/data/benchmark-grids/cgmes-dynamics";
 

@@ -141,7 +141,7 @@ for p in curve["points"]:
 ```
 
 ```rust
-use gridoxide::qv::{qv_curve, QvOptions};
+use gridoxide::analysis::qv::{qv_curve, QvOptions};
 
 let curve = qv_curve(&buses, &lines, &transformers, &shunts, 13, QvOptions::default());
 if let Some(nose) = &curve.nose {

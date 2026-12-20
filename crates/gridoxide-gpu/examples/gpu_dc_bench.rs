@@ -13,7 +13,7 @@
 
 use std::time::Instant;
 
-use gridoxide::linear::{DcOptions, DcSensitivity, dc_branches, dc_power_flow};
+use gridoxide::powerflow::linear::{DcOptions, DcSensitivity, dc_branches, dc_power_flow};
 use gridoxide_gpu::GpuDcSolver;
 
 /// The median of three, after one untimed run; each run's result is dropped

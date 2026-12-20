@@ -6,11 +6,11 @@
 use std::fs;
 use std::path::PathBuf;
 
-use gridoxide::batch::{BatchError, BatchSolver, BatchStart, BusOverride, Scenario};
-use gridoxide::json::NetworkData;
+use gridoxide::network::Bus;
+use gridoxide::network::NetworkData;
 use gridoxide::network::{YBusSparse, build_ybus, linear_initial_guess};
-use gridoxide::solver::{JacobianBackend, PersistentSolver, SolveStatus};
-use gridoxide::types::Bus;
+use gridoxide::powerflow::batch::{BatchError, BatchSolver, BatchStart, BusOverride, Scenario};
+use gridoxide::powerflow::solver::{JacobianBackend, PersistentSolver, SolveStatus};
 
 fn load_network() -> (Vec<Bus>, YBusSparse) {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

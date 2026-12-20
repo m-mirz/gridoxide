@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::balanced::BalancedNetwork;
 use crate::network::YBusSparse;
-use crate::solver::{JacobianBackend, PersistentSolver};
+use crate::powerflow::solver::{JacobianBackend, PersistentSolver};
 
 /// The admittance matrix and the solver, with its factorizations, of the network solved last.
 #[derive(Default)]

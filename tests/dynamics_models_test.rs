@@ -33,8 +33,8 @@ use gridoxide::model::dynamics::{
     GenRoundParams, GenSalientParams, GenTransientParams, Limits, SexsParams, Stab1Params,
     Tgov1Params,
 };
+use gridoxide::network::{Bus, BusType, Line};
 use gridoxide::network::{build_ybus, power_injections};
-use gridoxide::types::{Bus, BusType, Line};
 
 const S_BASE: f64 = 100.0;
 const F_NOM: f64 = 50.0;
@@ -336,7 +336,7 @@ fn islanded_with(
     );
     assert_eq!(
         report.stats.status,
-        gridoxide::solver::SolveStatus::Converged
+        gridoxide::powerflow::solver::SolveStatus::Converged
     );
     let buses = report.buses;
     let ybus = build_ybus(buses.len(), &lines, &[]).finish();

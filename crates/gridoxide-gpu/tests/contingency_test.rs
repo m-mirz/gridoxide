@@ -4,10 +4,10 @@
 
 use std::path::PathBuf;
 
-use gridoxide::batch::{BatchSolver, BatchStart};
 use gridoxide::network::{build_ybus, linear_initial_guess, stamp_shunts};
-use gridoxide::scenario::{BusOverride, Scenario};
-use gridoxide::solver::{JacobianBackend, PersistentSolver, SolveStatus};
+use gridoxide::powerflow::batch::{BatchSolver, BatchStart};
+use gridoxide::powerflow::scenario::{BusOverride, Scenario};
+use gridoxide::powerflow::solver::{JacobianBackend, PersistentSolver, SolveStatus};
 use gridoxide_gpu::{
     BatchError, BatchOptions, CpuUniformBatch, Outcome, StepPolicy, solve_batch,
     solve_contingency_batch,
@@ -15,7 +15,7 @@ use gridoxide_gpu::{
 
 struct Case {
     net: gridoxide::matpower::MatpowerNetwork,
-    base: Vec<gridoxide::types::Bus>,
+    base: Vec<gridoxide::network::Bus>,
 }
 
 /// A case and its solved base state. Fails loudly without the

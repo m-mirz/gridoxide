@@ -363,7 +363,7 @@ Assembly measures at ~36% of iteration time, so single-threaded on the large cas
 roughly a third of that stage was allocation and index rebuilding. The gain is *smaller* at 8 threads: once
 all cores run, the solve is memory-stalled in the LU, so assembly is a smaller share. It is also smaller on
 the small case, whose triplet array (~20k nnz, ~0.5 MB) fits in cache; case9241pegase's is ~150k nnz, ~3.6 MB,
-rebuilt every iteration. Values are bit-for-bit identical — `crates/gridoxide-core/src/jacobian.rs` compares `f64::to_bits`.
+rebuilt every iteration. Values are bit-for-bit identical — `crates/gridoxide-core/src/powerflow/jacobian.rs` compares `f64::to_bits`.
 
 ### Why sub-linear scaling is not a solver defect
 

@@ -698,7 +698,7 @@ impl<S: BorrowMut<DynamicSystem>> Simulation<S> {
             }
             // Illinois on the step fraction: the same locator `continuation` uses to find a
             // Q-limit along its curve.
-            let mut bracket = crate::roots::Illinois {
+            let mut bracket = crate::analysis::roots::Illinois {
                 lo: 0.0,
                 hi: 1.0,
                 f_lo: trigger.residual(before),

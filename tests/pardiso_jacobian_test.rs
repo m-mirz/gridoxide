@@ -1,9 +1,9 @@
 mod common;
 
+use gridoxide::network::Bus;
 use gridoxide::network::{build_ybus, linear_initial_guess, stamp_shunts};
 use gridoxide::pgm::{PgmNodeOutput, node_id_to_idx, pgm_shunts_1ph, pgm_to_buses_and_branches};
-use gridoxide::solver::{JacobianBackend, newton_raphson_with_backend};
-use gridoxide::types::Bus;
+use gridoxide::powerflow::solver::{JacobianBackend, newton_raphson_with_backend};
 use std::path::PathBuf;
 
 fn data_dir(rel: &str) -> PathBuf {

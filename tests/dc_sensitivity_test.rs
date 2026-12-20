@@ -9,9 +9,9 @@
 
 use std::path::PathBuf;
 
-use gridoxide::linear::{DcOptions, DcSensitivity, dc_branches, dc_power_flow};
+use gridoxide::network::{Bus, Line, Transformer};
 use gridoxide::pgm::pgm_to_buses_and_branches;
-use gridoxide::types::{Bus, Line, Transformer};
+use gridoxide::powerflow::linear::{DcOptions, DcSensitivity, dc_branches, dc_power_flow};
 
 mod common;
 
@@ -233,7 +233,7 @@ fn transfer_factors_match_a_multi_bus_re_solve() {
     // An arbitrary spread-out pattern; the slack absorbs the imbalance.
     let mut delta = vec![0.0; case.buses.len()];
     for (i, d) in delta.iter_mut().enumerate() {
-        if case.buses[i].bus_type != gridoxide::types::BusType::Slack {
+        if case.buses[i].bus_type != gridoxide::network::BusType::Slack {
             *d = 0.01 * ((i % 3) as f64 - 1.0);
         }
     }

@@ -58,13 +58,13 @@ pub struct PerimeterPlan {
     /// own and everything carried forward into it.
     pub open_branches: Vec<usize>,
     /// The buses as this perimeter leaves them, redispatch included.
-    pub buses: Vec<crate::types::Bus>,
+    pub buses: Vec<crate::network::Bus>,
     /// The transformers as this perimeter leaves them.
     ///
     /// Together with `open_branches` this is the network the perimeter's
     /// figures describe, which is what lets a caller re-derive any quantity the
     /// plan does not itself report — a per-CNEC margin, say.
-    pub transformers: Vec<crate::types::Transformer>,
+    pub transformers: Vec<crate::network::Transformer>,
 }
 
 impl PerimeterPlan {

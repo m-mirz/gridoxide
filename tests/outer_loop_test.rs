@@ -6,13 +6,13 @@
 //! here are about what that made impossible, plus the driver's own contract:
 //! ordering, termination, budget and invalidation.
 
+use gridoxide::network::{Bus, BusType, Line, Transformer};
 use gridoxide::network::{YBusSparse, build_ybus, effective_injection, power_injections};
-use gridoxide::outerloop::{
+use gridoxide::powerflow::outerloop::{
     DistributedSlack, Invalidates, OuterLoop, OuterLoopContext, OuterLoopStatus, ReactiveLimits,
     SlackDistribution, SolveContext,
 };
-use gridoxide::solver::{IslandStatus, JacobianBackend};
-use gridoxide::types::{Bus, BusType, Line, Transformer};
+use gridoxide::powerflow::solver::{IslandStatus, JacobianBackend};
 
 fn bus(idx: usize, bus_type: BusType, p_spec: f64, q_spec: f64, q_min: f64, q_max: f64) -> Bus {
     Bus {
@@ -95,7 +95,7 @@ fn q_limits_and_distributed_slack_hold_simultaneously() {
         // Innermost first: the reactive dispatch settles inside the slack
         // sharing, not the other way round.
         let mut list: Vec<&mut dyn OuterLoop> = vec![&mut slack, &mut qlim];
-        gridoxide::outerloop::solve_with_loops(
+        gridoxide::powerflow::outerloop::solve_with_loops(
             &mut ctx,
             1e-10,
             30,
@@ -161,7 +161,7 @@ fn neither_loop_alone_satisfies_both_criteria() {
     {
         let mut ctx = SolveContext::new(&mut buses, &mut ybus);
         let mut list: Vec<&mut dyn OuterLoop> = vec![&mut qlim];
-        gridoxide::outerloop::solve_with_loops(
+        gridoxide::powerflow::outerloop::solve_with_loops(
             &mut ctx,
             1e-10,
             30,
@@ -187,7 +187,7 @@ fn neither_loop_alone_satisfies_both_criteria() {
     {
         let mut ctx = SolveContext::new(&mut buses, &mut ybus);
         let mut list: Vec<&mut dyn OuterLoop> = vec![&mut slack];
-        gridoxide::outerloop::solve_with_loops(
+        gridoxide::powerflow::outerloop::solve_with_loops(
             &mut ctx,
             1e-10,
             30,
@@ -218,11 +218,11 @@ fn neither_loop_alone_satisfies_both_criteria() {
 fn an_empty_list_is_a_plain_solve() {
     let (mut buses, mut ybus) = ring();
     let mut plain = buses.clone();
-    gridoxide::solver::newton_raphson(&mut plain, &ybus, 1e-10, 30);
+    gridoxide::powerflow::solver::newton_raphson(&mut plain, &ybus, 1e-10, 30);
 
     let (islands, report) = {
         let mut ctx = SolveContext::new(&mut buses, &mut ybus);
-        gridoxide::outerloop::solve_with_loops(
+        gridoxide::powerflow::outerloop::solve_with_loops(
             &mut ctx,
             1e-10,
             30,
@@ -308,7 +308,7 @@ fn loops_run_innermost_first_and_the_list_is_re_walked() {
     let (_, report) = {
         let mut ctx = SolveContext::new(&mut buses, &mut ybus);
         let mut list: Vec<&mut dyn OuterLoop> = vec![&mut inner, &mut outer];
-        gridoxide::outerloop::solve_with_loops(
+        gridoxide::powerflow::outerloop::solve_with_loops(
             &mut ctx,
             1e-10,
             30,
@@ -357,7 +357,7 @@ fn the_budget_is_shared_and_exhaustion_is_reported() {
     let (_, report) = {
         let mut ctx = SolveContext::new(&mut buses, &mut ybus);
         let mut list: Vec<&mut dyn OuterLoop> = vec![&mut never];
-        gridoxide::outerloop::solve_with_loops(
+        gridoxide::powerflow::outerloop::solve_with_loops(
             &mut ctx,
             1e-10,
             30,
@@ -394,7 +394,7 @@ fn a_failing_loop_stops_the_run() {
     let (_, report) = {
         let mut ctx = SolveContext::new(&mut buses, &mut ybus);
         let mut list: Vec<&mut dyn OuterLoop> = vec![&mut fails];
-        gridoxide::outerloop::solve_with_loops(
+        gridoxide::powerflow::outerloop::solve_with_loops(
             &mut ctx,
             1e-10,
             30,
@@ -434,7 +434,7 @@ fn a_solve_that_does_not_settle_consults_no_loop() {
         let mut ctx = SolveContext::new(&mut buses, &mut ybus);
         let mut list: Vec<&mut dyn OuterLoop> = vec![&mut counter];
         // One iteration cannot reach 1e-12 from a flat start.
-        gridoxide::outerloop::solve_with_loops(
+        gridoxide::powerflow::outerloop::solve_with_loops(
             &mut ctx,
             1e-12,
             1,

@@ -10,14 +10,14 @@
 
 use std::time::{Duration, Instant};
 
-use gridoxide::jacobian::JacobianPattern;
 use gridoxide::lu::SparseLu;
+use gridoxide::network::{Bus, BusType};
 use gridoxide::network::{
     BusVoltages, build_ybus, connected_components, effective_injection, power_injections_from,
     stamp_shunts,
 };
-use gridoxide::solver::{JacobianBackend, PersistentSolver};
-use gridoxide::types::{Bus, BusType};
+use gridoxide::powerflow::jacobian::JacobianPattern;
+use gridoxide::powerflow::solver::{JacobianBackend, PersistentSolver};
 
 fn median(mut v: Vec<Duration>) -> Duration {
     v.sort();

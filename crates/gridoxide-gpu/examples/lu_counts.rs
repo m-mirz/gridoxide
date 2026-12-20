@@ -11,7 +11,7 @@
 //! analysis planned (`CUDSS_DATA_LU_NNZ`), for one system and for a batch.
 
 use gridoxide::network::{build_ybus, linear_initial_guess, power_injections, stamp_shunts};
-use gridoxide::solver::{JacobianBackend, PersistentSolver};
+use gridoxide::powerflow::solver::{JacobianBackend, PersistentSolver};
 use gridoxide_gpu::{CudssUniformBatch, UniformBatch, csr_jacobian};
 use gridoxide_sparse::klu_native::KluNativeSystem;
 

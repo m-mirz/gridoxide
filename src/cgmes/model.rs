@@ -42,7 +42,7 @@ use crate::model::{
     InfeedLevel, Limit, Line, Load, Model, Node, Shunt, Switch, TapChanger, TapControl, TapStep,
     Topology, Transformer, Transformer3, Winding, ZeroSequence,
 };
-use crate::topology::UnionFind;
+use crate::network::topology::UnionFind;
 
 /// The switching devices. A `Junction` joins what it is between for good.
 const SWITCHES: [&str; 10] = [

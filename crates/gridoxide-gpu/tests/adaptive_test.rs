@@ -3,11 +3,11 @@
 
 use std::path::PathBuf;
 
-use gridoxide::batch::{BatchSolver, BatchStart};
+use gridoxide::network::Bus;
 use gridoxide::network::{YBusSparse, build_ybus, linear_initial_guess, stamp_shunts};
-use gridoxide::scenario::{BusOverride, Scenario};
-use gridoxide::solver::{JacobianBackend, PersistentSolver, SolveStatus};
-use gridoxide::types::Bus;
+use gridoxide::powerflow::batch::{BatchSolver, BatchStart};
+use gridoxide::powerflow::scenario::{BusOverride, Scenario};
+use gridoxide::powerflow::solver::{JacobianBackend, PersistentSolver, SolveStatus};
 use gridoxide_gpu::{BatchOptions, CpuUniformBatch, Outcome, StepPolicy, solve_batch};
 
 /// A case's solved base state and its Y-bus. Fails loudly without the

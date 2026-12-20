@@ -17,15 +17,15 @@
 //! values and sigmas free to move. [`MeasurementOverride`] is that condition
 //! made into a type.
 //!
-//! [`batch::BatchSolver`]: crate::batch::BatchSolver
+//! [`batch::BatchSolver`]: crate::powerflow::batch::BatchSolver
 
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::measurement::{Measurement, MeasurementKind, Target};
-use crate::types::Bus;
+use crate::network::Bus;
+use crate::se::measurement::{Measurement, MeasurementKind, Target};
 
 use super::SeNetwork;
 use super::nr::{PersistentEstimator, SeOptions, SeReport, linear_start};
@@ -35,7 +35,7 @@ use super::nr::{PersistentEstimator, SeOptions, SeReport, linear_start};
 /// Deliberately cannot change `kind` or `target`. Either would move the gain
 /// matrix's sparsity pattern and invalidate the cached symbolic factorization
 /// that makes batching worth doing at all — the exact analogue of
-/// [`BusOverride`](crate::batch::BusOverride) refusing to change `bus_type`. A
+/// [`BusOverride`](crate::powerflow::batch::BusOverride) refusing to change `bus_type`. A
 /// caller whose sensor set genuinely changes shape wants a second batch.
 ///
 /// A scenario that does not *have* some reading sets its sigma to infinity
@@ -276,7 +276,7 @@ impl SeBatchSolver {
     ///
     /// A scenario that fails to converge is *not* an error: its report carries
     /// the status and the rest of the batch is unaffected, matching
-    /// [`BatchSolver::solve`](crate::batch::BatchSolver::solve).
+    /// [`BatchSolver::solve`](crate::powerflow::batch::BatchSolver::solve).
     pub fn estimate(
         &self,
         buses_template: &[Bus],
@@ -351,7 +351,7 @@ impl SeBatchSolver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::measurement::Target;
+    use crate::se::measurement::Target;
 
     fn m(kind: MeasurementKind, target: Target, value: f64, sigma: f64) -> Measurement {
         Measurement {

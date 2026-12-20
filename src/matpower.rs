@@ -76,7 +76,7 @@ use std::path::Path;
 use num_complex::Complex;
 
 use crate::network::ShuntAdm;
-use crate::types::{Bus, BusType, Line, Transformer};
+use crate::network::{Bus, BusType, Line, Transformer};
 
 // Column indices, from MATPOWER's `idx_bus`, `idx_gen` and `idx_brch`.
 const BUS_I: usize = 0;
@@ -1029,8 +1029,8 @@ fn active_costs(case: &MatpowerCase) -> Result<&[Vec<f64>], MatpowerError> {
 }
 
 /// A `gencost` row as a cost in MW, ascending coefficients.
-fn cost_curve(row: &[f64], gen_row: usize) -> Result<crate::cost::CostCurve, MatpowerError> {
-    use crate::cost::CostCurve;
+fn cost_curve(row: &[f64], gen_row: usize) -> Result<crate::model::cost::CostCurve, MatpowerError> {
+    use crate::model::cost::CostCurve;
 
     let count = row[NCOST];
     let values = |n: usize| {

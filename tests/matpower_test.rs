@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use num_complex::Complex;
 
 use gridoxide::matpower::{self, MatpowerCase};
+use gridoxide::powerflow::solver::SolveStatus;
 use gridoxide::powerflow::{NetworkView, PowerFlowInit, PowerFlowOptions, run_power_flow};
-use gridoxide::solver::SolveStatus;
 
 fn case_path(dir: &str, name: &str) -> Option<PathBuf> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))

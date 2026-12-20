@@ -38,11 +38,11 @@
 
 use std::ptr;
 
-use gridoxide_core::linear::{
+use gridoxide_core::network::{Bus, BusType, Line, Transformer};
+use gridoxide_core::powerflow::linear::{
     DcContingencies, DcOptions, DcSolution, DcSolver, DcSystem, dc_branches,
 };
-use gridoxide_core::scenario::Scenario;
-use gridoxide_core::types::{Bus, BusType, Line, Transformer};
+use gridoxide_core::powerflow::scenario::Scenario;
 
 use crate::cuda::{DeviceBuffer, Event, PinnedBuffer, Stream, cuda, ffi};
 use crate::cudss::cudss;
@@ -727,7 +727,7 @@ impl GpuDcSolver {
     fn upload_base(
         &mut self,
         buses: &[Bus],
-    ) -> Result<Vec<gridoxide_core::linear::DcIslandReport>, BatchError> {
+    ) -> Result<Vec<gridoxide_core::powerflow::linear::DcIslandReport>, BatchError> {
         let mut solved_buses = buses.to_vec();
         let base = self.base.solve(&mut solved_buses);
         let base_angles: Vec<f64> = solved_buses.iter().map(|b| b.voltage_ang).collect();

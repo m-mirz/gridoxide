@@ -8,8 +8,8 @@
 use std::path::PathBuf;
 
 use gridoxide::model::{Model, TapChanger, TapControl, TapStep};
+use gridoxide::network::{Bus, BusType};
 use gridoxide::powerflow::PowerFlowOptions;
-use gridoxide::types::{Bus, BusType};
 use gridoxide::ucte::{self, UcteError};
 
 mod openrao;

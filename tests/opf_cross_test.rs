@@ -23,13 +23,13 @@
 
 #![cfg(all(feature = "opf", feature = "opf-highs"))]
 
-use gridoxide::linear::DcApproximation;
 use gridoxide::opf::dc::{DcOpf, DcOpfOptions};
 use gridoxide::opf::highs::HighsSolver;
 use gridoxide::opf::ipm::IpmSolver;
 use gridoxide::opf::model::OpfData;
 use gridoxide::opf::{LinearProgram, OptStatus, Solution, Solver};
 use gridoxide::pgm::PgmInput;
+use gridoxide::powerflow::linear::DcApproximation;
 
 use crate::pglib;
 

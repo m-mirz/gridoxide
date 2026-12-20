@@ -5,10 +5,10 @@
 
 use std::path::PathBuf;
 
+use gridoxide::network::Bus;
 use gridoxide::network::{YBusSparse, build_ybus, linear_initial_guess, stamp_shunts};
-use gridoxide::scenario::{BusOverride, Scenario};
-use gridoxide::solver::{JacobianBackend, PersistentSolver, SolveStatus};
-use gridoxide::types::Bus;
+use gridoxide::powerflow::scenario::{BusOverride, Scenario};
+use gridoxide::powerflow::solver::{JacobianBackend, PersistentSolver, SolveStatus};
 use gridoxide_gpu::{
     BatchOptions, BatchReport, CpuUniformBatch, CsrPattern, CudssUniformBatch, LinearError,
     Outcome, UniformBatch, solve_batch, solve_contingency_batch,

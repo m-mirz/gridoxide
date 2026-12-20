@@ -24,9 +24,9 @@
 
 use std::time::Instant;
 
-use gridoxide::linear::{DcOptions, DcSolver};
 use gridoxide::network::{build_ybus, linear_initial_guess, stamp_shunts};
-use gridoxide::solver::{JacobianBackend, PersistentSolver, SolveStatus};
+use gridoxide::powerflow::linear::{DcOptions, DcSolver};
+use gridoxide::powerflow::solver::{JacobianBackend, PersistentSolver, SolveStatus};
 use gridoxide_gpu::{BatchOptions, GpuBatchSolver, GpuDcSolver, Outcome};
 
 /// The median wall time of five runs of `f`, in ms, after one untimed run;

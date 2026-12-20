@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 
 use num_complex::Complex;
 
-use gridoxide::measurement::MeasurementKind;
 use gridoxide::model::{
     EstimationNetwork, EstimationOptions, ExternalGrid, Flow, Line, Load, MeasuredAt, Measurement,
     Model, Node, PerPhase, Reading, Shunt, StateEstimation, Switch, Table, Transformer, Winding,
@@ -15,8 +14,9 @@ use gridoxide::model::{
 };
 use gridoxide::pgm::model::to_model;
 use gridoxide::powerflow::PowerFlowOptions;
+use gridoxide::powerflow::solver::JacobianBackend;
+use gridoxide::se::measurement::MeasurementKind;
 use gridoxide::se::nr::{SeMethod, SeOptions, SeStatus, estimate, flat_start, linear_start};
-use gridoxide::solver::JacobianBackend;
 
 const METHODS: [SeMethod; 2] = [SeMethod::NewtonRaphson, SeMethod::IterativeLinear];
 

@@ -23,11 +23,13 @@
 //! about six usable digits against the ten a first difference of an exact
 //! Jacobian gives.
 
-use gridoxide::injection_hessian::{injection_jacobian, to_dense, weighted_injection_hessian};
-use gridoxide::jacobian::JacobianPattern;
+use gridoxide::analysis::injection_hessian::{
+    injection_jacobian, to_dense, weighted_injection_hessian,
+};
+use gridoxide::network::{Bus, BusType, Line, Transformer};
 use gridoxide::network::{YBusSparse, build_ybus, power_injections};
 use gridoxide::pgm::{PgmInput, pgm_to_buses_and_branches};
-use gridoxide::types::{Bus, BusType, Line, Transformer};
+use gridoxide::powerflow::jacobian::JacobianPattern;
 use num_complex::Complex;
 
 use crate::pglib;

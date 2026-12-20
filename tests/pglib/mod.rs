@@ -67,7 +67,7 @@ pub fn network(
 pub fn dc_network(
     input: &gridoxide::pgm::PgmInput,
     data: &gridoxide::opf::model::OpfData,
-    approximation: gridoxide::linear::DcApproximation,
+    approximation: gridoxide::powerflow::linear::DcApproximation,
 ) -> gridoxide::opf::dc::DcOpfNetwork {
     let model = gridoxide::pgm::opf::to_model(input, data, 50.0).unwrap();
     gridoxide::opf::from_model::dc_problem(&model, approximation)

@@ -11,9 +11,9 @@
 
 use std::path::PathBuf;
 
-use gridoxide::linear::btheta::{dc_branches, dc_power_flow};
-use gridoxide::linear::sensitivity::DcSensitivity;
 use gridoxide::opf::ipm::IpmSolver;
+use gridoxide::powerflow::linear::btheta::{dc_branches, dc_power_flow};
+use gridoxide::powerflow::linear::sensitivity::DcSensitivity;
 use gridoxide::rao::crac::*;
 use gridoxide::rao::linear::{LinearOptions, LinearStatus, phase_shift_sensitivity};
 use gridoxide::rao::{

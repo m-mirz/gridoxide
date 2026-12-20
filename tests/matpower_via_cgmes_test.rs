@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use gridoxide::cgmes::{CgmesTopologyMode, CimDataset, load_profiles, model::to_model};
 use gridoxide::model::{Model, PowerFlow};
-use gridoxide::types::BusType;
+use gridoxide::network::BusType;
 use gridoxide::{
     matpower,
     powerflow::{PowerFlowInit, PowerFlowOptions},

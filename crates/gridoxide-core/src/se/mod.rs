@@ -8,7 +8,7 @@
 //! them.
 //!
 //! This module holds the pieces both planned estimator methods share. The
-//! measurement *set* comes from [`crate::measurement`]; what lives here is the
+//! measurement *set* comes from [`crate::se::measurement`]; what lives here is the
 //! measurement *model* — the functions `h(x)` that say what each measurement
 //! would read in a given state.
 //!
@@ -36,15 +36,16 @@ pub mod constraints;
 pub mod functional;
 pub mod iterative;
 pub mod jacobian;
+pub mod measurement;
 pub mod nr;
 pub mod observability;
 
 use num_complex::Complex;
 
-use crate::branch_flow::{BranchParams, branch_params};
-use crate::measurement::{Measurement, MeasurementKind, Target};
+use crate::network::Bus;
 use crate::network::YBusSparse;
-use crate::types::Bus;
+use crate::network::branch_flow::{BranchParams, branch_params};
+use crate::se::measurement::{Measurement, MeasurementKind, Target};
 
 /// Everything `h(x)` needs about the network, beyond the state itself.
 ///
@@ -112,7 +113,7 @@ fn supplied(buses: &[Bus], ybus: &YBusSparse) -> Vec<bool> {
 
 /// One `[from, to]` functional pair per scalar branch.
 fn terminals_from_params(params: &[BranchParams]) -> Vec<[functional::CurrentFunctional; 2]> {
-    use crate::branch_flow::Terminal;
+    use crate::network::branch_flow::Terminal;
     params
         .iter()
         .map(|b| {
@@ -143,8 +144,8 @@ impl SeNetwork {
     pub fn from_bus_network(
         buses: &[Bus],
         ybus: YBusSparse,
-        lines: &[crate::types::Line],
-        transformers: &[crate::types::Transformer],
+        lines: &[crate::network::Line],
+        transformers: &[crate::network::Transformer],
         shunts: &[crate::network::ShuntAdm],
         source_branches: &[usize],
         zero_injection: Vec<bool>,
@@ -204,7 +205,7 @@ impl SeNetwork {
             .position(|feeding| !feeding.is_empty())
             .or_else(|| {
                 buses.iter().position(|b| {
-                    b.bus_type == crate::types::BusType::Slack && b.voltage_mag != 0.0
+                    b.bus_type == crate::network::BusType::Slack && b.voltage_mag != 0.0
                 })
             })
             .or_else(|| self.energized.iter().position(|&live| live))
@@ -229,7 +230,7 @@ impl SeNetwork {
     pub fn from_3ph(
         buses: &[Bus],
         ybus: YBusSparse,
-        transformers: &[crate::types::Transformer3PhSeq],
+        transformers: &[crate::network::Transformer3PhSeq],
         shunts: &[crate::network::ShuntAdm3Ph],
         source_branches: &[usize],
         zero_injection_per_node: &[bool],
@@ -367,8 +368,8 @@ pub fn measurement_functions_with(
                     // terminal's own voltage frame.
                     let value = match m.target {
                         Target::BranchTerminalCurrent { frame, .. } => match frame {
-                            crate::measurement::AngleFrame::Global => f.current(&v),
-                            crate::measurement::AngleFrame::Local => f.local_current(&v),
+                            crate::se::measurement::AngleFrame::Global => f.current(&v),
+                            crate::se::measurement::AngleFrame::Local => f.local_current(&v),
                         },
                         _ => f.power(&v),
                     };
@@ -458,9 +459,9 @@ impl MeasurementModel {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::branch_flow::{Terminal, terminal_flow};
+    use crate::network::BusType;
     use crate::network::YBus;
-    use crate::types::BusType;
+    use crate::network::branch_flow::{Terminal, terminal_flow};
 
     fn bus(idx: usize, mag: f64, ang: f64) -> Bus {
         Bus {

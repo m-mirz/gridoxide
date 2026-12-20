@@ -1,7 +1,7 @@
 //! A power flow's result by the ids of the model.
 
 use super::Table;
-use crate::outerloop::ControllerOutcome;
+use crate::powerflow::outerloop::ControllerOutcome;
 
 /// `T` is `f64` for a balanced result and `[f64; 3]` for phases a, b and c.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

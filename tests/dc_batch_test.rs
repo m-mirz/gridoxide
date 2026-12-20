@@ -9,10 +9,12 @@
 
 use std::path::PathBuf;
 
-use gridoxide::batch::{BatchError, BusOverride, Scenario};
-use gridoxide::linear::{DcBatchSolver, DcOptions, DcSensitivity, dc_branches, dc_power_flow};
+use gridoxide::network::{Bus, BusType, Line, Transformer};
 use gridoxide::pgm::pgm_to_buses_and_branches;
-use gridoxide::types::{Bus, BusType, Line, Transformer};
+use gridoxide::powerflow::batch::{BatchError, BusOverride, Scenario};
+use gridoxide::powerflow::linear::{
+    DcBatchSolver, DcOptions, DcSensitivity, dc_branches, dc_power_flow,
+};
 
 mod common;
 
@@ -132,7 +134,7 @@ fn results_are_ordered_and_thread_count_independent() {
 /// silently, since DC folds them into the same scalar injection.
 #[test]
 fn zip_terms_survive_a_p_spec_override() {
-    use gridoxide::types::{ZipKind, ZipTerm};
+    use gridoxide::network::{ZipKind, ZipTerm};
     use num_complex::Complex;
 
     let mut buses = vec![

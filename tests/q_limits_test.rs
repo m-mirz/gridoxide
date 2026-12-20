@@ -1,10 +1,10 @@
+use gridoxide::network::{Bus, BusType, Line};
 use gridoxide::network::{YBusSparse, build_ybus, linear_initial_guess, power_injections};
-use gridoxide::outerloop::{OuterLoop, ReactiveLimits, SolveContext};
-use gridoxide::solver::{IslandReport, IslandStatus, JacobianBackend, newton_raphson};
-use gridoxide::types::{Bus, BusType, Line};
+use gridoxide::powerflow::outerloop::{OuterLoop, ReactiveLimits, SolveContext};
+use gridoxide::powerflow::solver::{IslandReport, IslandStatus, JacobianBackend, newton_raphson};
 
 /// Reactive-limit enforcement is one outer loop among the list
-/// [`gridoxide::outerloop::solve_with_loops`] drives. This wraps the set-up so
+/// [`gridoxide::powerflow::outerloop::solve_with_loops`] drives. This wraps the set-up so
 /// the assertions below stay about the physics — it is the whole of what the
 /// deleted `newton_raphson_enforcing_q_limits` entry point used to do.
 fn enforcing_q_limits(
@@ -20,7 +20,7 @@ fn enforcing_q_limits(
     let mut ctx = SolveContext::new(buses, &mut ybus);
 
     let mut list: Vec<&mut dyn OuterLoop> = vec![&mut qlim];
-    gridoxide::outerloop::solve_with_loops(
+    gridoxide::powerflow::outerloop::solve_with_loops(
         &mut ctx,
         tol,
         max_iter,

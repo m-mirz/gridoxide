@@ -18,11 +18,11 @@
 use gridoxide::dynamics::json::UnitSpec;
 use gridoxide::dynamics::json::{DynamicsData, DynamicsDocument, EventSpec};
 use gridoxide::dynamics::{DynamicsOptions, DynamicsStatus, run_dynamics};
-use gridoxide::json::NetworkData;
 use gridoxide::model::dynamics::{
     AvrSpec, GenRoundParams, GovSpec, Limits, MachineSpec, SexsParams, Tgov1Params,
 };
-use gridoxide::types::{Bus, BusType, Line};
+use gridoxide::network::NetworkData;
+use gridoxide::network::{Bus, BusType, Line};
 
 const S_BASE: f64 = 100.0;
 

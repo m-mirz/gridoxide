@@ -20,9 +20,9 @@ use crate::model::{
     Node, Power, Reading, Shunt, Switch, TapChanger, Transformer, Transformer3, Winding,
     ZeroSequence,
 };
+use crate::network::ZipKind;
 use crate::network::{three_winding_star_params, transformer_admittances_ex};
 use crate::shortcircuit::{FaultPhase, FaultType};
-use crate::types::ZipKind;
 
 fn winding(code: u8) -> Option<Winding> {
     use crate::network::{DELTA, WYE, WYE_N, ZIGZAG, ZIGZAG_N};

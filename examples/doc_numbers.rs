@@ -13,8 +13,8 @@
 //!
 //! See `docs/examples/README.md`.
 
-use gridoxide::linear::btheta::{dc_branches, dc_power_flow};
-use gridoxide::linear::sensitivity::DcSensitivity;
+use gridoxide::powerflow::linear::btheta::{dc_branches, dc_power_flow};
+use gridoxide::powerflow::linear::sensitivity::DcSensitivity;
 use gridoxide::rao::Case;
 use gridoxide::rao::linear::phase_shift_sensitivity;
 use gridoxide::ucte;

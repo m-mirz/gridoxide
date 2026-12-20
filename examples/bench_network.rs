@@ -37,7 +37,9 @@ use std::time::Instant;
 
 use gridoxide::network::{build_ybus, linear_initial_guess, stamp_shunts};
 use gridoxide::pgm::{node_id_to_idx, pgm_shunts_1ph, pgm_to_buses_and_branches};
-use gridoxide::solver::{JacobianBackend, PersistentSolver, newton_raphson_with_backend};
+use gridoxide::powerflow::solver::{
+    JacobianBackend, PersistentSolver, newton_raphson_with_backend,
+};
 
 fn main() {
     let mut args = env::args().skip(1);

@@ -34,7 +34,7 @@
 //! eliminating the angles. That matrix is dense — 1.19 GB on `case9241pegase`,
 //! as `docs/src/powerflow/dc.md` records — where the \\(\theta\\) formulation
 //! keeps the sparsity the rest of this crate is built around.
-//! [`DcSensitivity`](crate::linear::sensitivity::DcSensitivity) stays a
+//! [`DcSensitivity`](crate::powerflow::linear::sensitivity::DcSensitivity) stays a
 //! screening tool rather than becoming a constraint builder.
 //!
 //! # Which controls DC admits
@@ -52,10 +52,10 @@
 
 use std::collections::HashMap;
 
-use crate::linear::btheta::DcBranch;
 use crate::opf::ac::AngleLimit;
 use crate::opf::model::CostCurve;
 use crate::opf::{LinearProgram, OpfError, OptStatus, Solution};
+use crate::powerflow::linear::btheta::DcBranch;
 
 /// A generator, resolved onto a bus index with everything in per-unit.
 #[derive(Clone, Debug)]
@@ -134,8 +134,8 @@ pub struct DcOpfNetwork {
 /// builds its DC model from the full series admittance; MATPOWER's `makeBdc`,
 /// pandapower and lightsim2grid all use `1/x` for power flow.
 ///
-/// [`IgnoreG`]: crate::linear::DcApproximation::IgnoreG
-/// [`IgnoreR`]: crate::linear::DcApproximation::IgnoreR
+/// [`IgnoreG`]: crate::powerflow::linear::DcApproximation::IgnoreG
+/// [`IgnoreR`]: crate::powerflow::linear::DcApproximation::IgnoreR
 #[derive(Clone, Copy, Debug)]
 pub struct DcOpfOptions {
     /// Price of shedding load, \\$/MWh. Deliberately far above any plausible
