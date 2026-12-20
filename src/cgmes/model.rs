@@ -30,9 +30,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::limits::{self, Bounds};
 use super::*;
 use crate::model::{
-    Area, Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Line, Load,
-    Model, Node, Shunt, Switch, TapChanger, TapControl, TapStep, Topology, Transformer,
-    Transformer3,
+    Area, Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Infeed,
+    InfeedLevel, Line, Load, Model, Node, Shunt, Switch, TapChanger, TapControl, TapStep, Topology,
+    Transformer, Transformer3, Winding, ZeroSequence,
 };
 use crate::topology::UnionFind;
 
@@ -61,6 +61,7 @@ pub fn to_model(ds: &CimDataset, mode: CgmesTopologyMode) -> Result<Model, Cgmes
         model: Model::new(100.0),
         terminals,
         without_node: 0,
+        motors_without_rating: 0,
         droops: HashSet::new(),
         flow_ends: HashMap::new(),
     };
@@ -79,6 +80,12 @@ pub fn to_model(ds: &CimDataset, mode: CgmesTopologyMode) -> Result<Model, Cgmes
     reader.areas()?;
 
     let mut model = reader.model;
+    if reader.motors_without_rating > 0 {
+        model.notes.push(format!(
+            "{} asynchronous machines have no rated power: they feed nothing into a short circuit",
+            reader.motors_without_rating
+        ));
+    }
     if reader.without_node > 0 {
         model.notes.push(format!(
             "{} element(s) with a terminal at no node are left out",
@@ -276,6 +283,7 @@ struct Reader<'a> {
     model: Model,
     terminals: Terminals<'a>,
     without_node: usize,
+    motors_without_rating: usize,
     /// The compensators whose voltage droops below the one they are set to.
     droops: HashSet<String>,
     /// The transformer each terminal is of, and which end of it: 0 is `from`.
@@ -346,15 +354,54 @@ impl<'a> Reader<'a> {
                     continue;
                 };
                 let value = |key: &str| e.get_f64(key).unwrap_or(0.0);
+                let infeed = match class {
+                    "AsynchronousMachine" => self.motor(e, in_service),
+                    "EquivalentInjection" => equivalent(e),
+                    _ => None,
+                };
                 let load = Load {
                     name: name(e),
                     in_service,
+                    infeed,
                     ..Load::new(node, value(p), value(q))
                 };
                 self.model.loads.insert(id, load);
             }
         }
         Ok(())
+    }
+
+    /// What a motor feeds into a short circuit.
+    fn motor(&mut self, e: &Element, in_service: bool) -> Option<Infeed> {
+        // IEC 60909-0, 6.8.2: only reversible static converter drives feed one.
+        if e.get_bool("AsynchronousMachine.converterFedDrive") == Some(true)
+            && e.get_bool("AsynchronousMachine.reversible") != Some(true)
+        {
+            return None;
+        }
+        let own = |key: &str| given(e, &format!("AsynchronousMachine.{key}"));
+        let rated_mw = e.get_f64("AsynchronousMachine.ratedMechanicalPower");
+        // IEC 60909-0 defines `S_rM = P_rM / (η_r·cos φ_r)`; `ratedS` is that value as the model
+        // rounded it, so it is the fallback.
+        let derived = rated_mw
+            .zip(own("efficiency"))
+            .zip(given(e, "RotatingMachine.ratedPowerFactor"))
+            .map(|((mw, percent), cos)| mw / (percent / 100.0 * cos))
+            .filter(|s| s.is_finite() && *s > 0.0);
+        let Some(rated_mva) =
+            derived.or_else(|| given(e, "RotatingMachine.ratedS").filter(|s| *s > 0.0))
+        else {
+            self.motors_without_rating += usize::from(in_service);
+            return None;
+        };
+        Some(Infeed::AsynchronousMachine {
+            rated_mva,
+            rated_kv: given(e, "RotatingMachine.ratedU"),
+            locked_rotor_current: own("iaIrRatio").filter(|r| *r > 0.0),
+            r_over_x: e.get_f64("AsynchronousMachine.rxLockedRotorRatio"),
+            rated_mw,
+            pole_pairs: own("polePairNumber"),
+        })
     }
 
     /// How many machines in service each `GeneratingUnit` has.
@@ -433,6 +480,11 @@ impl<'a> Reader<'a> {
                 }
                 g.name = name(e);
                 g.in_service = in_service;
+                g.infeed = match class {
+                    "SynchronousMachine" => synchronous(e),
+                    "ExternalNetworkInjection" => network(e),
+                    _ => None,
+                };
                 if let Some((holds, kv)) = self.held_voltage(e, class, in_service)? {
                     g.voltage = Some(kv);
                     g.voltage_node = (holds != g.node).then_some(holds);
@@ -527,11 +579,19 @@ impl<'a> Reader<'a> {
                 };
                 // Of the whole line, not per km. Only an `ACLineSegment` has a shunt admittance.
                 let value = |key: &str| e.get_f64(&format!("{class}.{key}")).unwrap_or(0.0);
+                let zero = given(e, &format!("{class}.x0")).map(|x| ZeroSequence {
+                    r: value("r0"),
+                    x,
+                    g: value("g0ch"),
+                    b: value("b0ch"),
+                });
                 let line = Line {
                     name: name(e),
                     in_service,
                     g: value("gch"),
                     b: value("bch"),
+                    zero,
+                    end_temperature: e.get_f64("ACLineSegment.shortCircuitEndTemperature"),
                     ..Line::new(from, to, value("r"), value("x"))
                 };
                 self.model.lines.insert(id, line);
@@ -762,8 +822,19 @@ impl<'a> Reader<'a> {
             g: value("g").unwrap_or(0.0),
             b: value("b").unwrap_or(0.0),
             shift: 0.0,
+            // End 1 is `to`.
+            clock: hours(one) - hours(two),
             tap,
-            windings: None,
+            windings: windings([two, one]),
+            zero: zero_ohm([two, one]).map(|[from, to]| {
+                let on_to = (rated / rated_two).powi(2);
+                [0, 1].map(|k| from[k] * on_to + to[k])
+            }),
+            neutral: [two, one].map(neutral),
+            rated_mva: rated_mva(one).or_else(|| rated_mva(two)),
+            generator_unit: (self.ds.entries.get(id))
+                .and_then(|t| t.get_bool("PowerTransformer.isPartOfGeneratorUnit"))
+                .unwrap_or(false),
             rating_mva: None,
             rating_a: [None; 2],
             angle_min: None,
@@ -792,8 +863,12 @@ impl<'a> Reader<'a> {
             g: value("g"),
             b: value("b"),
             shift: [0.0; 2],
+            clock: [1, 2].map(|w| hours(ends[w]) - hours(ends[0])),
             taps: Vec::new(),
-            windings: None,
+            windings: windings(ends),
+            zero: zero_ohm(ends),
+            neutral: ends.map(neutral),
+            rated_mva: ends.map(rated_mva),
             rating_a: [None; 3],
         };
         for w in 0..3 {
@@ -835,6 +910,10 @@ impl<'a> Reader<'a> {
             angle: effect.tap.arg().to_degrees(),
             x: effect.x_override,
         };
+        let on_load = (changers.ratio.get(end.mrid()))
+            .and_then(|id| get(self.ds, id, "RatioTapChanger"))
+            .and_then(|e| e.get_bool("TapChanger.ltcFlag"))
+            .unwrap_or(false);
         let table = changers.steps_for_end(self.ds, end.mrid(), x)?;
         let equal_steps = changers
             .ratio
@@ -875,6 +954,7 @@ impl<'a> Reader<'a> {
                         None => Some(table.effects.iter().map(step).collect()),
                     },
                     control: None,
+                    on_load,
                 }
             }
             _ => TapChanger {
@@ -886,6 +966,7 @@ impl<'a> Reader<'a> {
                 step_kv: 0.0,
                 table: Some(vec![step(&now)]),
                 control: None,
+                on_load,
             },
         }))
     }
@@ -1640,6 +1721,112 @@ impl<'a> Reader<'a> {
         }
         Ok(())
     }
+}
+
+/// A value where `0` means it was not given. Exports routinely write zeros for short-circuit data they
+/// do not have, and a zero reactance or ratio is never meant.
+fn given(e: &Element, key: &str) -> Option<f64> {
+    e.get_f64(key).filter(|v| *v != 0.0 && v.is_finite())
+}
+
+fn hours(end: &Element) -> i32 {
+    end.get_f64("PowerTransformerEnd.phaseAngleClock")
+        .unwrap_or(0.0) as i32
+}
+
+fn rated_mva(end: &Element) -> Option<f64> {
+    given(end, "PowerTransformerEnd.ratedS").filter(|s| *s > 0.0)
+}
+
+/// How the ends are connected. One of a kind without a like in the model, or that does not say, is
+/// taken for a star without earthing, as long as another end says what it is.
+fn windings<const N: usize>(ends: [&Element; N]) -> Option<[Winding; N]> {
+    let known = ends.map(|end| {
+        let grounded = end.get_bool("TransformerEnd.grounded").unwrap_or(true);
+        match (
+            end.get_ref("PowerTransformerEnd.connectionKind")?
+                .rsplit('.')
+                .next()?,
+            grounded,
+        ) {
+            ("D", _) => Some(Winding::Delta),
+            ("Yn", true) => Some(Winding::WyeGrounded),
+            ("Y", _) | ("Yn", false) => Some(Winding::Wye),
+            ("Zn", true) => Some(Winding::ZigzagGrounded),
+            ("Z", _) | ("Zn", false) => Some(Winding::Zigzag),
+            _ => None,
+        }
+    });
+    (known.iter().any(Option::is_some)).then(|| known.map(|w| w.unwrap_or(Winding::Wye)))
+}
+
+/// Resistance and reactance of each end in the zero sequence, if any has one.
+fn zero_ohm<const N: usize>(ends: [&Element; N]) -> Option<[[f64; 2]; N]> {
+    let zero = ends.map(|end| {
+        ["r0", "x0"].map(|key| {
+            end.get_f64(&format!("PowerTransformerEnd.{key}"))
+                .unwrap_or(0.0)
+        })
+    });
+    zero.iter().flatten().any(|v| *v != 0.0).then_some(zero)
+}
+
+fn neutral(end: &Element) -> [f64; 2] {
+    ["rground", "xground"].map(|key| end.get_f64(&format!("TransformerEnd.{key}")).unwrap_or(0.0))
+}
+
+fn synchronous(e: &Element) -> Option<Infeed> {
+    let own = |key: &str| {
+        e.get_f64(&format!("SynchronousMachine.{key}"))
+            .unwrap_or(0.0)
+    };
+    Some(Infeed::SynchronousMachine {
+        rated_mva: given(e, "RotatingMachine.ratedS").filter(|s| *s > 0.0)?,
+        x: given(e, "SynchronousMachine.satDirectSubtransX").filter(|x| *x > 0.0)?,
+        r: given(e, "SynchronousMachine.r"),
+        rated_kv: given(e, "RotatingMachine.ratedU"),
+        power_factor: given(e, "RotatingMachine.ratedPowerFactor"),
+        voltage_range: own("voltageRegulationRange"),
+        negative: given(e, "SynchronousMachine.x2").map(|x2| [own("r2"), x2]),
+        zero: (e.get_bool("SynchronousMachine.earthing") == Some(true))
+            .then(|| [own("r0"), own("x0")]),
+        neutral: [own("earthingStarPointR"), own("earthingStarPointX")],
+    })
+}
+
+fn network(e: &Element) -> Option<Infeed> {
+    let get = |key: &str| given(e, &format!("ExternalNetworkInjection.{key}")).filter(|v| *v > 0.0);
+    let level = |side: &str| {
+        let of = |key: &str| get(&format!("{side}{key}")).or_else(|| get(&format!("max{key}")));
+        Some(InfeedLevel {
+            current: get(&format!("{side}InitialSymShCCurrent"))?,
+            r_over_x: of("R1ToX1Ratio"),
+            z0_over_z1: of("Z0ToZ1Ratio"),
+            r0_over_x0: of("R0ToX0Ratio"),
+        })
+    };
+    let (max, min) = (level("max"), level("min"));
+    (max.is_some() || min.is_some()).then(|| Infeed::Network {
+        max,
+        min,
+        voltage_factor: get("voltageFactor"),
+    })
+}
+
+/// An `EquivalentInjection` with an impedance is a source behind it.
+fn equivalent(e: &Element) -> Option<Infeed> {
+    let own = |key: &str| {
+        e.get_f64(&format!("EquivalentInjection.{key}"))
+            .unwrap_or(0.0)
+    };
+    let pair =
+        |r: &str, x: &str| given(e, &format!("EquivalentInjection.{x}")).map(|x| [own(r), x]);
+    let positive = [own("r"), own("x")];
+    (positive != [0.0; 2]).then(|| Infeed::Impedance {
+        positive,
+        negative: pair("r2", "x2"),
+        zero: pair("r0", "x0"),
+    })
 }
 
 fn rated_kv(end: &Element) -> Result<f64, CgmesError> {

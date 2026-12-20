@@ -6,15 +6,22 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use num_complex::Complex;
 use pyo3::exceptions::{PyAttributeError, PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyList, PyMapping, PyMappingProxy, PyString, PyTuple};
+use pyo3::types::{
+    PyBool, PyComplex, PyDict, PyList, PyMapping, PyMappingProxy, PyString, PyTuple,
+};
 use serde_json::Value;
 
 use super::compiled::CompiledModel;
 use crate::PowerFlowOptions;
-use crate::model::{Flow, Model, ModelError, PowerFlow, Table, TapResult, Voltage};
+use crate::model::{
+    Fault, Flow, IecNetwork, Model, ModelError, PowerFlow, ShortCircuit, ShortCircuitMethod,
+    ShortCircuitOptions, Table, TapResult, Voltage,
+};
 use crate::outerloop::ControllerOutcome;
+use crate::shortcircuit::{FaultType, VoltageScaling};
 
 type Shared = Arc<Mutex<Model>>;
 
@@ -654,6 +661,78 @@ impl PyModel {
         }
     }
 
+    /// The currents of a short circuit, and what feeds it.
+    ///
+    /// `fault` is a node's id, for a three-phase one without an impedance of its own, or a dict:
+    /// `node`, `type` (`"three_phase"`, `"single_phase_to_ground"`, `"two_phase"` or
+    /// `"two_phase_to_ground"`), and if wanted `phase` (`"a"`, `"b"`, `"c"`, `"ab"`, `"ac"`, `"bc"`)
+    /// and the fault's `r` and `x`, ohm.
+    ///
+    /// `method` is `"iec60909"` for the standard's equivalent voltage source, or `"sources"` for each
+    /// external grid behind its own voltage, which is power-grid-model's and takes a list of faults
+    /// that are there at the same time.
+    ///
+    /// `scaling` is `"max"` for the largest current, which equipment has to bear, or `"min"` for the
+    /// smallest, which protection has to notice. `breaking_delay` is how long after the fault a
+    /// breaker opens at the earliest, s.
+    #[pyo3(signature = (fault, *, method="iec60909", scaling="max", breaking_delay=0.1))]
+    fn short_circuit(
+        &self,
+        py: Python<'_>,
+        fault: &Bound<'_, PyAny>,
+        method: &str,
+        scaling: &str,
+        breaking_delay: f64,
+    ) -> PyResult<PyShortCircuit> {
+        let method = match method {
+            "iec60909" => ShortCircuitMethod::Iec60909,
+            "sources" => ShortCircuitMethod::Sources,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown method '{other}', expected 'iec60909' or 'sources'"
+                )));
+            }
+        };
+        let options = ShortCircuitOptions {
+            method,
+            scaling: voltage_scaling(scaling)?,
+            breaking_delay,
+        };
+        let faults = if fault.is_instance_of::<PyString>() || fault.cast::<PyMapping>().is_ok() {
+            vec![one_fault(fault)?]
+        } else {
+            fault
+                .try_iter()?
+                .map(|f| one_fault(&f?))
+                .collect::<PyResult<_>>()?
+        };
+        let result = py
+            .detach(|| lock(&self.model).short_circuit(&faults, options))
+            .map_err(analysis_error)?;
+        PyShortCircuit::new(py, &result)
+    }
+
+    /// The initial short-circuit current of a fault at each node in service, A, as a dict by node,
+    /// by IEC 60909's method. `type` and `scaling` are those of `short_circuit`.
+    #[pyo3(signature = (r#type="three_phase", *, scaling="max"))]
+    fn short_circuit_currents(
+        &self,
+        py: Python<'_>,
+        r#type: &str,
+        scaling: &str,
+    ) -> PyResult<Py<PyDict>> {
+        let kind: FaultType = serde_json::from_value(Value::String(r#type.into()))
+            .map_err(|e| PyValueError::new_err(format!("type: {e}")))?;
+        let scaling = voltage_scaling(scaling)?;
+        let currents = py
+            .detach(|| {
+                let model = lock(&self.model);
+                IecNetwork::new(&model, scaling)?.currents(&model, kind)
+            })
+            .map_err(analysis_error)?;
+        by_id(py, &currents, |py, ik| ik.to_py(py))
+    }
+
     fn __repr__(&self) -> String {
         let m = lock(&self.model);
         format!(
@@ -735,6 +814,141 @@ fn tap(py: Python<'_>, t: &TapResult) -> PyResult<Py<PyDict>> {
     };
     dict.set_item("outcome", outcome)?;
     Ok(dict.unbind())
+}
+
+fn voltage_scaling(name: &str) -> PyResult<VoltageScaling> {
+    match name {
+        "max" => Ok(VoltageScaling::Maximum),
+        "min" => Ok(VoltageScaling::Minimum),
+        other => Err(PyValueError::new_err(format!(
+            "unknown scaling '{other}', expected 'max' or 'min'"
+        ))),
+    }
+}
+
+fn one_fault(fault: &Bound<'_, PyAny>) -> PyResult<Fault> {
+    if let Ok(node) = fault.cast::<PyString>() {
+        return Ok(Fault::bolted(node.to_string(), FaultType::ThreePhase));
+    }
+    serde_json::from_value(from_py(fault)?)
+        .map_err(|e| PyValueError::new_err(format!("a fault: {e}")))
+}
+
+/// What one fault draws. Currents are in A.
+#[pyclass(frozen, get_all, module = "gridoxide", name = "ModelFault")]
+pub struct PyFault {
+    node: String,
+    r#type: Py<PyAny>,
+    /// Into the fault: phases a, b and c, as complex numbers.
+    current: Py<PyAny>,
+    /// The largest of the phases: the initial symmetrical short-circuit current.
+    ik: f64,
+    /// √3 · nominal voltage · `ik`, MVA.
+    power_mva: f64,
+    /// What flows to earth.
+    earth: f64,
+    /// The highest instantaneous value, by IEC 60909. `None` for a fault to earth on one or two
+    /// phases.
+    peak: Option<f64>,
+    /// The symmetrical current a breaker has to open, by IEC 60909.
+    breaking: Option<f64>,
+    /// What the fault sees of the grid in the zero, positive and negative sequence, ohm, by IEC
+    /// 60909. `None` where a sequence has no path to earth.
+    impedance: Py<PyAny>,
+}
+
+/// A short circuit by the ids of the model. A current or voltage is a tuple of complex numbers for
+/// phases a, b and c, in A, or per unit of the node's nominal voltage.
+#[pyclass(frozen, get_all, module = "gridoxide", name = "ModelShortCircuit")]
+pub struct PyShortCircuit {
+    /// In the order they were given.
+    faults: Vec<Py<PyFault>>,
+    /// Node id to its voltage to earth during the fault. A node nothing feeds is not in it.
+    voltages: Py<PyDict>,
+    /// Id to the current into it at `from` and at `to`.
+    lines: Py<PyDict>,
+    transformers: Py<PyDict>,
+    /// Three-winding transformers, with three ends.
+    transformers3: Py<PyDict>,
+    /// Id to what it feeds in.
+    generators: Py<PyDict>,
+    /// Motors, and other loads with an `infeed`.
+    loads: Py<PyDict>,
+    external_grids: Py<PyDict>,
+    /// Id to what it draws.
+    shunts: Py<PyDict>,
+    /// IEC 60909's correction factors: `(id, factor, value)`.
+    corrections: Vec<(String, String, f64)>,
+    /// Data the model does not have, and what was taken instead: `(kind, id, what)`.
+    assumed: Vec<(String, String, String)>,
+    /// What may feed the fault but is not in the result, for want of data: `(kind, id, what)`.
+    left_out: Vec<(String, String, String)>,
+}
+
+impl PyShortCircuit {
+    fn new(py: Python<'_>, r: &ShortCircuit) -> PyResult<Self> {
+        fn phases<'py>(py: Python<'py>, v: &[Complex<f64>; 3]) -> PyResult<Bound<'py, PyAny>> {
+            Ok(PyTuple::new(py, v.map(|v| complex(py, v)))?.into_any())
+        }
+        fn complex(py: Python<'_>, v: Complex<f64>) -> Bound<'_, PyComplex> {
+            PyComplex::from_doubles(py, v.re, v.im)
+        }
+        fn ends<const N: usize>(
+            py: Python<'_>,
+            table: &Table<[[Complex<f64>; 3]; N]>,
+        ) -> PyResult<Py<PyDict>> {
+            by_id(py, table, |py, ends| {
+                let ends: Vec<_> = ends
+                    .iter()
+                    .map(|i| phases(py, i))
+                    .collect::<PyResult<_>>()?;
+                Ok(PyTuple::new(py, ends)?.into_any())
+            })
+        }
+        let decisions = |of: &[crate::model::Decision]| {
+            of.iter()
+                .map(|d| (d.kind.to_string(), d.id.clone(), d.what.clone()))
+                .collect()
+        };
+        let faults = r
+            .faults
+            .iter()
+            .map(|f| {
+                let kind = serde_json::to_value(f.fault.kind).expect("a name");
+                let impedance = f.impedance.map(|z| z.map(|z| complex(py, z)));
+                Py::new(
+                    py,
+                    PyFault {
+                        node: f.fault.node.clone(),
+                        r#type: to_py(py, &kind)?.unbind(),
+                        current: phases(py, &f.current)?.unbind(),
+                        ik: f.ik,
+                        power_mva: f.power_mva,
+                        earth: f.earth,
+                        peak: f.peak,
+                        breaking: f.breaking,
+                        impedance: PyTuple::new(py, impedance)?.into_any().unbind(),
+                    },
+                )
+            })
+            .collect::<PyResult<_>>()?;
+        Ok(Self {
+            faults,
+            voltages: by_id(py, &r.voltages, phases)?,
+            lines: ends(py, &r.lines)?,
+            transformers: ends(py, &r.transformers)?,
+            transformers3: ends(py, &r.transformers3)?,
+            generators: by_id(py, &r.generators, phases)?,
+            loads: by_id(py, &r.loads, phases)?,
+            external_grids: by_id(py, &r.external_grids, phases)?,
+            shunts: by_id(py, &r.shunts, phases)?,
+            corrections: (r.corrections.iter())
+                .map(|c| (c.id.clone(), c.factor.clone(), c.value))
+                .collect(),
+            assumed: decisions(&r.assumed),
+            left_out: decisions(&r.left_out),
+        })
+    }
 }
 
 /// A solved power flow, by the ids of the model. A value is a float, or of a three-phase power flow

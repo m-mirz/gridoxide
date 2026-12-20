@@ -7,16 +7,18 @@
 //! - **Voltage regulators** are the voltage their generator holds.
 //! - **Three-winding transformers** are taken at their present tap position.
 //! - **Zero sequence** values that the document leaves out are left out of the model.
-//! - **Sensors and faults** are not read.
+//! - **Faults** are what an analysis is asked, not equipment: see [`faults`].
+//! - **Sensors** are not read.
 
 use num_complex::Complex;
 
 use super::{PgmInput, PgmThreeWindingTransformer};
 use crate::model::{
-    Ends, ExternalGrid, Generator, Line, Load, Model, ModelError, Node, Power, Shunt, Switch,
-    TapChanger, Transformer, Transformer3, Winding, ZeroSequence,
+    Ends, ExternalGrid, Fault, Generator, Line, Load, Model, ModelError, Node, Power, Shunt,
+    Switch, TapChanger, Transformer, Transformer3, Winding, ZeroSequence,
 };
 use crate::network::{three_winding_star_params, transformer_admittances_ex};
+use crate::shortcircuit::{FaultPhase, FaultType};
 use crate::types::ZipKind;
 
 fn winding(code: u8) -> Option<Winding> {
@@ -125,6 +127,7 @@ pub fn to_model(input: &PgmInput, frequency: f64) -> Result<Model, ModelError> {
                 g: y.re,
                 b: y.im,
                 shift: 30.0 * t.clock as f64,
+                clock: 0,
                 tap: Some(TapChanger {
                     winding: usize::from(t.tap_side != 0),
                     position: t.tap_pos,
@@ -134,10 +137,15 @@ pub fn to_model(input: &PgmInput, frequency: f64) -> Result<Model, ModelError> {
                     step_kv: t.tap_size / 1e3,
                     table: None,
                     control: None,
+                    on_load: false,
                 }),
                 windings: winding(t.winding_from)
                     .zip(winding(t.winding_to))
                     .map(|(from, to)| [from, to]),
+                zero: None,
+                neutral: Default::default(),
+                rated_mva: Some(t.sn / 1e6),
+                generator_unit: false,
                 rating_mva: None,
                 rating_a: [None; 2],
                 angle_min: None,
@@ -242,6 +250,44 @@ pub fn to_model(input: &PgmInput, frequency: f64) -> Result<Model, ModelError> {
     Ok(model)
 }
 
+/// The short circuits in service that a document asks for.
+///
+/// One without `r_f` and `x_f` has no impedance of its own: a dead short, not one that draws nothing.
+pub fn faults(input: &PgmInput) -> Result<Vec<Fault>, ModelError> {
+    let in_service = input.data.fault.iter().filter(|f| f.status != 0);
+    in_service
+        .map(|f| {
+            let unknown = |what: &str, code: i8| {
+                ModelError::Invalid(format!("fault {}: {what} {code} is not known", f.id))
+            };
+            Ok(Fault {
+                node: f.fault_object.to_string(),
+                kind: match f.fault_type {
+                    0 => FaultType::ThreePhase,
+                    1 => FaultType::SinglePhaseToGround,
+                    2 => FaultType::TwoPhase,
+                    3 => FaultType::TwoPhaseToGround,
+                    code => return Err(unknown("fault_type", code)),
+                },
+                phase: match f.fault_phase {
+                    // power-grid-model's value for one that is not given.
+                    -1 => None,
+                    0 => Some(FaultPhase::Abc),
+                    1 => Some(FaultPhase::A),
+                    2 => Some(FaultPhase::B),
+                    3 => Some(FaultPhase::C),
+                    4 => Some(FaultPhase::Ab),
+                    5 => Some(FaultPhase::Ac),
+                    6 => Some(FaultPhase::Bc),
+                    code => return Err(unknown("fault_phase", code)),
+                },
+                r: f.r_f,
+                x: f.x_f,
+            })
+        })
+        .collect()
+}
+
 fn three_winding(t: &PgmThreeWindingTransformer) -> Transformer3 {
     let direction = if t.tap_max > t.tap_min { 1.0 } else { -1.0 };
     let mut u = [t.u1, t.u2, t.u3];
@@ -265,6 +311,10 @@ fn three_winding(t: &PgmThreeWindingTransformer) -> Transformer3 {
         b: [y.im, 0.0, 0.0],
         taps: Vec::new(),
         shift: [30.0 * t.clock_12 as f64, 30.0 * t.clock_13 as f64],
+        clock: [0; 2],
+        zero: None,
+        neutral: Default::default(),
+        rated_mva: [t.sn_1, t.sn_2, t.sn_3].map(|sn| Some(sn / 1e6)),
         windings: match [t.winding_1, t.winding_2, t.winding_3].map(winding) {
             [Some(a), Some(b), Some(c)] => Some([a, b, c]),
             _ => None,

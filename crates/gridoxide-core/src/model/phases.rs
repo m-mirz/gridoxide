@@ -10,8 +10,8 @@ use super::topology::{Branches, LegOf, Topology, grid_impedance};
 use super::{DcGrid, Flow, Model, ModelError, PowerFlow, Table, Voltage};
 use crate::branch_flow::{Terminal, bus_voltages};
 use crate::network::{
-    ShuntAdm3Ph, YBus, branch_calc_param, build_ybus_3ph, stamp_shunts_3ph, stamp_transformers_3ph,
-    transformer_seq_params, transformer3ph_blocks, without_supply,
+    ShuntAdm3Ph, TransformerEarth, YBus, branch_calc_param, build_ybus_3ph, stamp_shunts_3ph,
+    stamp_transformers_3ph, transformer_seq_params, transformer3ph_blocks, without_supply,
 };
 use crate::run_power_flow_analysis_from_ybus;
 use crate::solver::{IslandStatus, SolveStatus};
@@ -49,6 +49,140 @@ fn three(buses: &mut Vec<Bus>, kv: f64) -> usize {
 fn by_phase(p: super::Power, q: super::Power, base: f64) -> [Complex<f64>; 3] {
     let (p, q) = (p.phases(), q.phases());
     [0, 1, 2].map(|k| Complex::new(p[k], q[k]) * 3.0 / base)
+}
+
+/// Lines, transformers and shunts, by their sequences in per unit, with where each went.
+pub(super) struct Passive {
+    pub branches: Vec<Transformer3PhSeq>,
+    pub shunts: Vec<ShuntAdm3Ph>,
+    /// The place of each of `shunts` in [`Model::shunts`].
+    pub shunt_of: Vec<usize>,
+    pub line_ends: Vec<[Option<(usize, Terminal)>; 2]>,
+    pub transformer_ends: Vec<[Option<(usize, Terminal)>; 2]>,
+    pub transformer3_ends: Vec<[Option<(usize, Terminal)>; 3]>,
+}
+
+impl Passive {
+    pub fn new(
+        model: &Model,
+        topology: &Topology,
+        from_model: &Branches,
+    ) -> Result<Self, ModelError> {
+        let mut missing = Vec::new();
+        let mut branches = Vec::new();
+        let mut line_ends = vec![[None; 2]; model.lines.len()];
+        for l in &from_model.lines {
+            let Some((z0, y0)) = l.zero else {
+                missing.push(format!("line \"{}\"", model.lines.ids()[l.line]));
+                continue;
+            };
+            line_ends[l.line] = [
+                l.ends[0].then_some((branches.len(), Terminal::From)),
+                l.ends[1].then_some((branches.len(), Terminal::To)),
+            ];
+            let one = Complex::new(1.0, 0.0);
+            let [from, to] = l.ends.map(u8::from);
+            let y1 = branch_calc_param(one / l.z, l.y, one, from, to);
+            branches.push(Transformer3PhSeq {
+                from: l.from,
+                to: l.to,
+                y0: branch_calc_param(one / z0, y0, one, from, to),
+                y1,
+                y2: y1,
+            });
+        }
+
+        let mut transformer_ends = vec![[None; 2]; model.transformers.len()];
+        let mut transformer3_ends = vec![[None; 3]; model.transformers3.len()];
+        for leg in &from_model.legs {
+            let flat = branches.len();
+            let Some(windings) = leg.windings else {
+                let of = match leg.of {
+                    LegOf::Two(k) => format!("transformer \"{}\"", model.transformers.ids()[k]),
+                    LegOf::Three(k, 0) => format!(
+                        "three-winding transformer \"{}\"",
+                        model.transformers3.ids()[k]
+                    ),
+                    LegOf::Three(..) => continue,
+                };
+                missing.push(of);
+                continue;
+            };
+            match leg.of {
+                LegOf::Two(k) => {
+                    transformer_ends[k] = [
+                        leg.ends[0].then_some((flat, Terminal::From)),
+                        leg.ends[1].then_some((flat, Terminal::To)),
+                    ]
+                }
+                LegOf::Three(k, w) => {
+                    transformer3_ends[k][w] = leg.ends[1].then_some((flat, Terminal::To))
+                }
+            }
+            // `sn` and `uk` only size the weak tie to ground that a side without a zero-sequence
+            // path gets: their quotient is the series admittance.
+            let (y0, y1, y2) = transformer_seq_params(
+                leg.y_series,
+                leg.y_shunt,
+                leg.tap * leg.turn,
+                leg.ends[0] as u8,
+                leg.ends[1] as u8,
+                windings[0].code(),
+                windings[1].code(),
+                1.0,
+                1.0 / leg.y_series.norm(),
+                1.0,
+                leg.clock,
+                TransformerEarth {
+                    z0: leg.z0,
+                    neutral: leg.neutral,
+                },
+            );
+            branches.push(Transformer3PhSeq {
+                from: leg.from,
+                to: leg.to,
+                y0,
+                y1,
+                y2,
+            });
+        }
+
+        let mut shunts = Vec::with_capacity(model.shunts.len());
+        let mut shunt_of = Vec::with_capacity(model.shunts.len());
+        for (k, (id, shunt)) in model.shunts.iter().enumerate() {
+            let at = topology.bus(model, "shunt", id, &shunt.node)?;
+            let Some(at) = at.filter(|_| shunt.in_service) else {
+                continue;
+            };
+            let Some([g0, b0]) = shunt.zero else {
+                missing.push(format!("shunt \"{id}\""));
+                continue;
+            };
+            let base = topology.kv[at] * topology.kv[at] / model.base_mva;
+            let (y1, y0) = (
+                Complex::new(shunt.g, shunt.b) * base,
+                Complex::new(g0, b0) * base,
+            );
+            check_power("shunt", id, y1 + y0)?;
+            shunts.push(ShuntAdm3Ph { at, y1, y0 });
+            shunt_of.push(k);
+        }
+        if !missing.is_empty() {
+            return Err(ModelError::Missing {
+                what: "a three-phase analysis needs the zero sequence (of a transformer, how its \
+                       windings are connected), which is",
+                elements: missing,
+            });
+        }
+        Ok(Self {
+            branches,
+            shunts,
+            shunt_of,
+            line_ends,
+            transformer_ends,
+            transformer3_ends,
+        })
+    }
 }
 
 impl PhaseNetwork {
@@ -109,29 +243,14 @@ impl PhaseNetwork {
             }
         }
 
-        let mut missing = Vec::new();
-        let mut branches = Vec::new();
-        let mut line_ends = vec![[None; 2]; model.lines.len()];
-        for l in &from_model.lines {
-            let Some((z0, y0)) = l.zero else {
-                missing.push(format!("line \"{}\"", model.lines.ids()[l.line]));
-                continue;
-            };
-            line_ends[l.line] = [
-                l.ends[0].then_some((branches.len(), Terminal::From)),
-                l.ends[1].then_some((branches.len(), Terminal::To)),
-            ];
-            let one = Complex::new(1.0, 0.0);
-            let [from, to] = l.ends.map(u8::from);
-            let y1 = branch_calc_param(one / l.z, l.y, one, from, to);
-            branches.push(Transformer3PhSeq {
-                from: l.from,
-                to: l.to,
-                y0: branch_calc_param(one / z0, y0, one, from, to),
-                y1,
-                y2: y1,
-            });
-        }
+        let Passive {
+            mut branches,
+            shunts,
+            shunt_of: _,
+            line_ends,
+            transformer_ends,
+            transformer3_ends,
+        } = Passive::new(model, &topology, &from_model)?;
 
         let mut grid_branch = vec![None; model.external_grids.len()];
         let mut ideal = vec![false; topology.kv.len()];
@@ -178,82 +297,6 @@ impl PhaseNetwork {
             }
         }
 
-        let mut transformer_ends = vec![[None; 2]; model.transformers.len()];
-        let mut transformer3_ends = vec![[None; 3]; model.transformers3.len()];
-        for leg in &from_model.legs {
-            let flat = branches.len();
-            let Some(windings) = leg.windings else {
-                let of = match leg.of {
-                    LegOf::Two(k) => format!("transformer \"{}\"", model.transformers.ids()[k]),
-                    LegOf::Three(k, 0) => format!(
-                        "three-winding transformer \"{}\"",
-                        model.transformers3.ids()[k]
-                    ),
-                    LegOf::Three(..) => continue,
-                };
-                missing.push(of);
-                continue;
-            };
-            match leg.of {
-                LegOf::Two(k) => {
-                    transformer_ends[k] = [
-                        leg.ends[0].then_some((flat, Terminal::From)),
-                        leg.ends[1].then_some((flat, Terminal::To)),
-                    ]
-                }
-                LegOf::Three(k, w) => {
-                    transformer3_ends[k][w] = leg.ends[1].then_some((flat, Terminal::To))
-                }
-            }
-            // `sn` and `uk` only size the weak tie to ground that a side without a zero-sequence
-            // path gets: their quotient is the series admittance.
-            let (y0, y1, y2) = transformer_seq_params(
-                leg.y_series,
-                leg.y_shunt,
-                leg.tap,
-                leg.ends[0] as u8,
-                leg.ends[1] as u8,
-                windings[0].code(),
-                windings[1].code(),
-                1.0,
-                1.0 / leg.y_series.norm(),
-                1.0,
-                leg.clock,
-            );
-            branches.push(Transformer3PhSeq {
-                from: leg.from,
-                to: leg.to,
-                y0,
-                y1,
-                y2,
-            });
-        }
-
-        let mut shunts = Vec::with_capacity(model.shunts.len());
-        for (id, shunt) in model.shunts.iter() {
-            let at = topology.bus(model, "shunt", id, &shunt.node)?;
-            let Some(at) = at.filter(|_| shunt.in_service) else {
-                continue;
-            };
-            let Some([g0, b0]) = shunt.zero else {
-                missing.push(format!("shunt \"{id}\""));
-                continue;
-            };
-            let base = topology.kv[at] * topology.kv[at] / base;
-            let (y1, y0) = (
-                Complex::new(shunt.g, shunt.b) * base,
-                Complex::new(g0, b0) * base,
-            );
-            check_power("shunt", id, y1 + y0)?;
-            shunts.push(ShuntAdm3Ph { at, y1, y0 });
-        }
-        if !missing.is_empty() {
-            return Err(ModelError::Missing {
-                what: "a three-phase analysis needs the zero sequence (of a transformer, how its \
-                       windings are connected), which is",
-                elements: missing,
-            });
-        }
         Ok(Self {
             buses,
             branches,

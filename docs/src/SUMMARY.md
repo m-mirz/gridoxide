@@ -40,7 +40,7 @@
 - [Fault Types and Their Boundary Conditions](./short_circuit/faults.md)
 - [Symmetrical Components and the Fault Equations](./short_circuit/sequence.md)
 - [A Fault Current, by Hand](./short_circuit/worked_example.md)
-- [IEC 60909 from a CGMES Model](./short_circuit/iec_cgmes.md)
+- [The Method of IEC 60909](./short_circuit/iec60909.md)
 
 # Dynamics (RMS)
 

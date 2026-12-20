@@ -13,13 +13,15 @@
 
 mod common;
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use gridoxide::pgm::shortcircuit::short_circuit_from_pgm;
-use gridoxide::pgm::{PgmScBatchOutput, PgmScOutput, PgmScOutputData};
-use gridoxide::shortcircuit::{ShortCircuitOptions, ShortCircuitReport, VoltageScaling};
+use gridoxide::model::{Model, ShortCircuit, ShortCircuitMethod, ShortCircuitOptions};
+use gridoxide::pgm::model::{faults, to_model};
+use gridoxide::pgm::{PgmInput, PgmScBatchOutput, PgmScOutput, PgmScOutputData};
+use gridoxide::shortcircuit::VoltageScaling;
+use num_complex::Complex;
 
-const S_BASE_VA: f64 = 1e6;
 const FREQ_HZ: f64 = 50.0;
 
 /// power-grid-model's `params.json` tolerances for these fixtures, and the
@@ -130,185 +132,138 @@ fn close_angle(got: f64, want: f64, magnitude: f64, tol: f64, what: &str) {
     );
 }
 
+/// One element's currents or voltages by phase, `scale`d to the fixture's unit.
+struct Check {
+    what: String,
+    rtol: f64,
+    angle_tol: f64,
+    got: [Complex<f64>; 3],
+    magnitude: Option<[f64; 3]>,
+    angle: Option<[f64; 3]>,
+}
+
+impl Check {
+    #[track_caller]
+    fn run(self) {
+        for p in 0..3 {
+            let what = format!("{} phase {p}", self.what);
+            let Some(magnitude) = self.magnitude else {
+                continue;
+            };
+            close(self.got[p].norm(), magnitude[p], self.rtol, &what);
+            if let Some(angle) = self.angle {
+                close_angle(
+                    self.got[p].arg(),
+                    angle[p],
+                    magnitude[p],
+                    self.angle_tol,
+                    &what,
+                );
+            }
+        }
+    }
+}
+
 fn check_scenario(
-    report: &ShortCircuitReport,
-    net: &gridoxide::shortcircuit::ScNetwork3Ph,
+    model: &Model,
+    faults_of: &PgmInput,
+    result: &ShortCircuit,
     expected: &PgmScOutputData,
-    fixture: &str,
-    scenario: usize,
+    at: &str,
     rtol: f64,
     angle_tol: f64,
 ) {
-    for node_out in &expected.node {
-        let idx = net.node_idx[&node_out.id];
-        let got = &report.nodes[idx];
-        for p in 0..3 {
-            let what = format!("{fixture}[{scenario}] node {} phase {p}", node_out.id);
-            if let Some(u_pu) = node_out.u_pu {
-                close(got.u_pu[p], u_pu[p], rtol, &format!("{what} u_pu"));
-            }
-            if let Some(u) = node_out.u {
-                close(got.u[p], u[p], rtol, &format!("{what} u"));
-            }
-            if let (Some(ang), Some(mag)) = (node_out.u_angle, node_out.u_pu) {
-                close_angle(
-                    got.u_angle[p],
-                    ang[p],
-                    mag[p],
-                    angle_tol,
-                    &format!("{what} u_angle"),
-                );
-            }
+    let check = |what: String, got, magnitude, angle| {
+        Check {
+            what: format!("{at} {what}"),
+            rtol,
+            angle_tol,
+            got,
+            magnitude,
+            angle,
         }
-        if let Some(e) = node_out.energized {
-            assert_eq!(
-                got.energized,
-                e == 1,
-                "{fixture}[{scenario}] node {} energized",
-                node_out.id
-            );
-        }
-    }
+        .run()
+    };
+    // power-grid-model has a record for what is out of service, or has no source. Here that has no
+    // result, or a zero one.
+    let absent = |what: &str, id: u64, energized: Option<u8>| {
+        assert_eq!(energized, Some(0), "{at}: {what} {id} has no result");
+    };
 
-    for fault_out in &expected.fault {
-        let got = report
-            .faults
-            .iter()
-            .find(|f| f.id == fault_out.id)
-            .unwrap_or_else(|| {
-                panic!(
-                    "{fixture}[{scenario}]: no result for fault {}",
-                    fault_out.id
-                )
-            });
-        for p in 0..3 {
-            let what = format!("{fixture}[{scenario}] fault {} phase {p}", fault_out.id);
-            if let Some(i_f) = fault_out.i_f {
-                close(got.i_f[p], i_f[p], rtol, &format!("{what} i_f"));
-            }
-            if let (Some(ang), Some(mag)) = (fault_out.i_f_angle, fault_out.i_f) {
-                close_angle(
-                    got.i_f_angle[p],
-                    ang[p],
-                    mag[p],
-                    angle_tol,
-                    &format!("{what} i_f_angle"),
-                );
-            }
-        }
-    }
-
-    for src_out in &expected.source {
-        // gridoxide models only *active* sources, so an inactive one has no
-        // result at all where power-grid-model still emits a de-energized
-        // record. That absence is the correct answer, but only if the record
-        // really is the de-energized kind — so check that rather than skip.
-        let Some(got) = report.sources.iter().find(|s| s.id == src_out.id) else {
-            assert_eq!(
-                src_out.energized,
-                Some(0),
-                "{fixture}[{scenario}]: source {} has no result but is reported energized",
-                src_out.id
-            );
+    for node in &expected.node {
+        let id = node.id.to_string();
+        let Some(&v) = result.voltages.get(&id) else {
+            absent("node", node.id, node.energized);
             continue;
         };
+        assert_ne!(node.energized, Some(0), "{at}: node {id}");
+        check(format!("node {id} u_pu"), v, node.u_pu, node.u_angle);
+        let volts = model.nodes.get(&id).unwrap().kv * 1e3 / 3f64.sqrt();
+        check(format!("node {id} u"), v.map(|v| v * volts), node.u, None);
+    }
+
+    // A link makes its nodes one bus. How bolted faults on one bus share the current between them is
+    // arbitrary, so it is their sum that is compared.
+    let mut bus: HashMap<u64, u64> = HashMap::new();
+    for link in &faults_of.data.link {
+        if link.from_status != 0 && link.to_status != 0 {
+            let one = *bus.get(&link.from_node).unwrap_or(&link.from_node);
+            bus.insert(link.to_node, one);
+        }
+    }
+    let of_bus = |node: u64| *bus.get(&node).unwrap_or(&node);
+    let mut totals: BTreeMap<u64, [[Complex<f64>; 3]; 2]> = BTreeMap::new();
+    let asked = faults_of.data.fault.iter().filter(|f| f.status != 0);
+    for (f, got) in asked.zip(&result.faults) {
+        // Some documents have a result for some faults, or the magnitudes alone.
+        let Some(want) = expected.fault.iter().find(|e| e.id == f.id) else {
+            continue;
+        };
+        let Some((i, angle)) = want.i_f.zip(want.i_f_angle) else {
+            check(format!("fault {}", f.id), got.current, want.i_f, None);
+            continue;
+        };
+        let total = totals.entry(of_bus(f.fault_object)).or_default();
         for p in 0..3 {
-            let what = format!("{fixture}[{scenario}] source {} phase {p}", src_out.id);
-            if let Some(i) = src_out.i {
-                close(got.i[p], i[p], rtol, &format!("{what} i"));
-            }
-            if let (Some(ang), Some(mag)) = (src_out.i_angle, src_out.i) {
-                close_angle(
-                    got.i_angle[p],
-                    ang[p],
-                    mag[p],
-                    angle_tol,
-                    &format!("{what} i_angle"),
-                );
+            total[0][p] += got.current[p];
+            total[1][p] += Complex::from_polar(i[p], angle[p]);
+        }
+    }
+    for (node, [got, want]) in totals {
+        let magnitude = Some(want.map(|i| i.norm()));
+        let angle = Some(want.map(|i| i.arg()));
+        check(format!("faults at {node}"), got, magnitude, angle);
+    }
+
+    for (what, expected, got) in [
+        ("source", &expected.source, &result.external_grids),
+        ("shunt", &expected.shunt, &result.shunts),
+    ] {
+        for e in expected {
+            match got.get(&e.id.to_string()) {
+                Some(&i) => check(format!("{what} {}", e.id), i, e.i, e.i_angle),
+                None => absent(what, e.id, e.energized),
             }
         }
     }
 
-    // Shunts follow the sources' rule: an inactive one has no result, and
-    // power-grid-model's record for it must then be the de-energized kind.
-    for sh_out in &expected.shunt {
-        let Some(got) = report.shunts.iter().find(|s| s.id == sh_out.id) else {
-            assert_eq!(
-                sh_out.energized,
-                Some(0),
-                "{fixture}[{scenario}]: shunt {} has no result but is reported energized",
-                sh_out.id
+    // A link joins its nodes into one bus, so it has no current of its own.
+    for (what, expected, got) in [
+        ("line", &expected.line, &result.lines),
+        ("transformer", &expected.transformer, &result.transformers),
+    ] {
+        for e in expected {
+            let Some(&[from, to]) = got.get(&e.id.to_string()) else {
+                absent(what, e.id, e.energized);
+                continue;
+            };
+            check(
+                format!("{what} {} from", e.id),
+                from,
+                e.i_from,
+                e.i_from_angle,
             );
-            continue;
-        };
-        for p in 0..3 {
-            let what = format!("{fixture}[{scenario}] shunt {} phase {p}", sh_out.id);
-            if let Some(i) = sh_out.i {
-                close(got.i[p], i[p], rtol, &format!("{what} i"));
-            }
-            if let (Some(ang), Some(mag)) = (sh_out.i_angle, sh_out.i) {
-                close_angle(
-                    got.i_angle[p],
-                    ang[p],
-                    mag[p],
-                    angle_tol,
-                    &format!("{what} i_angle"),
-                );
-            }
-        }
-    }
-
-    // Lines, transformers and links share one record shape and one id space.
-    // A fully open branch yields no result, as an inactive appliance does.
-    for br_out in expected
-        .line
-        .iter()
-        .chain(&expected.transformer)
-        .chain(&expected.link)
-    {
-        let Some(got) = report.branches.iter().find(|b| b.id == br_out.id) else {
-            assert_eq!(
-                br_out.energized,
-                Some(0),
-                "{fixture}[{scenario}]: branch {} has no result but is reported energized",
-                br_out.id
-            );
-            continue;
-        };
-        if let Some(e) = br_out.energized {
-            assert_eq!(
-                got.energized,
-                e == 1,
-                "{fixture}[{scenario}] branch {} energized",
-                br_out.id
-            );
-        }
-        for p in 0..3 {
-            let what = format!("{fixture}[{scenario}] branch {} phase {p}", br_out.id);
-            if let Some(i) = br_out.i_from {
-                close(got.i_from[p], i[p], rtol, &format!("{what} i_from"));
-            }
-            if let (Some(ang), Some(mag)) = (br_out.i_from_angle, br_out.i_from) {
-                close_angle(
-                    got.i_from_angle[p],
-                    ang[p],
-                    mag[p],
-                    angle_tol,
-                    &format!("{what} i_from_angle"),
-                );
-            }
-            if let Some(i) = br_out.i_to {
-                close(got.i_to[p], i[p], rtol, &format!("{what} i_to"));
-            }
-            if let (Some(ang), Some(mag)) = (br_out.i_to_angle, br_out.i_to) {
-                close_angle(
-                    got.i_to_angle[p],
-                    ang[p],
-                    mag[p],
-                    angle_tol,
-                    &format!("{what} i_to_angle"),
-                );
-            }
+            check(format!("{what} {} to", e.id), to, e.i_to, e.i_to_angle);
         }
     }
 }
@@ -328,8 +283,17 @@ fn run_diverging_fixture(name: &str, _why: KnownDivergence) {
 
 fn run_fixture_inner(name: &str, rtol: f64, angle_tol: f64) {
     let dir = data_dir(name);
-    let opts = ShortCircuitOptions {
-        scaling: scaling_of(&dir),
+    let check = |input: &PgmInput, expected: &PgmScOutputData, at: &str| {
+        let model = to_model(input, FREQ_HZ).unwrap_or_else(|e| panic!("{at}: {e}"));
+        let options = ShortCircuitOptions {
+            method: ShortCircuitMethod::Sources,
+            scaling: scaling_of(&dir),
+            ..Default::default()
+        };
+        let result = faults(input)
+            .and_then(|faults| model.short_circuit(&faults, options))
+            .unwrap_or_else(|e| panic!("{at}: {e}"));
+        check_scenario(&model, input, &result, expected, at, rtol, angle_tol);
     };
 
     if dir.join("update_batch.json").exists() {
@@ -349,18 +313,14 @@ fn run_fixture_inner(name: &str, rtol: f64, angle_tol: f64) {
         );
         for (i, (scenario, expected_scenario)) in scenarios.iter().zip(&expected.data).enumerate() {
             let input = common::apply_batch_scenario(&base_json, scenario);
-            let (net, report) = short_circuit_from_pgm(&input, S_BASE_VA, FREQ_HZ, opts)
-                .unwrap_or_else(|e| panic!("{name}[{i}]: {e}"));
-            check_scenario(&report, &net, expected_scenario, name, i, rtol, angle_tol);
+            check(&input, expected_scenario, &format!("{name}[{i}]"));
         }
     } else {
         let input = common::load_pgm_input(&dir.join("input.json"));
         let expected: PgmScOutput =
             serde_json::from_str(&std::fs::read_to_string(dir.join("sc_output.json")).unwrap())
                 .unwrap();
-        let (net, report) = short_circuit_from_pgm(&input, S_BASE_VA, FREQ_HZ, opts)
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
-        check_scenario(&report, &net, &expected.data, name, 0, rtol, angle_tol);
+        check(&input, &expected.data, name);
     }
 }
 

@@ -13,12 +13,12 @@ use num_complex::Complex;
 
 use super::ScNetwork3Ph;
 use crate::network::{
-    build_ybus_3ph, connected_components, line3ph_blocks, seq_to_phase_shunt, stamp_shunts_3ph,
+    build_ybus_3ph, connected_components, seq_to_phase_shunt, stamp_shunts_3ph,
     stamp_transformers_3ph, transformer3ph_blocks,
 };
 use gridoxide_sparse::sparse;
 
-use super::{Fault, FaultAdmittance, FaultType, PHASE_ANG, ShortCircuitOptions, c_factor};
+use super::{Fault, FaultAdmittance, FaultType, PHASE_ANG, VoltageScaling, c_factor};
 
 const ZERO: Complex<f64> = Complex::new(0.0, 0.0);
 
@@ -33,10 +33,6 @@ pub enum ShortCircuitError {
     /// not a well-posed single linear system. Several faults of the *same*
     /// type, at the same or different buses, are fine.
     MixedFaultTypes,
-    /// A `fault` names a `fault_object` that is not a node in this document.
-    UnknownFaultObject(u64),
-    UnknownFaultType(i8),
-    UnknownFaultPhase(i8),
     /// The assembled system has no unique solution. In the phase domain the
     /// usual cause is a network with no path to ground — see the module docs.
     Singular,
@@ -49,11 +45,6 @@ impl std::fmt::Display for ShortCircuitError {
                 f,
                 "all faults in one short-circuit calculation must share a fault type and phase"
             ),
-            Self::UnknownFaultObject(id) => {
-                write!(f, "fault_object {id} is not a node in this document")
-            }
-            Self::UnknownFaultType(c) => write!(f, "unknown fault_type {c}"),
-            Self::UnknownFaultPhase(c) => write!(f, "unknown fault_phase {c}"),
             Self::Singular => write!(
                 f,
                 "the short-circuit system is singular — in the phase domain this usually \
@@ -65,78 +56,22 @@ impl std::fmt::Display for ShortCircuitError {
 
 impl std::error::Error for ShortCircuitError {}
 
-/// One node's short-circuit voltages.
-#[derive(Clone, Debug)]
-pub struct NodeResult {
-    /// Per-phase voltage magnitude, per unit.
-    pub u_pu: [f64; 3],
-    /// Per-phase voltage angle, radians.
-    pub u_angle: [f64; 3],
-    /// Per-phase voltage magnitude in volts, **line-to-neutral** — the
-    /// asymmetric convention, `u_pu · u_rated / √3`.
-    pub u: [f64; 3],
-    /// Whether this node has a path to any active source.
-    pub energized: bool,
-}
-
-/// One fault's current.
-#[derive(Clone, Debug)]
-pub struct FaultResult {
-    pub id: u64,
-    /// Per-phase fault-current magnitude, amperes.
-    pub i_f: [f64; 3],
-    /// Per-phase fault-current angle, radians.
-    pub i_f_angle: [f64; 3],
-}
-
-/// One branch's terminal currents.
-#[derive(Clone, Debug)]
-pub struct BranchResult {
-    /// The PGM `line`, `transformer` or `link` id.
-    pub id: u64,
-    /// Whether a closed terminal connects the branch to an energized node —
-    /// power-grid-model's definition, under which a de-energized branch still
-    /// has a record, with zero currents.
-    pub energized: bool,
-    pub i_from: [f64; 3],
-    pub i_from_angle: [f64; 3],
-    pub i_to: [f64; 3],
-    pub i_to_angle: [f64; 3],
-}
-
-/// One source's current contribution.
-#[derive(Clone, Debug)]
-pub struct SourceResult {
-    pub id: u64,
-    pub i: [f64; 3],
-    pub i_angle: [f64; 3],
-}
-
-/// One active shunt's current, flowing from its node into the shunt.
-#[derive(Clone, Debug)]
-pub struct ShuntResult {
-    pub id: u64,
-    pub i: [f64; 3],
-    pub i_angle: [f64; 3],
-}
-
-/// Everything a short-circuit calculation produces.
+/// Everything a short-circuit calculation produces, by phase. Currents are in
+/// amperes.
 #[derive(Clone, Debug)]
 pub struct ShortCircuitReport {
-    /// Indexed by physical node.
-    pub nodes: Vec<NodeResult>,
-    /// In the order the faults were supplied.
-    pub faults: Vec<FaultResult>,
-    /// Lines first, then transformers, then links — the flat order of
-    /// [`ScNetwork3Ph::branch_ids`]. Fully open branches are absent.
-    pub branches: Vec<BranchResult>,
-    pub sources: Vec<SourceResult>,
-    /// Active shunts only, in the order of [`ScNetwork3Ph::shunt_ids`].
-    pub shunts: Vec<ShuntResult>,
-    /// Complex per-phase node voltages, per unit, kept so callers can derive
-    /// their own quantities (and so [`super::fortescue`] can project them)
-    /// without re-deriving them from magnitude and angle.
-    pub u_bus: Vec<[Complex<f64>; 3]>,
+    /// Per node, its voltages, per unit.
+    pub voltages: Vec<[Complex<f64>; 3]>,
+    /// Per node, whether it has a path to any source.
+    pub energized: Vec<bool>,
+    /// Into each fault, in the order the faults were supplied.
+    pub faults: Vec<[Complex<f64>; 3]>,
+    /// Into each branch at its `from` and at its `to` end.
+    pub branches: Vec<[[Complex<f64>; 3]; 2]>,
+    /// What each source feeds into its node.
+    pub sources: Vec<[Complex<f64>; 3]>,
+    /// What each shunt draws from its node.
+    pub shunts: Vec<[Complex<f64>; 3]>,
 }
 
 /// Runs a short-circuit calculation.
@@ -146,7 +81,7 @@ pub struct ShortCircuitReport {
 pub fn short_circuit(
     net: &ScNetwork3Ph,
     faults: &[Fault],
-    opts: ShortCircuitOptions,
+    scaling: VoltageScaling,
 ) -> Result<ShortCircuitReport, ShortCircuitError> {
     check_faults_agree(faults)?;
 
@@ -157,8 +92,8 @@ pub fn short_circuit(
     // The passive network first, reusing the same Y-bus builders the
     // asymmetric power flow uses — a short circuit sees the same lines,
     // transformers and shunts, which is the whole reason this is cheap.
-    let mut ybus = build_ybus_3ph(n, &net.lines);
-    stamp_transformers_3ph(&mut ybus, &net.transformers);
+    let mut ybus = build_ybus_3ph(n, &[]);
+    stamp_transformers_3ph(&mut ybus, &net.branches);
     stamp_shunts_3ph(&mut ybus, &net.shunts);
     let mut entries = ybus.into_entries();
     let mut rhs = vec![ZERO; dim];
@@ -185,8 +120,8 @@ pub fn short_circuit(
             // result from the operating point. Every reference fixture has
             // `u_ref = 1.0`, so this distinction is invisible to them and
             // shows up only on real data — see this module's tests.
-            let c = c_factor(src.u_rated, opts.scaling);
-            [0, 1, 2].map(|p| Complex::from_polar(c, src.u_ref_angle + PHASE_ANG[p]))
+            let c = c_factor(net.u_rated[src.node], scaling);
+            [0, 1, 2].map(|p| Complex::from_polar(c, src.angle + PHASE_ANG[p]))
         })
         .collect();
 
@@ -222,19 +157,18 @@ pub fn short_circuit(
     let mut bolted_count: HashMap<usize, usize> = HashMap::new();
 
     for (&bus, fault_idx) in &faults_by_bus {
-        for &i in fault_idx {
-            let f = &faults[i];
-            match f.y_fault {
-                FaultAdmittance::Bolted => {
-                    *bolted_count.entry(bus).or_insert(0) += 1;
-                    stamp_bolted(&mut entries, &mut rhs, bus, f);
-                    // Once a bus is dead-shorted there is nothing further to
-                    // stamp there — every other fault on it is bypassed.
-                    break;
-                }
-                FaultAdmittance::Finite(y) => {
-                    stamp_finite(&mut entries, &mut rhs, bus, f, y);
-                }
+        let bolted = |i: &&usize| faults[**i].y_fault == FaultAdmittance::Bolted;
+        let n_bolted = fault_idx.iter().filter(bolted).count();
+        bolted_count.insert(bus, n_bolted);
+        // One bolted fault dead-shorts the bus: there is nothing further to
+        // stamp there, as every other fault on it is bypassed.
+        if let Some(&i) = fault_idx.iter().find(bolted) {
+            stamp_bolted(&mut entries, &mut rhs, bus, &faults[i]);
+            continue;
+        }
+        for (k, &i) in fault_idx.iter().enumerate() {
+            if let FaultAdmittance::Finite(y) = faults[i].y_fault {
+                stamp_finite(&mut entries, &mut rhs, bus, &faults[i], y, k > 0);
             }
         }
     }
@@ -305,7 +239,7 @@ pub fn short_circuit(
         &source_y,
         &source_emf,
         u_bus,
-        &energized,
+        energized,
     ))
 }
 
@@ -397,13 +331,15 @@ fn stamp_bolted(
 
 /// Stamps a fault through a finite admittance. Except for the two-phase-to-
 /// ground case these are pure diagonal-block additions — the fault is just
-/// another admittance to ground.
+/// another admittance to ground. `again` is for another one on the same bus,
+/// whose phases a two-phase-to-ground fault has tied already.
 fn stamp_finite(
     entries: &mut Vec<(usize, usize, Complex<f64>)>,
     rhs: &mut [Complex<f64>],
     bus: usize,
     f: &Fault,
     y: Complex<f64>,
+    again: bool,
 ) {
     let (p1, p2) = f.fault_phase.indices();
     match f.fault_type {
@@ -428,11 +364,14 @@ fn stamp_finite(
             // (the fold) *and* the pair is tied to ground through `y` — so
             // this one needs the column surgery even with finite impedance.
             let (p1, p2) = two_phase_indices(p1, p2);
+            // Column p1 is *not* zeroed, so this is a genuine addition.
+            entries.push((3 * bus + p2, 3 * bus + p1, y));
+            if again {
+                return;
+            }
             fold_column(entries, 3 * bus + p1, 3 * bus + p2);
             entries.push((3 * bus + p1, 3 * bus + p2, -Complex::new(1.0, 0.0)));
             entries.push((3 * bus + p2, 3 * bus + p2, Complex::new(1.0, 0.0)));
-            // Column p1 was *not* zeroed, so this is a genuine addition.
-            entries.push((3 * bus + p2, 3 * bus + p1, y));
             let carried = rhs[3 * bus + p1];
             rhs[3 * bus + p2] += carried;
             rhs[3 * bus + p1] = ZERO;
@@ -528,7 +467,7 @@ fn resolve_fault_currents(
                         }
                         FaultType::TwoPhaseToGround => {
                             let (p1, p2) = two_phase_indices(p1, p2);
-                            i_f[p1] = -subtotal[p2];
+                            i_f[p1] = -subtotal[p2] / fault_idx.len() as f64;
                             i_f[p2] = -i_f[p1] + y * subtotal[p1];
                             u_bus[bus][p2] = u_bus[bus][p1];
                         }
@@ -537,23 +476,21 @@ fn resolve_fault_currents(
             }
         }
 
-        // Source currents at this bus, read against the *restored* voltages.
-        let mut i_source_bus = [ZERO; 3];
+        // What the sources here inject. A fault's stamping took it out of the
+        // right-hand side of the row its current is solved in, so it is added
+        // back below. Their response to the bus's own voltages is not: it is
+        // in the matrix, and so in that current already.
         let mut i_source_inject = [ZERO; 3];
         for (s, src) in net.sources.iter().enumerate() {
             if src.node != bus {
                 continue;
             }
-            let (inject, out) = source_currents(&source_y[s], &source_emf[s], &u_bus[bus]);
+            let (inject, _) = source_currents(&source_y[s], &source_emf[s], &u_bus[bus]);
             for p in 0..3 {
-                i_source_bus[p] += out[p];
                 i_source_inject[p] += inject[p];
             }
         }
 
-        // A source sitting on the faulted bus feeds the fault directly,
-        // without passing through any branch — so its contribution never
-        // appeared in the solve above and has to be added back here.
         for &i in fault_idx {
             let f = &faults[i];
             let (p1, p2) = f.fault_phase.indices();
@@ -562,12 +499,12 @@ fn resolve_fault_currents(
                 FaultAdmittance::Bolted => match f.fault_type {
                     FaultType::ThreePhase => {
                         for p in 0..3 {
-                            i_f[p] += i_source_bus[p] / split;
+                            i_f[p] += i_source_inject[p] / split;
                         }
                     }
                     FaultType::SinglePhaseToGround => {
                         let p1 = p1.unwrap();
-                        i_f[p1] += i_source_bus[p1] / split;
+                        i_f[p1] += i_source_inject[p1] / split;
                     }
                     FaultType::TwoPhase => {
                         let (p1, p2) = two_phase_indices(p1, p2);
@@ -576,8 +513,8 @@ fn resolve_fault_currents(
                     }
                     FaultType::TwoPhaseToGround => {
                         let (p1, p2) = two_phase_indices(p1, p2);
-                        i_f[p1] += i_source_bus[p1];
-                        i_f[p2] += i_source_bus[p2];
+                        i_f[p1] += i_source_inject[p1] / split;
+                        i_f[p2] += i_source_inject[p2] / split;
                     }
                 },
                 FaultAdmittance::Finite(_) => {
@@ -619,154 +556,64 @@ fn assemble_report(
     fault_current: &[[Complex<f64>; 3]],
     source_y: &[[[Complex<f64>; 3]; 3]],
     source_emf: &[[Complex<f64>; 3]],
-    u_bus: Vec<[Complex<f64>; 3]>,
-    energized: &[bool],
+    voltages: Vec<[Complex<f64>; 3]>,
+    energized: Vec<bool>,
 ) -> ShortCircuitReport {
-    let sqrt3 = 3.0_f64.sqrt();
+    // Per-unit currents become amperes against their own node's base. The
+    // asymmetric base power is `s_base/3` against a line-to-neutral voltage
+    // base of `u_rated/√3`, which is the same as `s_base/(√3·u_rated)`.
+    let amps = |node: usize, i: [Complex<f64>; 3]| {
+        i.map(|i| i * net.s_base_va / (3.0_f64.sqrt() * net.u_rated[node]))
+    };
+    let times = |y: &[[Complex<f64>; 3]; 3], node: usize| {
+        [0, 1, 2].map(|p| -> Complex<f64> { (0..3).map(|q| y[p][q] * voltages[node][q]).sum() })
+    };
 
-    let nodes = (0..net.n_nodes)
-        .map(|k| {
-            let u_rated = net.u_rated[k];
-            NodeResult {
-                u_pu: [0, 1, 2].map(|p| u_bus[k][p].norm()),
-                u_angle: [0, 1, 2].map(|p| u_bus[k][p].arg()),
-                u: [0, 1, 2].map(|p| u_bus[k][p].norm() * u_rated / sqrt3),
-                energized: energized[k],
-            }
-        })
-        .collect();
-
-    // Per-unit currents become amperes against the faulted node's own base.
-    // The asymmetric base power is `s_base/3` against a line-to-neutral
-    // voltage base of `u_rated/√3`, which is the same as `s_base/(√3·u_rated)`.
-    let i_base = |u_rated: f64| net.s_base_va / (sqrt3 * u_rated);
-
-    let fault_results = faults
+    let faults = faults
         .iter()
         .zip(fault_current)
-        .map(|(f, i)| {
-            let base = i_base(net.u_rated[f.bus]);
-            FaultResult {
-                id: f.id,
-                i_f: [0, 1, 2].map(|p| i[p].norm() * base),
-                i_f_angle: [0, 1, 2].map(|p| i[p].arg()),
-            }
-        })
+        .map(|(f, &i)| amps(f.bus, i))
         .collect();
-
     let sources = net
         .sources
         .iter()
-        .enumerate()
-        .map(|(s, src)| {
-            let (_, out) = source_currents(&source_y[s], &source_emf[s], &u_bus[src.node]);
-            let base = i_base(src.u_rated);
-            SourceResult {
-                id: src.id,
-                i: [0, 1, 2].map(|p| out[p].norm() * base),
-                i_angle: [0, 1, 2].map(|p| out[p].arg()),
-            }
+        .zip(source_y.iter().zip(source_emf))
+        .map(|(src, (y, emf))| amps(src.node, source_currents(y, emf, &voltages[src.node]).1))
+        .collect();
+    let branches = net
+        .branches
+        .iter()
+        .map(|b| {
+            let [ff, ft, tf, tt] = transformer3ph_blocks(b);
+            let sum =
+                |own: [Complex<f64>; 3], far: [Complex<f64>; 3]| [0, 1, 2].map(|p| own[p] + far[p]);
+            [
+                amps(b.from, sum(times(&ff, b.from), times(&ft, b.to))),
+                amps(b.to, sum(times(&tf, b.from), times(&tt, b.to))),
+            ]
         })
         .collect();
-
-    let branches = branch_currents(net, &u_bus, energized, sqrt3);
-
-    // power-grid-model reports the current *into* the shunt, `Y·u` — its
-    // solver computes the injection `-Y·u` and flips it back on output.
     let shunts = net
         .shunts
         .iter()
-        .zip(&net.shunt_ids)
-        .map(|(sh, &id)| {
-            let y = seq_to_phase_shunt(sh.y1, sh.y0);
-            let u = &u_bus[sh.at];
-            let i: [Complex<f64>; 3] = [0, 1, 2].map(|p| (0..3).map(|q| y[p][q] * u[q]).sum());
-            let base = i_base(net.u_rated[sh.at]);
-            ShuntResult {
-                id,
-                i: [0, 1, 2].map(|p| i[p].norm() * base),
-                i_angle: [0, 1, 2].map(|p| i[p].arg()),
-            }
-        })
+        .map(|sh| amps(sh.at, times(&seq_to_phase_shunt(sh.y1, sh.y0), sh.at)))
         .collect();
 
     ShortCircuitReport {
-        nodes,
-        faults: fault_results,
+        voltages,
+        energized,
+        faults,
         branches,
         sources,
         shunts,
-        u_bus,
     }
-}
-
-/// Terminal currents for every branch, in [`ScNetwork3Ph::branch_ids`] order.
-fn branch_currents(
-    net: &ScNetwork3Ph,
-    u_bus: &[[Complex<f64>; 3]],
-    energized: &[bool],
-    sqrt3: f64,
-) -> Vec<BranchResult> {
-    let mut out = Vec::with_capacity(net.lines.len() + net.transformers.len());
-
-    let push = |from: usize,
-                to: usize,
-                blocks: [[[Complex<f64>; 3]; 3]; 4],
-                out: &mut Vec<BranchResult>| {
-        let id = net.branch_ids[out.len()];
-        let [from_closed, to_closed] = net.branch_closed[out.len()];
-        let [yff, yft, ytf, ytt] = blocks;
-        let mut i_from = [ZERO; 3];
-        let mut i_to = [ZERO; 3];
-        for p in 0..3 {
-            for q in 0..3 {
-                i_from[p] += yff[p][q] * u_bus[from][q] + yft[p][q] * u_bus[to][q];
-                i_to[p] += ytf[p][q] * u_bus[from][q] + ytt[p][q] * u_bus[to][q];
-            }
-        }
-        // A self-loop puts its whole shunt on the `from` block. That is right
-        // for the Y-bus either way, but a line genuinely wired into itself with
-        // both terminals closed carries no series current (both ends sit at one
-        // voltage), so each terminal draws half the shunt current — which is
-        // what power-grid-model reports.
-        if from == to && from_closed && to_closed {
-            i_from = i_from.map(|i| i / 2.0);
-            i_to = i_from;
-        }
-        // Each terminal is referred to its own node's base.
-        let base_from = net.s_base_va / (sqrt3 * net.u_rated[from]);
-        let base_to = net.s_base_va / (sqrt3 * net.u_rated[to]);
-        let mut r = BranchResult {
-            id,
-            energized: (from_closed && energized[from]) || (to_closed && energized[to]),
-            i_from: [0, 1, 2].map(|p| i_from[p].norm() * base_from),
-            i_from_angle: [0, 1, 2].map(|p| i_from[p].arg()),
-            i_to: [0, 1, 2].map(|p| i_to[p].norm() * base_to),
-            i_to_angle: [0, 1, 2].map(|p| i_to[p].arg()),
-        };
-        // A half-open line's self-loop carries its current at `from`, but
-        // power-grid-model reports it at whichever terminal is the live one.
-        if from == to && !from_closed {
-            std::mem::swap(&mut r.i_from, &mut r.i_to);
-            std::mem::swap(&mut r.i_from_angle, &mut r.i_to_angle);
-        }
-        out.push(r);
-    };
-
-    for ln in &net.lines {
-        push(ln.from, ln.to, line3ph_blocks(ln), &mut out);
-    }
-    for t in &net.transformers {
-        push(t.from, t.to, transformer3ph_blocks(t), &mut out);
-    }
-    out
 }
 
 /// Which nodes have a path to an active source, over the passive network's own
 /// connectivity.
 fn energized_nodes(net: &ScNetwork3Ph) -> Vec<bool> {
-    let mut ybus = build_ybus_3ph(net.n_nodes, &net.lines);
-    stamp_transformers_3ph(&mut ybus, &net.transformers);
+    let mut ybus = build_ybus_3ph(net.n_nodes, &[]);
+    stamp_transformers_3ph(&mut ybus, &net.branches);
     let finished = ybus.finish();
     let components = connected_components(&finished);
 

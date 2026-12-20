@@ -31,7 +31,6 @@ pub mod dynamics;
 pub mod gridox;
 mod limits;
 pub mod model;
-pub mod sc;
 pub mod se;
 
 /// Loads and merges a set of CGMES profile files (e.g. EQ, SSH, TP, SV) into

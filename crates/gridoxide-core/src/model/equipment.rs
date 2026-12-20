@@ -185,6 +185,9 @@ pub struct Line {
     #[serde(default)]
     pub b: f64,
     pub zero: Option<ZeroSequence>,
+    /// The conductor's temperature at the end of a short circuit, °C. Its resistance then is what the
+    /// smallest short-circuit current meets. `None`: as at 20 °C.
+    pub end_temperature: Option<f64>,
     /// Apparent power allowed at either end, MVA.
     pub rating_mva: Option<f64>,
     /// Current allowed at each end for good, A. Where `rating_mva` is given too, both hold.
@@ -287,6 +290,9 @@ pub struct TapChanger {
     /// `step_kv` is not read then.
     pub table: Option<Vec<TapStep>>,
     pub control: Option<TapControl>,
+    /// Whether it moves under load, which a short circuit's correction factor depends on.
+    #[serde(default)]
+    pub on_load: bool,
 }
 
 impl TapChanger {
@@ -337,8 +343,24 @@ pub struct Transformer {
     /// How far the voltage at `from` leads the one at `to`, degrees.
     #[serde(default)]
     pub shift: f64,
+    /// Hours of the vector group that `shift` leaves out, each 30° that `from` leads. Data for balanced
+    /// analyses often leaves them out, as they turn a whole voltage level alike, and so a balanced
+    /// power flow does too. The phases of an unbalanced one do not come out right without them.
+    #[serde(default)]
+    pub clock: i32,
     pub tap: Option<TapChanger>,
     pub windings: Option<[Winding; 2]>,
+    /// Resistance and reactance in the zero sequence, ohm, seen from the `to` side. `None`: as in the
+    /// positive one.
+    pub zero: Option<[f64; 2]>,
+    /// Resistance and reactance between each winding's neutral and earth, ohm, where it is grounded.
+    #[serde(default)]
+    pub neutral: [[f64; 2]; 2],
+    pub rated_mva: Option<f64>,
+    /// Whether it and the generator at its lower voltage are one power station unit, which a short
+    /// circuit corrects together.
+    #[serde(default)]
+    pub generator_unit: bool,
     /// Apparent power allowed at either end, MVA.
     pub rating_mva: Option<f64>,
     /// Current allowed at each end for good, A. Where `rating_mva` is given too, both hold.
@@ -371,10 +393,21 @@ pub struct Transformer3 {
     /// How far the first winding's voltage leads the second's and the third's, degrees.
     #[serde(default)]
     pub shift: [f64; 2],
+    /// Hours of the vector group that `shift` leaves out: see [`Transformer::clock`].
+    #[serde(default)]
+    pub clock: [i32; 2],
     /// At most one per winding.
     #[serde(default)]
     pub taps: Vec<TapChanger>,
     pub windings: Option<[Winding; 3]>,
+    /// Resistance and reactance of each winding in the zero sequence, ohm, seen from that winding.
+    /// `None`: as in the positive one.
+    pub zero: Option<[[f64; 2]; 3]>,
+    /// Resistance and reactance between each winding's neutral and earth, ohm, where it is grounded.
+    #[serde(default)]
+    pub neutral: [[f64; 2]; 3],
+    #[serde(default)]
+    pub rated_mva: [Option<f64>; 3],
     /// Current allowed at each winding for good, A.
     #[serde(default)]
     pub rating_a: [Option<f64>; 3],
@@ -399,6 +432,74 @@ pub struct Load {
     /// What stays constant when the voltage is not nominal.
     #[serde(default = "constant_power")]
     pub kind: ZipKind,
+    /// What it feeds into a short circuit, as a motor does. `None`: nothing.
+    pub infeed: Option<Infeed>,
+}
+
+/// What a machine, or the grid beyond the model, feeds into a short circuit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Infeed {
+    SynchronousMachine {
+        rated_mva: f64,
+        /// The saturated subtransient reactance, per unit of its rating.
+        x: f64,
+        /// Armature resistance, ohm. `None`: the share of the reactance the standard gives.
+        r: Option<f64>,
+        /// `None`: its node's nominal voltage.
+        rated_kv: Option<f64>,
+        power_factor: Option<f64>,
+        /// How far above its rated voltage it runs for good, %.
+        #[serde(default)]
+        voltage_range: f64,
+        /// Resistance and reactance in the negative sequence, per unit. `None`: as in the positive one.
+        negative: Option<[f64; 2]>,
+        /// Resistance and reactance in the zero sequence, per unit. `None`: its star point is not
+        /// earthed.
+        zero: Option<[f64; 2]>,
+        /// Resistance and reactance between its star point and earth, ohm.
+        #[serde(default)]
+        neutral: [f64; 2],
+    },
+    AsynchronousMachine {
+        rated_mva: f64,
+        /// `None`: its node's nominal voltage.
+        rated_kv: Option<f64>,
+        /// The current with a locked rotor over the rated one.
+        locked_rotor_current: Option<f64>,
+        /// Resistance over reactance with a locked rotor.
+        r_over_x: Option<f64>,
+        /// Mechanical power, MW.
+        rated_mw: Option<f64>,
+        pole_pairs: Option<f64>,
+    },
+    /// A grid, by the current it feeds into a short circuit at its node.
+    Network {
+        max: Option<InfeedLevel>,
+        /// For the smallest short-circuit currents. `None`: `max`.
+        min: Option<InfeedLevel>,
+        /// The voltage factor `max` was found with. `None`: 1.1.
+        voltage_factor: Option<f64>,
+    },
+    /// A source behind this resistance and reactance, ohm.
+    Impedance {
+        positive: [f64; 2],
+        /// `None`: as in the positive one.
+        negative: Option<[f64; 2]>,
+        /// `None`: no path to earth.
+        zero: Option<[f64; 2]>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InfeedLevel {
+    /// The initial symmetrical short-circuit current, A.
+    pub current: f64,
+    pub r_over_x: Option<f64>,
+    /// `None`: no path to earth.
+    pub z0_over_z1: Option<f64>,
+    pub r0_over_x0: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -426,6 +527,8 @@ pub struct Generator {
     /// What stays constant when the voltage is not nominal.
     #[serde(default = "constant_power")]
     pub kind: ZipKind,
+    /// What it feeds into a short circuit. `None`: not known, so nothing, which the result says.
+    pub infeed: Option<Infeed>,
 }
 
 /// The grid beyond the model: a fixed voltage, behind an impedance where its short-circuit power is

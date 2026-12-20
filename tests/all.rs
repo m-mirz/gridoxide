@@ -217,6 +217,8 @@ mod matpower_test;
 mod matpower_via_cgmes_test;
 #[path = "measurement_residual_test.rs"]
 mod measurement_residual_test;
+#[path = "model_short_circuit_test.rs"]
+mod model_short_circuit_test;
 #[cfg(all(feature = "matpower", feature = "opf"))]
 #[path = "model_test.rs"]
 mod model_test;

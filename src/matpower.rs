@@ -687,22 +687,13 @@ pub fn to_model(case: &MatpowerCase) -> Result<crate::model::Model, MatpowerErro
             transformers.insert(
                 id,
                 crate::model::Transformer {
-                    name: None,
-                    from,
-                    to,
                     in_service,
-                    rated_kv: [kv_from * ratio, kv_to],
-                    r,
-                    x,
-                    g: 0.0,
                     b,
                     shift: br[SHIFT],
-                    tap: None,
-                    windings: None,
                     rating_mva,
-                    rating_a: [None; 2],
                     angle_min,
                     angle_max,
+                    ..crate::model::Transformer::new(from, to, [kv_from * ratio, kv_to], r, x)
                 },
             );
         }

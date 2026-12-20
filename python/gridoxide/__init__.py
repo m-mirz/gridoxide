@@ -1,7 +1,7 @@
 """gridoxide: AC power flow analysis (Newton-Raphson) — Python bindings.
 
 `Model`, `CompiledModel`, `StateEstimationModel`, `AcSensitivityModel`,
-`short_circuit`, `continuation` and `dynamics` are implemented in Rust
+`continuation` and `dynamics` are implemented in Rust
 (`src/python.rs`) and built as the
 private `_gridoxide` compiled extension alongside this package (see
 `pyproject.toml`'s `python-source`/`module-name`), re-exported here so
@@ -20,7 +20,6 @@ from ._gridoxide import (
     Model,
     StateEstimationModel,
     continuation,
-    short_circuit,
 )
 
 __all__ = [
@@ -31,7 +30,6 @@ __all__ = [
     "Model",
     "StateEstimationModel",
     "continuation",
-    "short_circuit",
 ]
 
 # CGMES input needs the `cgmes` feature, which the published wheels carry from the

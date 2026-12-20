@@ -341,22 +341,12 @@ fn small() -> Model {
     model.transformers.insert(
         "t",
         Transformer {
-            name: None,
-            from: "hv".into(),
-            to: "mv".into(),
             in_service: true.into(),
-            rated_kv: [110.0, 10.5],
-            r: 0.02,
-            x: 0.5,
             g: 1e-5,
             b: -1e-4,
             shift: 150.0,
-            tap: None,
             windings: Some([Winding::Delta, Winding::WyeGrounded]),
-            rating_mva: None,
-            rating_a: [None; 2],
-            angle_min: None,
-            angle_max: None,
+            ..Transformer::new("hv", "mv", [110.0, 10.5], 0.02, 0.5)
         },
     );
     for (id, to) in [("l1", "far"), ("l2", "spare")] {
@@ -613,24 +603,11 @@ fn a_tap_table_is_equal_steps_written_out() {
         step_kv: 1.1,
         table: None,
         control: None,
+        on_load: false,
     };
     let transformer = |tap: TapChanger| Transformer {
-        name: None,
-        from: "a".into(),
-        to: "b".into(),
-        in_service: Ends::default(),
-        rated_kv: [110.0, 20.0],
-        r: 0.05,
-        x: 1.2,
-        g: 0.0,
-        b: 0.0,
-        shift: 0.0,
         tap: Some(tap),
-        windings: None,
-        rating_mva: None,
-        rating_a: [None; 2],
-        angle_min: None,
-        angle_max: None,
+        ..Transformer::new("a", "b", [110.0, 20.0], 0.05, 1.2)
     };
     let mut kv = |tap: TapChanger| {
         model.transformers.insert("t", transformer(tap));
@@ -691,22 +668,20 @@ fn three_windings(position: i32) -> Model {
         step_kv: 0.25,
         table: None,
         control: None,
+        on_load: false,
     };
     model.transformers3.insert(
         "t",
         Transformer3 {
-            name: None,
-            nodes: ["a".into(), "b".into(), "c".into()],
-            in_service: Ends::default(),
-            rated_kv: [110.0, 20.0, 10.0],
-            r: [0.3, 0.02, 0.01],
-            x: [12.0, 0.2, 0.1],
             g: [1e-6, 0.0, 0.0],
             b: [-1e-5, -1e-4, 0.0],
-            shift: [0.0, 0.0],
             taps: vec![tap],
-            windings: None,
-            rating_a: [None; 3],
+            ..Transformer3::new(
+                ["a".into(), "b".into(), "c".into()],
+                [110.0, 20.0, 10.0],
+                [0.3, 0.02, 0.01],
+                [12.0, 0.2, 0.1],
+            )
         },
     );
     model
@@ -792,16 +767,6 @@ fn a_phase_shifter_holds_the_power_into_a_line() {
         enabled: true,
     };
     let shifter = |control| Transformer {
-        name: None,
-        from: "a".into(),
-        to: "m".into(),
-        in_service: Ends::default(),
-        rated_kv: [220.0, 220.0],
-        r: 0.1,
-        x: 10.0,
-        g: 0.0,
-        b: 0.0,
-        shift: 0.0,
         tap: Some(TapChanger {
             winding: 1,
             position: 0,
@@ -811,12 +776,9 @@ fn a_phase_shifter_holds_the_power_into_a_line() {
             step_kv: 0.0,
             table: Some((-15..=15).map(row).collect()),
             control: Some(control),
+            on_load: false,
         }),
-        windings: None,
-        rating_mva: None,
-        rating_a: [None; 2],
-        angle_min: None,
-        angle_max: None,
+        ..Transformer::new("a", "m", [220.0, 220.0], 0.1, 10.0)
     };
     let mut solve = |branch: &str, end| {
         (model.transformers).insert("shifter", shifter(control(branch, end)));
@@ -1471,20 +1433,12 @@ fn a_transformer_with_three_windings_is_inside_its_area() {
         model.nodes.insert(id, node);
         model.loads.insert(id, Load::new(id, 8.0, 2.0));
     }
-    let three = Transformer3 {
-        name: None,
-        nodes: ["n1", "mv", "lv"].map(String::from),
-        in_service: Ends::default(),
-        rated_kv: [110.0, 20.0, 10.0],
-        r: [0.5, 0.02, 0.005],
-        x: [15.0, 0.5, 0.1],
-        g: [0.0; 3],
-        b: [0.0; 3],
-        shift: [0.0; 2],
-        taps: Vec::new(),
-        windings: None,
-        rating_a: [None; 3],
-    };
+    let three = Transformer3::new(
+        ["n1", "mv", "lv"].map(String::from),
+        [110.0, 20.0, 10.0],
+        [0.5, 0.02, 0.005],
+        [15.0, 0.5, 0.1],
+    );
     model.transformers3.insert("t", three);
     let result = solved(&model);
     let tie = result.lines.get("line 1").unwrap();

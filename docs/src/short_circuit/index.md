@@ -116,9 +116,9 @@ a sourceless component has no reference, and inventing one would be guessing.
 
 ## Deliberate omissions
 
-This calculation implements the voltage factor \\(c\\) and nothing else of IEC 60909's wider
+The phase-domain calculation implements the voltage factor \\(c\\) and nothing else of IEC 60909's wider
 parameterization. The standard's own method, with its correction factors, is
-[IEC 60909 from a CGMES Model](./iec_cgmes.md). Neither models:
+[The Method of IEC 60909](./iec60909.md). Neither models:
 
 - **Study type** (sub-transient / transient / steady-state) and the associated machine reactances.
   powsybl's short-circuit API models these; gridoxide does not read the machine data they need.
@@ -132,49 +132,32 @@ validate it, and this project's rule is that a number it prints is a number some
 
 ## Using it
 
-From the CLI:
+A short circuit is of a [model](../getting_started/model.md#short-circuits), whichever format it is from.
+The method is IEC 60909's unless asked otherwise: `sources` is the one described here, with each external
+grid behind its own EMF.
 
 ```bash
-gridox short-circuit network.json --scaling max
+gridox short-circuit case14.m --node "bus 4" --type single-phase-to-ground
+gridox short-circuit network.json --method sources    # the faults in the document
+gridox short-circuit cgmes_folder                     # the current of a fault at every node
 ```
-
-From Rust:
 
 ```rust
-use gridoxide::pgm::shortcircuit::short_circuit_from_pgm;
-use gridoxide::shortcircuit::{ShortCircuitOptions, VoltageScaling};
+use gridoxide::model::{Fault, ShortCircuitMethod, ShortCircuitOptions};
+use gridoxide::shortcircuit::FaultType;
 
-let opts = ShortCircuitOptions { scaling: VoltageScaling::Maximum };
-let (net, report) = short_circuit_from_pgm(&input, 1e6, 50.0, opts)?;
-for fault in &report.faults {
-    println!("fault {}: {:.1} A on phase a", fault.id, fault.i_f[0]);
-}
-for branch in &report.branches {
-    println!("branch {}: {:.1} A into its `to` end", branch.id, branch.i_to[0]);
+let options = ShortCircuitOptions { method: ShortCircuitMethod::Sources, ..Default::default() };
+let result = model.short_circuit(&[Fault::bolted("4", FaultType::TwoPhase)], options)?;
+println!("{:.1} A", result.faults[0].ik);
+for (id, [from, to]) in result.lines.iter() {
+    println!("line {id}: {:.1} A into it at its `to` end, phase b", to[1].norm());
 }
 ```
 
-From Python:
+The result has the fault's current by phase, the voltages of the nodes, the currents into each line and
+transformer at its ends, and what each source feeds in. Branch currents are what a protection study
+grades against; a fault current alone says what the fault draws, not what any particular breaker sees.
 
-```python
-import gridoxide
-
-result = gridoxide.short_circuit("network.json", scaling="max")
-for fault in result.faults:
-    print(fault.id, fault.i_f)
-for branch in result.branches:
-    print(branch.id, branch.i_from, branch.i_to)
-```
-
-The report covers five component kinds: `nodes` (voltages, and their
-symmetrical components), `faults`, `sources`, `branches` — lines, transformers
-and links alike, with per-phase currents at both terminals, each on its own
-node's base — and `shunts`. Branch currents are what a protection study grades
-against; a fault current alone says what the fault draws, not what any
-particular breaker sees. Fully open branches and inactive shunts have no
-entry, and a branch that no closed terminal connects to an energized node is
-reported de-energized, carrying zero.
-
-The fault itself is declared in the input document, as power-grid-model's `fault` component: a
-node, a fault type, an optional phase, and an optional fault impedance. **A `fault` with no
-`r_f`/`x_f` is a bolted fault** — a dead short — not one that draws no current.
+A power-grid-model document can have the faults in it, as `fault` components: a node, a fault type, an
+optional phase, and an optional fault impedance. **A `fault` with no `r_f`/`x_f` is a bolted fault**, a
+dead short, not one that draws no current.

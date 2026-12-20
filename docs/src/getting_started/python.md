@@ -25,7 +25,7 @@ package's own PyPI landing page and carries a full worked example of the PGM for
 
 `gridoxide.Model` loads a grid once, to be changed by the ids of its equipment and analysed again: see
 [The Model](./model.md). For many runs on one grid, `model.compile()` makes a `CompiledModel`, below.
-State estimation, short circuits, continuation, AC sensitivities and dynamics each still read a file of
+State estimation, continuation, AC sensitivities and dynamics each still read a file of
 their own.
 
 ## `CompiledModel`: many runs on one grid
@@ -341,33 +341,6 @@ Costs, limits and ratings are not in the PGM network document — it has nowhere
 ```bash
 python -m gridoxide.matpower case14.m case14.json    # also writes case14.opf.json
 ```
-
-### Short-circuit calculation
-
-`short_circuit` is a plain function, not a class: it is a single direct solve with nothing worth
-caching between calls, because the fault's boundary conditions change the matrix itself. The fault
-is declared in the document as power-grid-model's `fault` component. See
-[The Short-Circuit Problem](../short_circuit/index.md).
-
-```python
-result = gridoxide.short_circuit("grid.json", scaling="max")
-
-for fault in result.faults:
-    print(fault.id, fault.i_f)          # per-phase current, amperes
-
-# A two-phase fault clear of ground has no zero-sequence component at all —
-# the sharpest available check that a result is sane.
-for node in result.nodes:
-    zero, positive, negative = node.sequence
-```
-
-- `short_circuit(path, scaling="max", s_base_va=1e6, freq_hz=50.0)` — `scaling` picks the IEC 60909
-  voltage factor `c`: `"max"` for the largest current (what equipment ratings are sized against),
-  `"min"` for the smallest (the protection-sensitivity study).
-- `result.nodes` — per node: `u_pu`, `u_angle`, `u` (line-to-neutral volts), `energized`, and
-  `sequence` as `(zero, positive, negative)` magnitudes.
-- `result.faults` — per fault: `i_f`, `i_f_angle`, per phase.
-- `result.sources` — each source's contribution, `i` and `i_angle`.
 
 ### Security analysis
 

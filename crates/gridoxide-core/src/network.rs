@@ -651,6 +651,15 @@ fn zero_seq_available(this_side: u8, other_side: u8) -> bool {
     }
 }
 
+/// What a transformer's zero sequence meets beyond its positive-sequence values, per unit.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TransformerEarth {
+    /// Its series impedance. `None`: the positive sequence's, a tenth of it at a zigzag winding.
+    pub z0: Option<Complex<f64>>,
+    /// Between each grounded winding's neutral and earth, on the base of that side.
+    pub neutral: [Complex<f64>; 2],
+}
+
 /// Computes sequence-domain `(y0, y1, y2)` branch admittance parameters
 /// (each `[yff, yft, ytf, ytt]`) for a two-winding transformer, needed for
 /// asymmetric (3-phase) power flow and for short-circuit calculation.
@@ -690,11 +699,9 @@ fn zero_seq_available(this_side: u8, other_side: u8) -> bool {
 /// those two fields are left unset, since it defaults `i0_zero_sequence` to
 /// `i0` and `p0_zero_sequence` to `p0` in that case.
 ///
-/// Likewise there are no grounding-impedance fields, so `z_grounding_from =
-/// z_grounding_to = 0` throughout (PGM defaults them to zero too). That is
-/// what collapses YNyn's `z0_series` to `1/y_series` — i.e. `y0_series =
-/// y_series` — and drops the `3·z_grounding` term from the one-port cases,
-/// where it would otherwise sit in series with `1/y0`.
+/// Likewise there are no grounding-impedance fields there. What `earth` says
+/// is for data that has them: its default is PGM's, solidly grounded neutrals
+/// and a zero-sequence series impedance like the positive one.
 pub fn transformer_seq_params(
     y_series: Complex<f64>,
     y_shunt: Complex<f64>,
@@ -707,6 +714,7 @@ pub fn transformer_seq_params(
     uk: f64,
     s_base_va: f64,
     clock: i32,
+    earth: TransformerEarth,
 ) -> ([Complex<f64>; 4], [Complex<f64>; 4], [Complex<f64>; 4]) {
     let zero = Complex::new(0.0, 0.0);
     let y1 = branch_calc_param(y_series, y_shunt, tap, from_status, to_status);
@@ -717,38 +725,42 @@ pub fn transformer_seq_params(
     // magnetizing fields are unset, which is the only case gridoxide models.
     let y0_shunt = y_shunt;
 
+    let y0_own = earth.z0.map_or(y_series, |z| 1.0 / z);
+    // The neutral's impedance carries three times the zero-sequence current.
+    let (earth_from, earth_to) = (3.0 * earth.neutral[0] / (k * k), 3.0 * earth.neutral[1]);
+    let behind = |y: Complex<f64>, z: Complex<f64>| if z == zero { y } else { y / (1.0 + y * z) };
+
     let mut y0 = [zero; 4];
     if winding_from == WYE_N && winding_to == WYE_N {
-        // YNyn. With both grounding impedances zero, `z0_series` collapses to
-        // `1/y_series`, so `y0_series` is just `y_series`.
         let phase_shift_0 = if matches!(clock, 2 | 6 | 10) {
             std::f64::consts::PI
         } else {
             0.0
         };
         let tap0 = Complex::from_polar(k, phase_shift_0);
-        y0 = branch_calc_param(y_series, y0_shunt, tap0, from_status, to_status);
+        let y = behind(y0_own, earth_from + earth_to);
+        y0 = branch_calc_param(y, y0_shunt, tap0, from_status, to_status);
     } else if winding_from == WYE_N && from_status == 1 {
         // YN*: ground path via the magnetizing branch, plus one via zk when
         // the other side is delta.
         let mut y = y0_shunt;
         if winding_to == DELTA {
-            y += y_series;
+            y += y0_own;
         }
         // Guarded exactly as PGM guards it: with no magnetizing branch and no
         // delta on the far side there is no zero-sequence path at all, and
         // `1/y` would be a division by zero rather than the zero it means.
         if y != zero {
-            y0[0] = y / (k * k);
+            y0[0] = behind(y, earth_from) / (k * k);
         }
     } else if winding_to == WYE_N && to_status == 1 {
         // *yn — the mirror of the above. Dyn lands here.
         let mut y = y0_shunt;
         if winding_from == DELTA {
-            y += y_series;
+            y += y0_own;
         }
         if y != zero {
-            y0[3] = y;
+            y0[3] = behind(y, earth_to);
         }
     }
 
@@ -756,11 +768,12 @@ pub fn transformer_seq_params(
     // it — PGM writes these as separate `if`s, not `else if`s. A zigzag_n
     // winding's zero-sequence series impedance is approximated as 10% of its
     // positive-sequence value, so its admittance is 10x.
+    let zigzag = earth.z0.map_or(y_series * 10.0, |z| 1.0 / z);
     if winding_from == ZIGZAG_N && from_status == 1 {
-        y0[0] = y_series * 10.0 / (k * k);
+        y0[0] = behind(zigzag, earth_from) / (k * k);
     }
     if winding_to == ZIGZAG_N && to_status == 1 {
-        y0[3] = y_series * 10.0;
+        y0[3] = behind(zigzag, earth_to);
     }
 
     let low_susceptance = -1e-8 * sn / s_base_va / uk;
@@ -1169,6 +1182,7 @@ mod tests {
             0.05,
             1e6,
             clock,
+            TransformerEarth::default(),
         );
         y0
     }
@@ -1288,7 +1302,18 @@ mod tests {
     fn an_open_terminal_contributes_no_zero_sequence_term() {
         let (y_series, y_shunt, tap) = seq_fixture();
         let (y0, _, _) = transformer_seq_params(
-            y_series, y_shunt, tap, 1, 0, WYE_N, DELTA, 2e7, 0.05, 1e6, 1,
+            y_series,
+            y_shunt,
+            tap,
+            1,
+            0,
+            WYE_N,
+            DELTA,
+            2e7,
+            0.05,
+            1e6,
+            1,
+            TransformerEarth::default(),
         );
         assert_eq!(y0[3], Complex::new(0.0, 0.0));
     }

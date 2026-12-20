@@ -219,18 +219,72 @@ pub enum Terminal {
     To,
 }
 
-/// Run an IEC 60909 short-circuit calculation over a PGM JSON document
-/// containing `fault` entries.
+/// Short-circuit currents: of a fault at a node, with what feeds it, or at every node.
 ///
-/// Prints per-node voltages, per-fault currents and each source's contribution.
+/// The faults are the one at `--node`, or else those of a power-grid-model document. Without either,
+/// it prints the initial short-circuit current of a fault at each node.
 #[derive(Args)]
 pub struct ShortCircuitArgs {
-    /// A PGM JSON document with faults
+    /// The network: PGM JSON (.json), .m or CGMES
     pub path: String,
+    /// The faulted node's id
+    #[arg(long, value_name = "ID")]
+    pub node: Option<String>,
+    /// The kind of fault [default: three-phase]
+    #[arg(long = "type", value_enum, value_name = "TYPE")]
+    pub kind: Option<FaultKind>,
+    /// The faulted phase or phases [default: a, or bc of a two-phase fault]
+    #[arg(long, value_enum, requires = "node")]
+    pub phase: Option<Phase>,
+    /// The fault's own resistance, ohm
+    #[arg(
+        long,
+        default_value_t = 0.0,
+        requires = "node",
+        allow_negative_numbers = true
+    )]
+    pub r: f64,
+    /// The fault's own reactance, ohm
+    #[arg(
+        long,
+        default_value_t = 0.0,
+        requires = "node",
+        allow_negative_numbers = true
+    )]
+    pub x: f64,
+    /// How the sources drive the fault
+    #[arg(long, value_enum, default_value_t = FaultMethod::Iec60909)]
+    pub method: FaultMethod,
     /// The voltage factor c: max for the largest current, min for the
     /// sensitivity study
     #[arg(long, value_enum, default_value_t = Scaling::Max)]
     pub scaling: Scaling,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum FaultKind {
+    ThreePhase,
+    SinglePhaseToGround,
+    TwoPhase,
+    TwoPhaseToGround,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Phase {
+    A,
+    B,
+    C,
+    Ab,
+    Ac,
+    Bc,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum FaultMethod {
+    /// IEC 60909's equivalent voltage source, for one fault at a time
+    Iec60909,
+    /// Every external grid behind its own voltage, all faults at the same time
+    Sources,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
