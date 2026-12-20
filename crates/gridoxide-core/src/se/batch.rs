@@ -314,17 +314,8 @@ impl SeBatchSolver {
             rayon::scope(|s| {
                 for _ in 0..n_workers {
                     s.spawn(|_| {
-                        // Constructed *inside* the spawned closure so it never
-                        // crosses a thread boundary, for the same reason
-                        // `batch::BatchSolver::solve` does it: a
-                        // `PersistentEstimator` can hold a `KluRealSystem`
-                        // (raw `*mut klu_symbolic`) or a `PardisoRealSystem`
-                        // (`[*mut c_void; 64]`), neither of which is `Send`.
-                        // `rayon::scope`/`spawn` require only the *closure* to
-                        // be `Send`, and work-stealing never migrates a task
-                        // mid-execution, so this local stays on one thread for
-                        // its lifetime. `par_iter().map_init` would demand
-                        // `T: Send` and silently exclude both backends.
+                        // One estimator per worker, for all the scenarios it
+                        // takes.
                         let mut estimator = PersistentEstimator::new(options);
 
                         loop {

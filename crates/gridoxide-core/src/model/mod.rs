@@ -6,7 +6,8 @@
 //! and c. A model may hold per-phase data and still be solved as balanced, and the other way round.
 //!
 //! The network made for a balanced analysis is kept until the model changes, so that several
-//! analyses share it.
+//! analyses share it. So is the solver's factorization, for a power flow after a change that leaves
+//! it valid.
 //!
 //! ```
 //! use gridoxide_core::PowerFlowOptions;
@@ -26,7 +27,7 @@
 //! # Ok::<(), gridoxide_core::model::ModelError>(())
 //! ```
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 pub mod balanced;
 mod dc;
@@ -37,6 +38,7 @@ mod iec;
 mod measurement;
 pub mod phases;
 mod result;
+mod reuse;
 mod security;
 mod short_circuit;
 mod table;
@@ -69,6 +71,7 @@ pub use topology::Topology;
 
 use crate::PowerFlowOptions;
 use crate::outerloop::AreaDefinition;
+use reuse::Reuse;
 
 /// Why a model cannot be analysed.
 #[derive(Clone, Debug, PartialEq)]
@@ -158,20 +161,33 @@ impl Default for Model {
 /// What a model's networks depend on: the revision of every table of equipment, and the base.
 type Revision = ([u64; 13], u64);
 
-/// The balanced network, with the revision of the model it was made from.
-#[derive(Debug, Default)]
-struct Kept(Mutex<Option<(Revision, Arc<BalancedNetwork>)>>);
+/// What analyses leave for the next one.
+#[derive(Default)]
+struct Kept {
+    /// The balanced network, with the revision of the model it was made from.
+    network: Mutex<Option<(Revision, Arc<BalancedNetwork>)>>,
+    /// Taken out while a power flow uses it: another one at the same time starts without.
+    reuse: Mutex<Reuse>,
+}
 
-impl Kept {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<(Revision, Arc<BalancedNetwork>)>> {
-        // What is kept is replaced as a whole, so a panic elsewhere leaves it usable.
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+/// What is kept is replaced as a whole, so a panic elsewhere leaves it usable.
+fn lock<T>(kept: &Mutex<T>) -> MutexGuard<'_, T> {
+    kept.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl std::fmt::Debug for Kept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Kept")
     }
 }
 
+/// A copy of the model has the network, but makes its own factorizations.
 impl Clone for Kept {
     fn clone(&self) -> Self {
-        Kept(Mutex::new(self.lock().clone()))
+        Kept {
+            network: Mutex::new(lock(&self.network).clone()),
+            reuse: Mutex::default(),
+        }
     }
 }
 
@@ -208,13 +224,17 @@ impl Model {
     /// The network of a balanced analysis, made anew only if the model changed since the last one.
     pub fn balanced(&self) -> Result<Arc<BalancedNetwork>, ModelError> {
         let revision = self.revision();
-        if let Some((of, network)) = &*self.kept.lock()
-            && *of == revision
-        {
-            return Ok(network.clone());
-        }
-        let network = Arc::new(BalancedNetwork::new(self)?);
-        *self.kept.lock() = Some((revision, network.clone()));
+        let last = lock(&self.kept.network).clone();
+        let network = match last {
+            Some((of, network)) if of == revision => return Ok(network),
+            // The first three are the nodes, switches and lines, which is what makes the buses.
+            Some((of, network)) if of.0[..3] == revision.0[..3] => {
+                BalancedNetwork::on(self, network.topology.clone())
+            }
+            _ => BalancedNetwork::new(self),
+        };
+        let network = Arc::new(network?);
+        *lock(&self.kept.network) = Some((revision, network.clone()));
         Ok(network)
     }
 
@@ -228,7 +248,12 @@ impl Model {
     ///
     /// A solve that does not converge is not an error: [`PowerFlow::converged`] says so.
     pub fn power_flow(&self, options: PowerFlowOptions) -> Result<PowerFlow<f64>, ModelError> {
-        Ok(self.balanced()?.solve(self, options)?.flow)
+        let network = self.balanced()?;
+        let mut reuse = std::mem::take(&mut *lock(&self.kept.reuse));
+        let (ybus, solver) = reuse.prepare(&network, options.backend);
+        let solved = network.solve_on(self, ybus, solver, options);
+        *lock(&self.kept.reuse) = reuse;
+        Ok(solved?.flow)
     }
 
     /// The [`Area`]s' scheduled exports as [`PowerFlowOptions::area_interchange`] takes them, for a

@@ -77,12 +77,10 @@ pub enum OuterLoopStatus {
 /// module docs for why the loop does not act on it itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Invalidates {
-    /// Only bus *values* moved (`p_spec`, `q_spec`). The Jacobian's pattern and
-    /// its cached admittances are both still valid. Distributed slack.
+    /// Only buses changed: their values (`p_spec`, `q_spec`), or their types, for each assignment
+    /// of which [`PersistentSolver`] has a factorization of its own. Distributed slack, reactive
+    /// limits.
     Nothing,
-    /// `bus_type` moved, so `n_unknowns` and the Jacobian's sparsity pattern
-    /// did too. Forces a full [`PersistentSolver::reset`]. Reactive limits.
-    Pattern,
     /// [`Transformer::tap`] moved, so the Y-bus *values* did. The pattern
     /// survives, so the symbolic factorization is kept and only the cached
     /// admittances are re-derived — the same position a switch flip is in.
@@ -322,6 +320,18 @@ pub fn solve_with_loops(
     budget: usize,
 ) -> (Vec<IslandReport>, OuterLoopReport) {
     let mut solver = PersistentSolver::new(backend);
+    solve_with_loops_on(&mut solver, ctx, tol, max_iter, loops, budget)
+}
+
+/// [`solve_with_loops`] on a solver that may have solved this network before.
+pub(crate) fn solve_with_loops_on(
+    solver: &mut PersistentSolver,
+    ctx: &mut SolveContext<'_>,
+    tol: f64,
+    max_iter: usize,
+    loops: &mut [&mut dyn OuterLoop],
+    budget: usize,
+) -> (Vec<IslandReport>, OuterLoopReport) {
     let mut counts = vec![0usize; loops.len()];
     let mut statuses = vec![OuterLoopStatus::Stable; loops.len()];
 
@@ -424,7 +434,6 @@ pub fn solve_with_loops(
                     OuterLoopStatus::Unstable => {
                         match loops[i].invalidates() {
                             Invalidates::Nothing => {}
-                            Invalidates::Pattern => solver.reset(),
                             Invalidates::Admittances => {
                                 ctx.restamp_ybus();
                                 solver.invalidate_admittances();

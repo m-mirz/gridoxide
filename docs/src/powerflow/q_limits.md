@@ -91,13 +91,13 @@ against its setpoint in addition to comparing its \\(Q\\) against its limits, no
 3. For each `PV` bus whose \\(Q_k\\) violates `q_min`/`q_max`: switch `bus_type` to `PQ` and pin `q_spec`
    to the violated limit.
 4. If no bus was switched this pass, the solution is self-consistent — stop and return `Converged`.
-5. Otherwise, reset the cached factorization (`PersistentSolver::reset`) and go back to step 1.
+5. Otherwise go back to step 1. Other bus types are other equations, so `PersistentSolver` makes
+   another symbolic factorization for them.
 6. If the outer-loop budget runs out without stabilizing, the run reports `budget_exhausted` rather
    than dressing the state up as converged.
 
 Steps 4 and 5 are the [driver's](./outer_loops.md) job rather than this loop's: it returns
-`Unstable` after switching anything, declares `Invalidates::Pattern`, and the driver resets the
-factorization and re-solves. That separation is what lets reactive limits run *alongside*
+`Unstable` after switching anything, and the driver re-solves. That separation is what lets reactive limits run *alongside*
 [distributed slack](./distributed_slack.md) and [tap control](./tap_control.md) rather than
 instead of them — before the outer-loop layer existed, each was its own entry point and a caller
 picked one.

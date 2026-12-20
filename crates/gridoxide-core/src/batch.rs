@@ -93,8 +93,8 @@ thread_local! {
     /// fingerprint)`. Setting a worker's solver up (the network's
     /// components, the Jacobian's pattern, the symbolic factorization) costs
     /// about three scenarios' solves on case1354pegase, and every call paid
-    /// it again on every worker. Thread-local, so a `!Send` backend never
-    /// crosses a thread; taken out while in use, so a task rayon runs on
+    /// it again on every worker. Thread-local, so no two workers want the
+    /// same one; taken out while in use, so a task rayon runs on
     /// this thread while one waits finds none and builds its own.
     static WORKER_SOLVER: RefCell<Option<((u64, u64), PersistentSolver)>> =
         const { RefCell::new(None) };
@@ -284,20 +284,8 @@ impl BatchSolver {
             rayon::scope(|s| {
                 for _ in 0..n_workers {
                     s.spawn(|_| {
-                        // Constructed *inside* the spawned closure, so it
-                        // never crosses a thread boundary. This is what
-                        // keeps the `!Send` FFI backends usable here:
-                        // `KluRealSystem` owns raw `*mut klu_symbolic` and
-                        // `PardisoRealSystem` a `[*mut c_void; 64]`, so a
-                        // `PersistentSolver` holding either is not `Send`.
-                        // `rayon::scope`/`spawn` only require the *closure*
-                        // to be `Send`; work-stealing steals unstarted
-                        // tasks and never migrates one mid-execution, so
-                        // this local stays on one thread for its lifetime.
-                        // (`rayon`'s `map_init` would demand `T: Send` and
-                        // silently exclude those two backends.)
-                        //
-                        // Or taken from this thread's cache, when it was
+                        // One solver per worker, for all the scenarios it
+                        // takes. Taken from this thread's cache, when it was
                         // built for this solver and this network.
                         let cached = key.and_then(|key| {
                             WORKER_SOLVER
@@ -549,9 +537,6 @@ impl BatchSolver {
             rayon::scope(|s| {
                 for _ in 0..n_workers {
                     s.spawn(|_| {
-                        // Inside the closure for the same reason as in
-                        // `solve`: it is what keeps the `!Send` FFI backends
-                        // usable here.
                         let cached = key.and_then(|key| {
                             WORKER_SOLVER
                                 .with(|slot| slot.borrow_mut().take())

@@ -131,6 +131,12 @@ impl YBusSparse {
         self.matrix.mul_vec(v)
     }
 
+    /// Whether both have entries at the same places, whatever their values.
+    pub fn same_pattern(&self, other: &Self) -> bool {
+        let mut rows = self.adjacency.iter().zip(&other.adjacency);
+        self.n == other.n && rows.all(|(a, b)| a.iter().map(|e| e.0).eq(b.iter().map(|e| e.0)))
+    }
+
     /// Sets the stored admittance at `(i, j)`, returning the old one; `None`,
     /// changing nothing, if the pattern stores no entry there. The sparsity
     /// pattern never changes, so what was analyzed against it stays valid.

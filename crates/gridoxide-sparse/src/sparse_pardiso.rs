@@ -296,6 +296,10 @@ impl crate::sparse::LinearSolver for PardisoRealSystem {
     }
 }
 
+// SAFETY: the memory `pt` points to belongs to this system alone and is tied to no thread. Every call
+// that uses it takes `&mut self`.
+unsafe impl Send for PardisoRealSystem {}
+
 impl Drop for PardisoRealSystem {
     fn drop(&mut self) {
         self.call(

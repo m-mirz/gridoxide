@@ -4,25 +4,29 @@ use std::collections::{HashMap, HashSet};
 
 use num_complex::Complex;
 
+use super::reuse::ybus_of;
 use super::topology::{Branches, LegOf, PuLine, Topology, grid_impedance};
 use super::{
     ConverterFlow, DcGrid, Ends, Flow, Generator, ImbalanceSharing, Model, ModelError, PowerFlow,
-    Table, TapControl, TapResult, Voltage,
+    Switch, Table, TapControl, TapResult, Voltage,
 };
 use crate::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
-use crate::network::{ShuntAdm, build_ybus, without_supply};
+use crate::network::{ShuntAdm, YBusSparse, build_ybus, without_supply};
 use crate::network::{effective_injection, half_open_branch_shunt};
 use crate::network::{power_injections, stamp_shunts};
 use crate::outerloop::{
     AreaDefinition, AreaInterchange, RegulationMode, SlackDistribution, TapRegulation,
 };
-use crate::solver::{IslandStatus, SolveStatus};
+use crate::solver::{IslandStatus, PersistentSolver, SolveStatus};
 use crate::switches::switch_admittance;
 use crate::topology::UnionFind;
 use crate::types::{
     Bus, BusType, Line, RegulatingMachine, TapChanger, Transformer, ZipKind, ZipTerm,
 };
-use crate::{PowerFlowOptions, RemoteControlData, TapData, run_power_flow_with_remote};
+use crate::{
+    PowerFlowMethod, PowerFlowOptions, RemoteControlData, TapData, initialize_newton,
+    newton_with_loops, run_power_flow_with_remote,
+};
 
 /// What the solvers take, with where each element of the model went.
 #[derive(Clone, Debug)]
@@ -141,7 +145,13 @@ impl BalancedNetwork {
     /// One whose nodes are one bus all the same, by way of others that are merged, is no branch:
     /// its position has no influence.
     pub fn retaining(model: &Model, retained: &HashSet<&str>) -> Result<Self, ModelError> {
-        Self::build(model, retained, false)
+        let topology = Topology::retaining(model, retained)?;
+        Self::build(model, topology, retained, false)
+    }
+
+    /// As [`new`](Self::new), where the buses are known.
+    pub(super) fn on(model: &Model, topology: Topology) -> Result<Self, ModelError> {
+        Self::build(model, topology, &HashSet::new(), false)
     }
 
     /// The network for a study that switches: every switch is a branch, as with
@@ -162,7 +172,8 @@ impl BalancedNetwork {
         close(&mut closed.transformers, |t| &mut t.in_service);
         close(&mut closed.transformers3, |t| &mut t.in_service);
         let switches = model.switches.ids().iter().map(String::as_str).collect();
-        let mut network = Self::build(&closed, &switches, true)?;
+        let topology = Topology::retaining(&closed, &switches)?;
+        let mut network = Self::build(&closed, topology, &switches, true)?;
 
         let mut open = Vec::new();
         let mut add = |ends: &[Option<(usize, Terminal)>], branch: usize| {
@@ -193,11 +204,15 @@ impl BalancedNetwork {
         Ok((network, open))
     }
 
-    fn build(model: &Model, retained: &HashSet<&str>, all_taps: bool) -> Result<Self, ModelError> {
+    fn build(
+        model: &Model,
+        topology: Topology,
+        retained: &HashSet<&str>,
+        all_taps: bool,
+    ) -> Result<Self, ModelError> {
         if let Some(id) = retained.iter().find(|id| !model.switches.contains(id)) {
             return Err(ModelError::Invalid(format!("there is no switch \"{id}\"")));
         }
-        let topology = Topology::retaining(model, retained)?;
         let branches = Branches::new(model, &topology, all_taps)?;
         let base = model.base_mva;
         let mut notes = topology.notes.clone();
@@ -390,7 +405,8 @@ impl BalancedNetwork {
         // What holds a reference may be at another node of the same busbar, with a closed switch
         // between them that stays a branch.
         let mut across = UnionFind::new(topology.kv.len());
-        for (id, switch) in model.switches.iter().filter(|(_, s)| !s.open) {
+        let closed = |(id, s): &(&str, &Switch)| !s.open && retained.contains(id);
+        for (id, switch) in model.switches.iter().filter(closed) {
             let from = topology.bus(model, "switch", id, &switch.from)?;
             let to = topology.bus(model, "switch", id, &switch.to)?;
             if let (Some(from), Some(to)) = (from, to) {
@@ -540,12 +556,15 @@ impl BalancedNetwork {
 
         let mut switch_branch = vec![None; model.switches.len()];
         for (k, (id, switch)) in model.switches.iter().enumerate() {
+            if !retained.contains(id) {
+                continue;
+            }
             let from = topology.bus(model, "switch", id, &switch.from)?;
             let to = topology.bus(model, "switch", id, &switch.to)?;
             let (Some(from), Some(to)) = (from, to) else {
                 continue;
             };
-            if from == to || !retained.contains(id) {
+            if from == to {
                 continue;
             }
             switch_branch[k] = Some(lines.len() + transformers.len());
@@ -920,30 +939,69 @@ impl BalancedNetwork {
     }
 
     /// Solves the power flow. `model` is the one the network was made from, unchanged.
-    pub fn solve(
+    pub fn solve(&self, model: &Model, options: PowerFlowOptions) -> Result<Solved, ModelError> {
+        let mut solver = PersistentSolver::new(options.backend);
+        self.solve_on(model, &ybus_of(self), &mut solver, options)
+    }
+
+    /// [`solve`](Self::solve) with the network's admittance matrix and a solver that may have
+    /// solved it before, or one with the same pattern.
+    pub(super) fn solve_on(
         &self,
         model: &Model,
+        ybus: &YBusSparse,
+        solver: &mut PersistentSolver,
         mut options: PowerFlowOptions,
     ) -> Result<Solved, ModelError> {
         options.control_remote_voltage |= self.machines.iter().any(|m| m.at_bus != m.controls_bus);
-        let mut ybus = build_ybus(self.buses.len(), &self.lines, &self.transformers);
-        stamp_shunts(&mut ybus, &self.shunts);
         let mut start = self.buses.clone();
-        without_supply(&mut start, &ybus.finish());
-        let report = run_power_flow_with_remote(
-            start,
-            &self.lines,
-            &self.transformers,
-            &self.shunts,
-            TapData {
-                changers: &self.changers,
-                regulation: &self.regulation,
-            },
-            RemoteControlData {
-                machines: &self.machines,
-            },
-            options,
-        );
+        without_supply(&mut start, ybus);
+        let taps = TapData {
+            changers: &self.changers,
+            regulation: &self.regulation,
+        };
+        let remote = RemoteControlData {
+            machines: &self.machines,
+        };
+        let (lines, transformers, shunts) = (&self.lines, &self.transformers, &self.shunts);
+        let report = if options.method != PowerFlowMethod::NewtonRaphson {
+            run_power_flow_with_remote(start, lines, transformers, shunts, taps, remote, options)
+        } else {
+            initialize_newton(
+                &mut start,
+                lines,
+                transformers,
+                ybus,
+                options.init,
+                options.dc,
+            );
+            let run = |solver: &mut PersistentSolver, start| {
+                newton_with_loops(
+                    solver,
+                    start,
+                    lines,
+                    transformers,
+                    shunts,
+                    taps,
+                    remote,
+                    ybus,
+                    options.clone(),
+                )
+            };
+            let reused = solver.is_analyzed();
+            let mut report = run(solver, start.clone());
+            // A kept factorization has the pivots of other values. Whether there is a solution must
+            // not depend on them.
+            if reused && !report.settled() {
+                solver.reset();
+                report = run(solver, start);
+            }
+            if options.control_taps {
+                // The solver has the admittances of the positions found.
+                solver.invalidate_admittances();
+            }
+            report
+        };
         let buses = &report.buses;
         let base = model.base_mva;
 
@@ -973,9 +1031,12 @@ impl BalancedNetwork {
         // Where tap changers moved, the flows are those of the network as they left it.
         let moved = outer.map(|o| &o.transformers).filter(|t| !t.is_empty());
         let transformers = moved.unwrap_or(&self.transformers);
-        let mut ybus = build_ybus(self.buses.len(), &self.lines, transformers);
-        stamp_shunts(&mut ybus, &self.shunts);
-        let ybus = ybus.finish();
+        let restamped = moved.map(|transformers| {
+            let mut ybus = build_ybus(self.buses.len(), &self.lines, transformers);
+            stamp_shunts(&mut ybus, &self.shunts);
+            ybus.finish()
+        });
+        let ybus = restamped.as_ref().unwrap_or(ybus);
         let mut controllers: Vec<_> = outer.into_iter().flat_map(|o| &o.taps).collect();
         controllers.sort_by_key(|c| c.transformer);
         let taps = (controllers.into_iter())
@@ -1003,7 +1064,7 @@ impl BalancedNetwork {
 
         // What the solve found the buses to feed in beyond what the model says they do: the output
         // of whatever balances the bus.
-        let (p, q) = power_injections(buses, &ybus);
+        let (p, q) = power_injections(buses, ybus);
         let outer_shift = outer.and_then(|o| match (&o.area, &o.slack) {
             (Some(area), _) => Some(&area.shift),
             (_, slack) => slack.as_ref().map(|s| &s.shift),

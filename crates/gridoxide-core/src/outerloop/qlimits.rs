@@ -15,7 +15,7 @@
 use crate::network::power_injections;
 use crate::types::BusType;
 
-use super::{Invalidates, OuterLoop, OuterLoopContext, OuterLoopStatus};
+use super::{OuterLoop, OuterLoopContext, OuterLoopStatus};
 
 /// Which buses this loop moved off voltage control, and whether it settled.
 #[derive(Clone, Debug, Default)]
@@ -26,9 +26,8 @@ pub struct QLimitReport {
 
 /// Enforces `q_min`/`q_max` on every `PV` bus by switching violators to `PQ`.
 ///
-/// Reports [`Invalidates::Pattern`]: a bus type change moves `n_unknowns`, so
-/// the Jacobian's sparsity pattern changes and the cached symbolic
-/// factorization cannot be kept. That is the opposite of
+/// A bus type change moves `n_unknowns`, so each switch needs another symbolic
+/// factorization. That is the opposite of
 /// [`DistributedSlack`](super::DistributedSlack), which only moves `p_spec`.
 #[derive(Clone, Debug, Default)]
 pub struct ReactiveLimits {
@@ -56,10 +55,6 @@ impl ReactiveLimits {
 impl OuterLoop for ReactiveLimits {
     fn name(&self) -> &'static str {
         "ReactiveLimits"
-    }
-
-    fn invalidates(&self) -> Invalidates {
-        Invalidates::Pattern
     }
 
     fn check(&mut self, ctx: &mut OuterLoopContext<'_, '_>) -> OuterLoopStatus {

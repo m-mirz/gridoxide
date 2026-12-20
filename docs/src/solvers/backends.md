@@ -34,6 +34,11 @@ from scratch. That is fine for a genuinely one-off solve and wasteful for anythi
 *same* topology repeatedly: a time series, a batch of scenarios, contingency analysis. In those, only
 bus values (`p_spec`, `q_spec`, voltage guess) change between calls, not the topology.
 
+Which buses hold their voltage decides which equations there are, so each assignment of bus types has
+a symbolic factorization of its own. The solver keeps those of the last few, because a power flow with
+[reactive limits](../powerflow/q_limits.md) goes through several, and the next one mostly through the
+same.
+
 `solver::PersistentSolver` extends the reuse *across* calls. Construct one per topology, then solve
 as many times as needed; only the first call pays for symbolic factorization.
 
