@@ -26,7 +26,7 @@ described on the page that covers it
 
 `parallel`, on by default, gives faer its own threads. WebAssembly builds turn it off
 (`--no-default-features`), as `wasm32-unknown-unknown` cannot start threads. There the power flow, CGMES input and
-`security_analysis` run on one thread; `BatchSolver` returns an error, as it builds a thread pool.
+security analysis run on one thread; `BatchSolver` returns an error, as it builds a thread pool.
 
 ## Running
 

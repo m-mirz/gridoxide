@@ -2272,8 +2272,9 @@ fn run_switches(_: &args::SwitchesArgs) -> Result<(), String> {
 /// Returns `Ok(true)` when no limit is violated in a state that solved.
 #[cfg(feature = "cgmes")]
 fn run_cgmes_security(a: &args::CgmesSecurityArgs) -> Result<bool, String> {
-    use gridoxide::cgmes::load_profiles;
-    use gridoxide::security_analysis::{SarHeader, SecurityOptions, run};
+    use gridoxide::cgmes::security::{SarHeader, read_contingencies, scenario_time, to_sar};
+    use gridoxide::cgmes::{CgmesTopologyMode, load_profiles, model::to_model};
+    use gridoxide::model::{SecurityOptions, Table};
     use std::path::Path;
 
     let paths: Vec<&Path> = a.profiles.iter().map(Path::new).collect();
@@ -2282,18 +2283,21 @@ fn run_cgmes_security(a: &args::CgmesSecurityArgs) -> Result<bool, String> {
     if let Some(sharing) = &a.slack {
         options.sharing = sharing.parse()?;
     }
-    let mut grid = load_profiles(&paths).map_err(|e| e.to_string())?;
-    let contingencies = load_profiles(&co).map_err(|e| e.to_string())?;
-    let analysis = run(&mut grid, &contingencies, &options)?;
+    let grid = load_profiles(&paths).map_err(|e| e.to_string())?;
+    let co = load_profiles(&co).map_err(|e| e.to_string())?;
+    let model = to_model(&grid, CgmesTopologyMode::BusBranchFromTp).map_err(|e| e.to_string())?;
+    let analysis = model
+        .security_analysis(&read_contingencies(&co)?, &Table::default(), options)
+        .map_err(|e| e.to_string())?;
     let in_base = analysis
         .violations
         .iter()
         .filter(|v| v.contingency.is_none())
         .count();
     println!(
-        "{} contingencies solved, {} stalled, {} naming equipment the model lacks; \
+        "{} contingencies solved, {} stalled, {} of equipment the model lacks; \
          {in_base} violations in the base case, {} after a contingency; \
-         {} machines shared past their limits",
+         {} generators moved past their limits",
         analysis.solved,
         analysis.stalled.len(),
         analysis.absent.len(),
@@ -2306,8 +2310,7 @@ fn run_cgmes_security(a: &args::CgmesSecurityArgs) -> Result<bool, String> {
         let header = SarHeader {
             title: format!(
                 "{}_SAR",
-                analysis
-                    .scenario_time
+                scenario_time(&grid)?
                     .get(..10)
                     .unwrap_or_default()
                     .replace('-', "")
@@ -2318,7 +2321,7 @@ fn run_cgmes_security(a: &args::CgmesSecurityArgs) -> Result<bool, String> {
             rights_holder: required(&a.rights_holder),
             generated_at: required(&a.generated_at),
         };
-        let xml = analysis.to_sar(&header).map_err(|e| e.to_string())?;
+        let xml = to_sar(&analysis, &grid, &co, &header).map_err(|e| e.to_string())?;
         std::fs::write(out, xml).map_err(|e| format!("writing {out}: {e}"))?;
     }
     Ok(analysis.violations.is_empty())

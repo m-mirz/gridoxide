@@ -40,7 +40,6 @@ use crate::linear::sensitivity::DcSensitivity;
 use crate::network::ShuntAdm;
 use crate::network::{build_ybus_with_outages, stamp_shunts};
 use crate::outerloop::SlackDistribution;
-use crate::ratings::current_to_power_pu;
 use crate::solver::{IslandStatus, JacobianBackend};
 use crate::types::{Bus, Line, Transformer};
 
@@ -1558,4 +1557,8 @@ fn to_amperes(power_mw: f64, voltage_v: f64) -> f64 {
     } else {
         0.0
     }
+}
+/// The apparent power, per unit, of a current at this line-to-line voltage: `S = √3 · U · I`.
+fn current_to_power_pu(current_a: f64, u_rated_v: f64, s_base_va: f64) -> f64 {
+    3f64.sqrt() * u_rated_v * current_a / s_base_va
 }

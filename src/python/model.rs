@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use super::compiled::CompiledModel;
 use super::estimation::{self, PyObservability, PyStateEstimation};
+use super::security::{self, PySecurityAnalysis};
 use crate::PowerFlowOptions;
 use crate::model::{
     Fault, Flow, IecNetwork, Model, ModelError, PowerFlow, ShortCircuit, ShortCircuitMethod,
@@ -687,6 +688,102 @@ impl PyModel {
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
             Ok(Py::new(py, PyOptimalPowerFlow::new(py, result)?)?.into_any())
         }
+    }
+
+    /// Solves the grid as it is and after each contingency, and holds what flows against the limits
+    /// of the lines and transformers: `rating_a`, `temporary_a` and `rating_mva`.
+    ///
+    /// `contingencies` is a dict of an id for each to a list of the ids of what goes out of service:
+    /// branches, generators, loads, nodes, switches or DC equipment. Without it, each line and
+    /// each transformer in service goes out alone.
+    ///
+    /// `sharing` is who takes up what the schedule lacks: `"capability"`, the generators in service
+    /// whose `participates` is true, by their `p_max`; `"reference"`, what is at the angle
+    /// reference; or `"equal"`, every bus where a generator holds a voltage, alike.
+    ///
+    /// Raises `ValueError` if the base case does not converge.
+    #[pyo3(signature = (contingencies=None, *, sharing="capability", enforce_q_limits=false, tol=None, max_iter=None))]
+    fn security_analysis(
+        &self,
+        py: Python<'_>,
+        contingencies: Option<&Bound<'_, PyDict>>,
+        sharing: &str,
+        enforce_q_limits: bool,
+        tol: Option<f64>,
+        max_iter: Option<usize>,
+    ) -> PyResult<PySecurityAnalysis> {
+        let options = security::options(sharing, enforce_q_limits, tol, max_iter)?;
+        let contingencies = contingencies.map(security::contingencies).transpose()?;
+        py.detach(|| PySecurityAnalysis::solve(&lock(&self.model), contingencies, options))
+    }
+
+    /// Simulates what the machines and voltages do over time, from the state a power flow finds.
+    /// Only in a build with the `dynamics` feature.
+    ///
+    /// Each generator needs its `dynamics`, unless it is a wind or solar unit or `typical_data` is
+    /// set: then one without is a typical machine of its `source`, on its `rated_mva`.
+    ///
+    /// `events` is a list of dicts with the time `t` in seconds and the `kind`: `"fault"` at a
+    /// `node`, if wanted with `r` and `x` in ohm, and `"clear_fault"`; `"branch_trip"` and
+    /// `"branch_close"` of a `branch`; `"generator_trip"` of a `generator`; and `"load_step"`, what a
+    /// `node` draws more, `p` in MW and `q` in MVAr.
+    ///
+    /// The result's series are named after the elements: `"<generator>.omega"`, `"<node>.vmag"`.
+    /// Nodes that switches join are one bus, named after the first. `speed_voltages` is as for
+    /// `gridoxide.dynamics`.
+    ///
+    /// Raises `ValueError` if the power flow does not converge or a generator's data is missing.
+    #[cfg(feature = "dynamics")]
+    #[pyo3(signature = (events=None, *, stop=10.0, step=0.005, f_nom=50.0, speed_voltages=false, typical_data=false, backend=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn simulate(
+        &self,
+        py: Python<'_>,
+        events: Option<Vec<Bound<'_, PyAny>>>,
+        stop: f64,
+        step: f64,
+        f_nom: f64,
+        speed_voltages: bool,
+        typical_data: bool,
+        backend: Option<&str>,
+    ) -> PyResult<super::DynamicsResult> {
+        use crate::dynamics::{DynamicsOptions, from_model, run_dynamics};
+
+        let disturbances = (events.unwrap_or_default().iter())
+            .map(|event| {
+                serde_json::from_value::<from_model::Disturbance>(from_py(event)?)
+                    .map_err(|e| PyValueError::new_err(format!("event: {e}")))
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        let backend = super::dynamics_backend(backend)?;
+        let options = from_model::Options {
+            f_nom,
+            speed_voltages,
+            typical_data,
+            ..Default::default()
+        };
+        py.detach(|| {
+            let mut dynamics = from_model::build(&lock(&self.model), &options)?;
+            let mut events = Vec::new();
+            for disturbance in &disturbances {
+                events.extend(dynamics.events(disturbance)?);
+            }
+            let mut report = run_dynamics(
+                &mut dynamics.system,
+                &DynamicsOptions {
+                    end_time: stop,
+                    step,
+                    events,
+                    backend,
+                    ..Default::default()
+                },
+            );
+            dynamics.name_buses(&mut report.trajectory);
+            let mut result = super::DynamicsResult::new(report, &dynamics.system);
+            result.warnings.splice(0..0, dynamics.notes);
+            Ok(result)
+        })
+        .map_err(analysis_error)
     }
 
     /// The currents of a short circuit, and what feeds it.

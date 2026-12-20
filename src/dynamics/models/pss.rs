@@ -16,11 +16,10 @@
 //! to wind up. A stabilizer's limits are deliberately tight — a fraction of a
 //! per unit — precisely so that a mistuned one cannot do much harm.
 
-use serde::{Deserialize, Serialize};
-
 use std::cell::Cell;
 
-use super::{Control, InitError, LimitState, Limits};
+use super::{Control, InitError, LimitState, Limiting};
+use crate::model::dynamics::{Limits, Stab1Params};
 
 /// A speed-input stabilizer: a washout followed by two lead-lag stages.
 ///
@@ -57,24 +56,6 @@ pub struct Stab1 {
     t4: f64,
     limits: Limits,
     limit: Cell<LimitState>,
-}
-
-/// [`Stab1`]'s parameters.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Stab1Params {
-    /// Stabilizer gain.
-    pub k: f64,
-    /// Washout time constant, seconds. Long compared with the oscillation —
-    /// 5 to 10 s is usual — so that it removes the steady component without
-    /// distorting the swing.
-    pub tw: f64,
-    pub t1: f64,
-    pub t2: f64,
-    pub t3: f64,
-    pub t4: f64,
-    /// Output limits on `v_s`. Unbounded when absent.
-    #[serde(default)]
-    pub limits: Limits,
 }
 
 const STAB1_STATES: [&str; 3] = ["pss_washout", "pss_lead1", "pss_lead2"];

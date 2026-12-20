@@ -15,14 +15,13 @@
 //!
 //! Run with `cargo run --release --features dynamics --example dynamics_scale`.
 
-use gridoxide::dynamics::json::{AvrSpec, GovSpec, UnitSpec};
-use gridoxide::dynamics::json::{DynamicsData, DynamicsDocument, EventSpec, MachineSpec};
-use gridoxide::dynamics::models::Limits;
-use gridoxide::dynamics::models::avr::SexsParams;
-use gridoxide::dynamics::models::gov::Tgov1Params;
-use gridoxide::dynamics::models::machine::GenRoundParams;
+use gridoxide::dynamics::json::UnitSpec;
+use gridoxide::dynamics::json::{DynamicsData, DynamicsDocument, EventSpec};
 use gridoxide::dynamics::{DynamicsOptions, DynamicsStatus, run_dynamics};
 use gridoxide::json::NetworkData;
+use gridoxide::model::dynamics::{
+    AvrSpec, GenRoundParams, GovSpec, Limits, MachineSpec, SexsParams, Tgov1Params,
+};
 use gridoxide::types::{Bus, BusType, Line};
 
 const S_BASE: f64 = 100.0;

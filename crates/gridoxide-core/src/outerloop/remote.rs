@@ -96,6 +96,11 @@ pub enum RemoteOutcome {
     AtReactiveLimit,
 }
 
+/// In a part without a reference, whose buses the solver makes slacks at zero voltage.
+fn without_supply(bus: &Bus) -> bool {
+    bus.bus_type == BusType::Slack && bus.voltage_mag == 0.0
+}
+
 struct Controller {
     machine: String,
     controller_bus: usize,
@@ -296,10 +301,10 @@ impl OuterLoop for RemoteVoltageControl {
                 buses[c.controller_bus].bus_type = BusType::PV;
                 self.retyped.push((c.controller_bus, was, BusType::PV));
             }
-            if was == BusType::Slack {
-                // A slack bus already fixes its own magnitude and already has a
-                // free reactive injection, so there is nothing for this loop to
-                // move; its target is simply unreachable through this machine.
+            // A slack bus stays one: its angle is the reference, and its
+            // magnitude a set-point to move like any other's. One that is to
+            // stay fixed must not have a remote machine at it.
+            if without_supply(&buses[c.controller_bus]) {
                 continue;
             }
             let q_spec = buses[c.controller_bus].q_spec;
@@ -323,7 +328,12 @@ impl OuterLoop for RemoteVoltageControl {
             // holding anything, and `ReactiveLimits` has already said so by
             // switching its bus. Continuing to move a setpoint nothing reads
             // would spend the budget to no effect.
-            if ctx.net.buses[c.controller_bus].bus_type != BusType::PV {
+            let controller = &ctx.net.buses[c.controller_bus];
+            if without_supply(controller) {
+                c.outcome = RemoteOutcome::Insensitive;
+                continue;
+            }
+            if controller.bus_type == BusType::PQ {
                 c.outcome = RemoteOutcome::AtReactiveLimit;
                 continue;
             }

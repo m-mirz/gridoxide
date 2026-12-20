@@ -25,7 +25,7 @@ use num_complex::Complex;
 
 use crate::model::{
     Area, Ends, Generator, Line, Load, Model, Node, Shunt, Switch, Table, TapChanger, TapControl,
-    TapStep, Topology, Transformer,
+    TapStep, TemporaryLimit, Topology, Transformer,
 };
 
 #[cfg(feature = "dynamics")]
@@ -109,6 +109,7 @@ struct Branch {
     ends: [Option<Terminal>; 2],
     of: BranchKind,
     rating_a: [Option<f64>; 2],
+    temporary_a: [Vec<TemporaryLimit>; 2],
 }
 
 #[derive(Debug)]
@@ -516,6 +517,7 @@ impl Collected {
                         ends,
                         of: BranchKind::Line(line, Complex::ZERO),
                         rating_a: [None; 2],
+                        temporary_a: Default::default(),
                     });
                 }
             }
@@ -637,6 +639,15 @@ impl Collected {
                     branch.rating_a[side] = attrs.limit("permanentLimit");
                 }
             }
+            "temporaryLimit" => {
+                // One without a value is for what is above the last of them, without end.
+                if let (Some(side), Some(branch), Some(amps)) =
+                    (self.limit_side, self.branch.as_mut(), attrs.limit("value"))
+                {
+                    let duration = attrs.number("acceptableDuration");
+                    branch.temporary_a[side].push(TemporaryLimit { amps, duration });
+                }
+            }
             "minMaxReactiveLimits" if self.in_generator => {
                 if let Some((_, g)) = self.generators.last_mut() {
                     (g.q_min, g.q_max) = (attrs.limit("minQ"), attrs.limit("maxQ"));
@@ -669,8 +680,7 @@ impl Collected {
             | "minMaxReactiveLimits"
             | "reactiveCapabilityCurve"
             | "terminalRef"
-            | "areaBoundary"
-            | "temporaryLimit" => {}
+            | "areaBoundary" => {}
             other => *self.unknown.entry(other.to_string()).or_insert(0) += 1,
         }
     }
@@ -689,6 +699,7 @@ impl Collected {
             ends,
             of,
             rating_a: [None; 2],
+            temporary_a: Default::default(),
         });
     }
 
@@ -808,6 +819,7 @@ fn to_model(c: Collected) -> Result<(Model, HashMap<String, f64>), IidmError> {
                     to: to.node,
                     in_service,
                     rating_a: branch.rating_a,
+                    temporary_a: branch.temporary_a,
                     ..of
                 };
                 match ratio_of_nominal(&model, &line, uneven) {
@@ -824,6 +836,7 @@ fn to_model(c: Collected) -> Result<(Model, HashMap<String, f64>), IidmError> {
                     to: to.node,
                     in_service,
                     rating_a: branch.rating_a,
+                    temporary_a: branch.temporary_a,
                     ..*of
                 };
                 current_limiters += usize::from(phase.as_ref().is_some_and(|p| {
@@ -895,6 +908,7 @@ fn ratio_of_nominal(model: &Model, line: &Line, uneven: Complex<f64>) -> Option<
         g: shunt.re,
         b: shunt.im,
         rating_a: line.rating_a,
+        temporary_a: line.temporary_a.clone(),
         ..Transformer::new(&line.from, &line.to, kv, line.r / ratio, line.x / ratio)
     })
 }

@@ -17,7 +17,6 @@ use std::path::PathBuf;
 use num_complex::Complex;
 
 use gridoxide::dynamics::dyd::{self, CaseOptions};
-use gridoxide::dynamics::json::MachineSpec;
 use gridoxide::dynamics::models::machine::{GenSalient, Machine};
 use gridoxide::dynamics::models::saturated::GenSaturated;
 use gridoxide::dynamics::{
@@ -25,6 +24,7 @@ use gridoxide::dynamics::{
 };
 use gridoxide::iidm::dynamics::load_case;
 use gridoxide::model::Model;
+use gridoxide::model::dynamics::MachineSpec;
 
 const FAULT: f64 = 1.0;
 const CLEARED: f64 = 1.1;
@@ -426,41 +426,36 @@ fn ieee_57_follows_dynawo_through_a_load_step() {
 #[cfg(feature = "cgmes")]
 #[test]
 fn ieee_14_through_cgmes_follows_dynawo_through_a_fault() {
-    use gridoxide::cgmes::dynamics::{CgmesDynamicsOptions, cgmes_to_dynamics};
-    use gridoxide::cgmes::{cgmes_to_network, load_profiles};
-    use gridoxide::dynamics::json::{AvrSpec, GovSpec, MachineSpec};
+    use gridoxide::cgmes::{CgmesTopologyMode, load_profiles, model::to_model};
+    use gridoxide::dynamics::from_model::{Options, build};
+    use gridoxide::model::dynamics::{AvrSpec, GovSpec};
 
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/benchmark-grids/cgmes-dynamics/ieee14");
     let files = ["EQ", "SSH", "TP", "DY"].map(|p| dir.join(format!("ieee14_{p}.xml")));
     let ds = load_profiles(&files.each_ref().map(|f| f.as_path())).expect("decodes");
     let name = |mrid: &str| ds.entries[mrid].get_str("IdentifiedObject.name").unwrap();
-    let net = cgmes_to_network(&ds, 100e6).expect("converts");
-    let solved = gridoxide::run_power_flow(
-        net.buses.clone(),
-        &net.lines,
-        &net.transformers,
-        &net.shunts,
-        gridoxide::TapData::none(),
-        gridoxide::PowerFlowOptions::default(),
-    );
-    let options = CgmesDynamicsOptions {
+    let model = to_model(&ds, CgmesTopologyMode::BusBranchFromTp).expect("a model");
+    let options = Options {
         speed_voltages: true,
         ..Default::default()
     };
-    let mut dynamics = cgmes_to_dynamics(&ds, &net, &solved.buses, &options).expect("builds");
-    assert_eq!(dynamics.report, Default::default());
-    let count =
-        |of: fn(&MachineSpec) -> bool| (dynamics.machines.iter()).filter(|m| of(&m.model)).count();
+    let mut dynamics = build(&model, &options).expect("builds");
+    assert_eq!(dynamics.notes, Vec::<String>::new());
+    let count = |of: fn(&MachineSpec) -> bool| {
+        (dynamics.units.iter())
+            .filter(|u| of(&u.dynamics.machine))
+            .count()
+    };
     assert_eq!(count(|m| matches!(m, MachineSpec::GenRoundSaturated(_))), 3);
     assert_eq!(
         count(|m| matches!(m, MachineSpec::GenSalientSaturated(_))),
         1
     );
     assert_eq!(count(|m| matches!(m, MachineSpec::GenSalient(_))), 1);
-    for m in &dynamics.machines {
-        assert!(matches!(m.avr, Some(AvrSpec::Sexs(_))), "{m:?}");
-        assert!(matches!(m.gov, Some(GovSpec::Tgov1(_))), "{m:?}");
+    for u in &dynamics.units {
+        assert!(matches!(u.dynamics.avr, Some(AvrSpec::Sexs(_))), "{u:?}");
+        assert!(matches!(u.dynamics.gov, Some(GovSpec::Tgov1(_))), "{u:?}");
     }
     assert!(dynamics.system.max_derivative() < 1e-9);
 
@@ -469,7 +464,7 @@ fn ieee_14_through_cgmes_follows_dynawo_through_a_fault() {
         let (kind, number) = name(mrid).split_once(' ').unwrap();
         format!("{}{number:_>5}_{end}", kind.to_uppercase())
     };
-    let labels: Vec<String> = (net.bus_ids.iter())
+    let labels: Vec<String> = (dynamics.bus_ids.iter())
         .map(|id| format!("_{}", dynawo(id, "TN")))
         .collect();
     let bus = at(&labels, "_BUS____2_TN");

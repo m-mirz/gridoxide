@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::dynamics::{EnergySource, GeneratorDynamics};
 use crate::cost::CostCurve;
 use crate::types::ZipKind;
 
@@ -111,7 +112,7 @@ pub struct Node {
     pub v_min: Option<f64>,
     pub v_max: Option<f64>,
     /// The angle held here, degrees, where this node is the angle reference. It is one while a
-    /// generator that holds its voltage is in service at it.
+    /// generator in service holds its voltage, or is at it and holds another node's.
     pub reference: Option<f64>,
     /// The [`Area`] it is in, by id. A node where areas meet may be in none.
     pub area: Option<String>,
@@ -170,6 +171,16 @@ pub struct ZeroSequence {
     pub b: f64,
 }
 
+/// A current above the permanent limit that a branch may carry for a while.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemporaryLimit {
+    /// A.
+    pub amps: f64,
+    /// Seconds. `None` where it is not said.
+    pub duration: Option<f64>,
+}
+
 /// A line or cable: a series impedance, with half of its shunt admittance at each end.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -196,6 +207,9 @@ pub struct Line {
     /// Current allowed at each end for good, A. Where `rating_mva` is given too, both hold.
     #[serde(default)]
     pub rating_a: [Option<f64>; 2],
+    /// What may flow at each end for a while.
+    #[serde(default)]
+    pub temporary_a: [Vec<TemporaryLimit>; 2],
     /// Limits on the angle at `from` less the one at `to`, degrees.
     pub angle_min: Option<f64>,
     pub angle_max: Option<f64>,
@@ -369,6 +383,9 @@ pub struct Transformer {
     /// Current allowed at each end for good, A. Where `rating_mva` is given too, both hold.
     #[serde(default)]
     pub rating_a: [Option<f64>; 2],
+    /// What may flow at each end for a while.
+    #[serde(default)]
+    pub temporary_a: [Vec<TemporaryLimit>; 2],
     /// Limits on the angle at `from` less the one at `to`, degrees.
     pub angle_min: Option<f64>,
     pub angle_max: Option<f64>,
@@ -414,6 +431,9 @@ pub struct Transformer3 {
     /// Current allowed at each winding for good, A.
     #[serde(default)]
     pub rating_a: [Option<f64>; 3],
+    /// What may flow at each end for a while.
+    #[serde(default)]
+    pub temporary_a: [Vec<TemporaryLimit>; 3],
 }
 
 fn constant_power() -> ZipKind {
@@ -437,6 +457,10 @@ pub struct Load {
     pub kind: ZipKind,
     /// What it feeds into a short circuit, as a motor does. `None`: nothing.
     pub infeed: Option<Infeed>,
+    /// The exponents by which its active and reactive power follow the voltage in a simulation over
+    /// time, from the power and the voltage at the start. `None`: 2, a constant admittance.
+    #[serde(default)]
+    pub exponents: Option<[f64; 2]>,
 }
 
 /// What a machine, or the grid beyond the model, feeds into a short circuit.
@@ -523,6 +547,9 @@ pub struct Generator {
     pub voltage_node: Option<String>,
     pub p_min: Option<f64>,
     pub p_max: Option<f64>,
+    /// Whether it takes up a share of an imbalance, by its `p_max`.
+    #[serde(default = "yes")]
+    pub participates: bool,
     pub q_min: Option<f64>,
     pub q_max: Option<f64>,
     /// Cost per hour over the output in MW.
@@ -532,6 +559,17 @@ pub struct Generator {
     pub kind: ZipKind,
     /// What it feeds into a short circuit. `None`: not known, so nothing, which the result says.
     pub infeed: Option<Infeed>,
+    #[serde(default)]
+    pub rated_mva: Option<f64>,
+    #[serde(default)]
+    pub source: Option<EnergySource>,
+    /// The transient reactance of a synchronous machine, per unit of `rated_mva`. Only for one
+    /// without [`dynamics`](Self::dynamics), which is then a typical one but for this.
+    #[serde(default)]
+    pub x_transient: Option<f64>,
+    /// What it does in a simulation over time. `None`: not known.
+    #[serde(default)]
+    pub dynamics: Option<GeneratorDynamics>,
 }
 
 /// The grid beyond the model: a fixed voltage, behind an impedance where its short-circuit power is

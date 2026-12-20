@@ -11,16 +11,20 @@
 //! - **`SynchronousMachine`s, `PowerElectronicsConnection`s, `ExternalNetworkInjection`s and
 //!   `StaticVarCompensator`s** are generators. The last has no active power.
 //! - **The angle reference** is the one the SV's `TopologicalIsland` names, else the machine of the
-//!   highest `referencePriority`. [`Model`] wants a generator to hold its voltage. Where none does,
-//!   a generator there is given the SV's voltage to hold, or the nominal one without an SV; where
-//!   there is no generator either, an external grid holds it.
+//!   highest `referencePriority`. [`Model`] wants a generator to hold its voltage, or one there to
+//!   hold another node's. Where none does, a generator there is given the SV's voltage to hold, or
+//!   the nominal one without an SV; where there is no generator either, an external grid holds it.
 //! - **IGMs merged at their boundary** bring a reference each, and one is kept: see
 //!   [`super::assemble_merged_references`].
 //! - **Limits**: of a machine's power from its `GeneratingUnit` and its capability curve, of a
 //!   node's voltage from its `VoltageLimit`s or its voltage level, and of a branch's current from
-//!   its permanent `CurrentLimit`s.
+//!   its `CurrentLimit`s: permanent ones and, with their `acceptableDuration`, temporary ones.
 //! - **Areas** are the `ControlArea`s for interchange. A `TieFlow` names where an area ends, and its
 //!   nodes are what is connected up to there. One without any has no nodes to find and is left out.
+//! - **What machines do over time** is read from the DY profile, by `cgmes/dynamics.rs`. A
+//!   `PowerElectronicsConnection` is a constant current, a `StaticVarCompensator` a constant
+//!   admittance and an `ExternalNetworkInjection` an infinite bus. Loads have the exponents of their
+//!   `LoadResponseCharacteristic`.
 //! - **HVDC**: the `DCNode`s, what is between them, and the converters between two of them and an AC
 //!   node. A converter whose control [`Model`] has no like of keeps its stated power. Its reactive
 //!   power is its `q`, also where it has a `targetQpcc`, which is for another place.
@@ -31,10 +35,11 @@ use super::limits::{self, Bounds};
 use super::measurements::add_measurements;
 use super::*;
 use crate::measurement_file::Place;
+use crate::model::dynamics::{EnergySource, GeneratorDynamics};
 use crate::model::{
     Area, Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Infeed,
-    InfeedLevel, Line, Load, Model, Node, Shunt, Switch, TapChanger, TapControl, TapStep, Topology,
-    Transformer, Transformer3, Winding, ZeroSequence,
+    InfeedLevel, Limit, Line, Load, Model, Node, Shunt, Switch, TapChanger, TapControl, TapStep,
+    Topology, Transformer, Transformer3, Winding, ZeroSequence,
 };
 use crate::topology::UnionFind;
 
@@ -78,7 +83,7 @@ pub fn to_model(ds: &CimDataset, mode: CgmesTopologyMode) -> Result<Model, Cgmes
     reader.missing_voltages();
     reader.references()?;
     reader.voltage_limits();
-    reader.ratings()?;
+    reader.ratings();
     reader.areas()?;
 
     let mut model = reader.model;
@@ -392,12 +397,26 @@ impl<'a> Reader<'a> {
                     name: name(e),
                     in_service,
                     infeed,
+                    exponents: self.exponents(e),
                     ..Load::new(node, value(p), value(q))
                 };
                 self.model.loads.insert(id, load);
             }
         }
         Ok(())
+    }
+
+    /// How a load follows its voltage. The characteristic is relative to the nominal voltage, but
+    /// the power a load has in the SSH is the one at its operating point.
+    fn exponents(&self, e: &Element) -> Option<[f64; 2]> {
+        let response = e.get_ref("EnergyConsumer.LoadResponse")?;
+        let response = self.ds.entries.get(response)?;
+        let of = |power: &str| {
+            let attr = format!("LoadResponseCharacteristic.{power}VoltageExponent");
+            response.get_f64(&attr).unwrap_or(0.0)
+        };
+        (response.get_bool("LoadResponseCharacteristic.exponentModel") == Some(true))
+            .then(|| [of("p"), of("q")])
     }
 
     /// What a motor feeds into a short circuit.
@@ -450,6 +469,7 @@ impl<'a> Reader<'a> {
     /// hold one node at different voltages decides.
     fn generators(&mut self) -> Result<(), CgmesError> {
         let machines_of = self.machines_of_units()?;
+        let mut data = super::dynamics::DynamicData::new(self.ds, self.model.base_mva);
         let mut assumed: BTreeMap<String, usize> = BTreeMap::new();
         for (class, p, q, q_min, q_max) in [
             (
@@ -509,10 +529,25 @@ impl<'a> Reader<'a> {
                 }
                 g.name = name(e);
                 g.in_service = in_service;
+                // The `maxP` of a grid beyond the model is no capacity: 100,000 MW in many files.
+                g.participates = class != "ExternalNetworkInjection";
                 g.infeed = match class {
                     "SynchronousMachine" => synchronous(e),
                     "ExternalNetworkInjection" => network(e),
                     _ => None,
+                };
+                g.dynamics = match class {
+                    "SynchronousMachine" => {
+                        g.rated_mva = given(e, "RotatingMachine.ratedS").filter(|s| *s > 0.0);
+                        g.source = (e.get_ref("RotatingMachine.GeneratingUnit"))
+                            .and_then(|unit| source(self.ds.entries.get(unit)?));
+                        g.x_transient = given(e, "SynchronousMachine.satDirectTransX");
+                        (data.of(e))
+                            .map(|unit| GeneratorDynamics::SynchronousMachine(Box::new(unit)))
+                    }
+                    "ExternalNetworkInjection" => Some(GeneratorDynamics::InfiniteBus),
+                    "StaticVarCompensator" => Some(GeneratorDynamics::ConstantAdmittance),
+                    _ => Some(GeneratorDynamics::ConstantCurrent),
                 };
                 if let Some((holds, kv)) = self.held_voltage(e, class, in_service)? {
                     g.voltage = Some(kv);
@@ -541,6 +576,7 @@ impl<'a> Reader<'a> {
                 self.model.generators.insert(id, g);
             }
         }
+        self.model.notes.extend(data.notes());
         for (note, count) in assumed {
             self.model.notes.push(format!("{count} machine(s): {note}"));
         }
@@ -866,6 +902,7 @@ impl<'a> Reader<'a> {
                 .unwrap_or(false),
             rating_mva: None,
             rating_a: [None; 2],
+            temporary_a: Default::default(),
             angle_min: None,
             angle_max: None,
         })
@@ -899,6 +936,7 @@ impl<'a> Reader<'a> {
             neutral: ends.map(neutral),
             rated_mva: ends.map(rated_mva),
             rating_a: [None; 3],
+            temporary_a: Default::default(),
         };
         for w in 0..3 {
             let terminal = terminals[w];
@@ -1047,34 +1085,31 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The permanent current limits. The temporary ones are not read.
-    fn ratings(&mut self) -> Result<(), CgmesError> {
-        let (limits, _) = cgmes_operational_limits(self.ds)?;
-        for (equipment, limits) in limits {
-            let terminals = self.terminals.of.get(equipment.as_str());
-            for (terminal, rating) in terminals.into_iter().flatten().zip(&limits.terminals) {
-                // Exports write 0 for a limit they don't have.
-                let Some(amps) = rating.patl_a.filter(|a| *a > 0.0) else {
-                    continue;
-                };
-                let Some((id, end)) = self.flow_end(terminal) else {
-                    continue;
-                };
-                let ends = if let Some(line) = self.model.lines.get_mut(&id) {
-                    line.rating_a.as_mut_slice()
-                } else if let Some(t) = self.model.transformers.get_mut(&id) {
-                    t.rating_a.as_mut_slice()
-                } else if let Some(t) = self.model.transformers3.get_mut(&id) {
-                    t.rating_a.as_mut_slice()
-                } else {
-                    continue;
-                };
-                if let Some(at) = ends.get_mut(end) {
-                    *at = Some(amps);
+    /// The current limits of the branches, permanent and temporary.
+    fn ratings(&mut self) {
+        for limit in limits::current_limits(self.ds) {
+            let Some((id, end)) = self.flow_end(limit.terminal) else {
+                continue;
+            };
+            let model = &mut self.model;
+            let (permanent, temporary) = if let Some(line) = model.lines.get_mut(&id) {
+                (&mut line.rating_a[..], &mut line.temporary_a[..])
+            } else if let Some(t) = model.transformers.get_mut(&id) {
+                (&mut t.rating_a[..], &mut t.temporary_a[..])
+            } else if let Some(t) = model.transformers3.get_mut(&id) {
+                (&mut t.rating_a[..], &mut t.temporary_a[..])
+            } else {
+                continue;
+            };
+            match limit.kind {
+                Limit::Temporary(limit) => temporary[end].push(limit),
+                // Of several the lowest, which is the one that binds.
+                Limit::Current(amps) => {
+                    permanent[end] = Some(permanent[end].map_or(amps, |other| amps.min(other)));
                 }
+                Limit::Power(_) => unreachable!("a CurrentLimit is in amperes"),
             }
         }
-        Ok(())
     }
 
     fn shunts(&mut self) -> Result<(), CgmesError> {
@@ -1677,7 +1712,13 @@ impl<'a> Reader<'a> {
             let is_kept = *references_here == 1;
 
             let mut holding = holders(&self.model, r.bus);
-            if holding.is_empty() {
+            // One there that holds the voltage of another node has the reference as well.
+            let holds_elsewhere = self.model.generators.iter().any(|(_, g)| {
+                g.in_service
+                    && g.voltage_node.is_some()
+                    && bus_of(&self.model, &g.node) == Some(r.bus)
+            });
+            if holding.is_empty() && !holds_elsewhere {
                 // Another than the kept one holds its voltage only if something generates there:
                 // an IGM's reference is usually a machine whose Q its exporter never scheduled.
                 let candidate = idle(&self.model, r.bus)
@@ -1750,6 +1791,18 @@ impl<'a> Reader<'a> {
         }
         Ok(())
     }
+}
+
+/// What drives the machines of a generating unit.
+fn source(unit: &Element) -> Option<EnergySource> {
+    Some(match unit.type_name() {
+        "HydroGeneratingUnit" => EnergySource::Hydro,
+        "NuclearGeneratingUnit" => EnergySource::Nuclear,
+        "ThermalGeneratingUnit" => EnergySource::Thermal,
+        "WindGeneratingUnit" => EnergySource::Wind,
+        "SolarGeneratingUnit" => EnergySource::Solar,
+        _ => return None,
+    })
 }
 
 /// A value where `0` means it was not given. Exports routinely write zeros for short-circuit data they

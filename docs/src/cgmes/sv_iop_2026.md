@@ -31,7 +31,7 @@ tool decodes. A converged answer is not taken as a result: each is held against 
 | Power flow | `Model.load` and `solve` on each case | the case's own SvVoltage | `test_power_flow` |
 | Flows | `Model.power_flow` | the SvPowerFlow of IGMs that agree with their SV | `test_flows_agree_with_the_published_flows` |
 | An outage | the model with `in_service` set to false | the same outage written into an SSH through cimoxide | `test_the_outage_equals_one_written_into_the_ssh` |
-| The SAR | `gridoxide.security_analysis`, `to_sar` | cimoxide's validation, beside the SAR ReliCapGrid supplies | `test_cimoxide_finds_nothing_on_the_results_or_new_on_the_header` |
+| The SAR | `Model.security_analysis`, `to_sar` | cimoxide's validation, beside the SAR ReliCapGrid supplies | `test_cimoxide_finds_nothing_on_the_results_or_new_on_the_header` |
 
 ## Finding the tests
 
@@ -42,7 +42,8 @@ tool decodes. A converged answer is not taken as a result: each is held against 
 | `python/tests/test_relicapgrid_security_analysis.py` | SAR_UC1 |
 | `python/tests/_relicapgrid.py` | what they share: the file groups, reading the data through cimoxide |
 | `tests/cgmes_relicapgrid_test.rs` | the importer's behaviour on this data, and the analysis's counts, in Rust |
-| `src/security_analysis.rs` | the analysis, with its unit tests |
+| `crates/gridoxide-core/src/model/security.rs` | the analysis, with its unit tests |
+| `src/cgmes/security.rs` | the CO files and the SAR |
 
 Problems a power flow finds in the data are pinned in `test_relicapgrid_power_flow.KNOWN`, each with its cause. A
 new entry there is a new difference to look at.
@@ -62,8 +63,8 @@ cargo test --release --features cgmes relicapgrid
 | Power flow | 17 cases (report Annex 2) | 13 solve with reactive limits, 6 IGMs agreeing with their SV; 4 stall on their data and converge without limits | `test_power_flow` |
 | Boundary | 8 IGMs | merging the boundary changes no voltage | `test_the_boundary_changes_nothing` |
 | Contingencies | 325, from 7 CO files | 312 solve on the CGM without limits, the reference taking the imbalance; 13 of Espheim's stall, unexplained | `test_every_contingency_runs_on_the_cgm` |
-| Security analysis | the CGM, 325 contingencies | 303 solve, the machines sharing the imbalance; 13 base-case and 3,984 post-contingency violations | `test_the_counts` |
-| SAR | 1 dataset, 4,071 results | cimoxide reports nothing on its results, and nothing on its header the supplied SAR's does not have | `test_cimoxide_finds_nothing_on_the_results_or_new_on_the_header` |
+| Security analysis | the CGM, 325 contingencies | 301 solve, the machines sharing the imbalance; 11 base-case and 3,364 post-contingency violations | `test_the_counts` |
+| SAR | 1 dataset, 3,429 results | cimoxide reports nothing on its results, and nothing on its header the supplied SAR's does not have | `test_cimoxide_finds_nothing_on_the_results_or_new_on_the_header` |
 
 ---
 
@@ -210,7 +211,7 @@ service, all `outOfService`, so the base model stays as it was.
 **Report.** Export a SAR: the tool produces security analysis results and exports them; the export is checked against the
 profile, and for consistency.
 
-**What gridoxide does.** `gridoxide.security_analysis` solves the CGM's base case and each contingency, without reactive
+**What gridoxide does.** `Model.security_analysis` solves the CGM's base case and each contingency, without reactive
 limits as its base stalls with them, and holds each terminal's current against its limits; `to_sar` writes the violations,
 and the base case of each terminal a contingency violates. See [Security Analysis and the SAR](./security_analysis.md).
 
@@ -218,38 +219,41 @@ and the base case of each terminal a contingency violates. See [Security Analysi
 
 | | Results |
 |---|---|
-| Contingencies solved / not converging | 303 / 22, Espheim's; the profile has no place for these, so they are not in the SAR |
-| Base-case violations of PATL | 13 |
-| Contingency results | 3,984, on 302 contingencies |
-| Of those, on a limit the base case does not violate | 208, on 81 contingencies and 52 terminals |
-| Base cases of other terminals, given for comparison | 52, for 4,049 results in the dataset |
+| Contingencies solved / not converging | 301 / 22, Espheim's; the profile has no place for these, so they are not in the SAR |
+| Contingencies not solved | 2, of what the model does not have: one of two busbar sections, and one of a transformer the TP has on no node |
+| Base-case violations of PATL | 11 |
+| Contingency results | 3,364, on 300 contingencies |
+| Of those, on a limit the base case does not violate | 214, on 81 contingencies and 54 terminals |
+| Base cases of other terminals, given for comparison | 54, for 3,429 results in the dataset |
 | Machines shared past their limits | none, in the base case or any contingency solved |
 
-The largest of the 208 are `68-81` at 192% and `65-68` at 178% after `CO190_Aaa_1_`, `CT11_T401` at 167% after
-`CO31_CT112_T401`, and `GA-TR2_1` at 162% after `CO3`.
+The largest of the 214 are `BO-TR2_3` at 194% after `CO1_CL7_and_CT72_T1_LAST`, `68-81` at 192% and `65-68` at 178% after
+`CO190_Aaa_1_`, and `CT11_T401` at 168% after `CO31_CT112_T401`.
 
 **How far the numbers can be taken.**
 
 - *The flows.* `test_flows_agree_with_the_published_flows` compares them with SvPowerFlow on the three IGMs that agree with
   their SV: a median of at most 0.5 MVA, at most 7 MVA. On the CGM they are up to 746 MVA off its SV, which is no solution
   of its SSH_2.
-- *The state.* The CGM's base is what its SSH_2 gives without reactive limits, as low as 0.75 p.u.
+- *The state.* The CGM's base is what its SSH_2 gives without reactive limits, as low as 0.77 p.u. where the reference
+  takes the imbalance.
 - *The imbalance.* `SSH_2` schedules some 530 to 650 MW more than the CGM takes, and who takes that changes the answer
   (`test_the_answer_depends_on_who_takes_the_imbalance`):
 
   | `sharing` | Solved / stalled | Base-case violations | `BO-TR2_3`, behind the reference: contingencies, worst |
   |---|---|---|---|
-  | `capability`, by `maxOperatingP` (default) | 303 / 22 | 13 | 302, 126% |
-  | `reference`, the CGM's one reference | 312 / 13 | 17 | 311, 597% |
-  | `equal`, the same for every generator bus | 287 / 38 | 21 | 286, 126% |
+  | `capability`, by `maxOperatingP` (default) | 301 / 22 | 11 | 2, 194% |
+  | `reference`, the CGM's one reference | 310 / 13 | 17 | 296, 525% |
+  | `equal`, the same for every generator bus | 285 / 38 | 19 | none |
 
   None is a dispatch. `reference` is how the CGM's SV was made, which therefore fits it best, and cannot validate the
   others: there only two machines leave their schedule, and BO-G1, scheduled at 52.8 MW, runs at -481.8 MW
   (`test_the_cgms_state_leaves_the_imbalance_on_one_machine`). `normalPF` is scaled per IGM, so Belgovia's 2 units (700 MW)
   would take the share of Svedala's 38 (16,750 MW) (`test_normal_pf_is_scaled_per_igm`).
-- *No outside check.* The supplied SAR's one base case agrees with every choice: a dead-end stub under 2 MW, set by local
-  data, so it says little for the solver (`test_the_supplied_sars_base_case_cannot_tell_them_apart`). Its one contingency
-  result is on the line that contingency trips, so there is nothing to compare.
+- *Little outside check.* The supplied SAR has one base case, the charging of a dead-end line under 2 MW. `reference`
+  gives its flow, and `capability` the one of the CGM's SvPowerFlow, 0.03 MW apart
+  (`test_the_supplied_sars_one_base_case`). Its one contingency result is on the line that contingency trips, so there
+  is nothing to compare.
 - *The limits.* Only PATL. All 578 TATLs are 500 A and none is above its PATL, so they cannot be what they say
   (`test_every_tatl_in_the_data_is_500_a_and_none_above_its_patl`). Remedial actions are not applied.
 

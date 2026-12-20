@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use gridoxide::dynamics::dyd::{self, DydError, DydWarning};
-use gridoxide::dynamics::json::{AvrSpec, GovSpec, MachineSpec, StepUp};
+use gridoxide::model::dynamics::{AvrSpec, GovSpec, MachineSpec, StepUp};
 
 const DIR: &str = "tests/data/benchmark-grids/dynawo/ieee14_fault";
 

@@ -59,12 +59,14 @@ pub mod dae;
 pub mod dyd;
 pub mod dyr;
 pub mod events;
+pub mod from_model;
 pub mod init;
 pub mod integrator;
 pub mod json;
 pub mod models;
 pub mod shift;
 pub mod smallsignal;
+mod typical;
 pub mod watch;
 
 use num_complex::Complex;

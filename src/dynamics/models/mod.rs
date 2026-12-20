@@ -69,6 +69,8 @@ pub mod unit;
 
 use num_complex::Complex;
 
+use crate::model::dynamics::Limits;
+
 pub use avr::{Sexs, VrProportional};
 pub use gov::{GoverProportional, Tgov1};
 pub use load::{ExponentialLoad, ZipLoad};
@@ -76,7 +78,7 @@ pub use machine::{
     GenCls, GenRound, GenSalient, GenTransient, Machine, MachineInit, MachineJacobian,
 };
 pub use pss::Stab1;
-pub use saturated::{GenSaturated, Saturation};
+pub use saturated::GenSaturated;
 pub use unit::GeneratingUnit;
 
 /// The four partial-derivative blocks a model contributes to the DAE Jacobian.
@@ -302,19 +304,6 @@ pub trait DynamicModel: std::fmt::Debug {
     fn initialize(&mut self, v: Complex<f64>, s: Complex<f64>) -> Result<Vec<f64>, InitError>;
 }
 
-/// A limit on a state or an output. `None` on either side means unbounded.
-///
-/// Held as `Option<f64>` rather than `±∞` because these come from and go back
-/// to JSON, which has no infinity — `null` is the natural spelling of "no
-/// limit" and survives a round trip, where `f64::INFINITY` does not.
-#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Limits {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max: Option<f64>,
-}
-
 /// Which side of its limits a quantity is being held on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LimitState {
@@ -324,31 +313,8 @@ pub enum LimitState {
     AtMin,
 }
 
-impl Limits {
-    pub const NONE: Limits = Limits {
-        min: None,
-        max: None,
-    };
-
-    pub fn new(min: f64, max: f64) -> Self {
-        Self {
-            min: Some(min),
-            max: Some(max),
-        }
-    }
-
-    pub fn lower(&self) -> f64 {
-        self.min.unwrap_or(f64::NEG_INFINITY)
-    }
-
-    pub fn upper(&self) -> f64 {
-        self.max.unwrap_or(f64::INFINITY)
-    }
-
-    pub fn is_bounded(&self) -> bool {
-        self.min.is_some() || self.max.is_some()
-    }
-
+/// Holding a quantity within [`Limits`] during a run.
+pub trait Limiting {
     /// Which limit, if any, is holding a quantity — decided **once per step**.
     ///
     /// This is the **non-windup** rule: a state at its boundary with a
@@ -369,7 +335,26 @@ impl Limits {
     /// Frozen, the step is smooth and converges; the set updates between steps,
     /// so a limit engages one step late. At a five-millisecond step that is not
     /// a modelling error worth the machinery to avoid.
-    pub fn latch(&self, x: f64, dx: f64) -> LimitState {
+    fn latch(&self, x: f64, dx: f64) -> LimitState;
+
+    /// The derivative a latched state actually gets: zero while held.
+    fn held(&self, state: LimitState, dx: f64) -> f64;
+
+    /// The value and sensitivity scale of an output under a latched limit.
+    fn under(&self, state: LimitState, y: f64) -> (f64, f64);
+
+    /// A clamp, used by [`Control::project`] to put a state back on its
+    /// boundary after a step that carried it past. Not used inside a step —
+    /// there, [`under`](Self::under) applies the *latched* branch instead, so
+    /// that the step's residual stays smooth.
+    fn clamp(&self, y: f64) -> (f64, f64);
+
+    /// Rejects an equilibrium the limits cannot hold.
+    fn require(&self, name: &'static str, y: f64) -> Result<(), InitError>;
+}
+
+impl Limiting for Limits {
+    fn latch(&self, x: f64, dx: f64) -> LimitState {
         if x >= self.upper() && dx > 0.0 {
             LimitState::AtMax
         } else if x <= self.lower() && dx < 0.0 {
@@ -379,16 +364,14 @@ impl Limits {
         }
     }
 
-    /// The derivative a latched state actually gets: zero while held.
-    pub fn held(&self, state: LimitState, dx: f64) -> f64 {
+    fn held(&self, state: LimitState, dx: f64) -> f64 {
         match state {
             LimitState::Free => dx,
             _ => 0.0,
         }
     }
 
-    /// The value and sensitivity scale of an output under a latched limit.
-    pub fn under(&self, state: LimitState, y: f64) -> (f64, f64) {
+    fn under(&self, state: LimitState, y: f64) -> (f64, f64) {
         match state {
             LimitState::Free => (y, 1.0),
             LimitState::AtMax => (self.upper(), 0.0),
@@ -396,11 +379,7 @@ impl Limits {
         }
     }
 
-    /// A clamp, used by [`Control::project`] to put a state back on its
-    /// boundary after a step that carried it past. Not used inside a step —
-    /// there, [`under`](Self::under) applies the *latched* branch instead, so
-    /// that the step's residual stays smooth.
-    pub fn clamp(&self, y: f64) -> (f64, f64) {
+    fn clamp(&self, y: f64) -> (f64, f64) {
         if y > self.upper() {
             (self.upper(), 0.0)
         } else if y < self.lower() {
@@ -410,8 +389,7 @@ impl Limits {
         }
     }
 
-    /// Rejects an equilibrium the limits cannot hold.
-    pub fn require(&self, name: &'static str, y: f64) -> Result<(), InitError> {
+    fn require(&self, name: &'static str, y: f64) -> Result<(), InitError> {
         if y > self.upper() || y < self.lower() {
             return Err(InitError::OutsideLimits { name, value: y });
         }

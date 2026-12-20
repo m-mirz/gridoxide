@@ -24,8 +24,6 @@ use pyo3::prelude::*;
 #[cfg(feature = "gpu")]
 use crate::batch::{BatchSolver, BatchStart};
 use crate::batch::{BusOverride, Scenario};
-#[cfg(feature = "cgmes")]
-use crate::cgmes::load_profiles;
 use crate::linear::DcApproximation;
 #[cfg(feature = "gpu")]
 use crate::linear::DcIslandStatus;
@@ -40,6 +38,7 @@ use crate::types::{Bus, Line, Transformer};
 mod compiled;
 mod estimation;
 mod model;
+mod security;
 
 fn parse_backend(name: &str) -> PyResult<JacobianBackend> {
     match name {
@@ -312,6 +311,53 @@ impl DynamicsResult {
     }
 }
 
+#[cfg(feature = "dynamics")]
+fn dynamics_backend(name: Option<&str>) -> PyResult<crate::solver::JacobianBackend> {
+    use crate::solver::JacobianBackend;
+    match name {
+        None | Some("scalar") => Ok(JacobianBackend::Scalar),
+        Some("klu_native") => Ok(JacobianBackend::KluNative),
+        Some(other) => Err(PyValueError::new_err(format!(
+            "backend must be \"scalar\" or \"klu_native\", got {other:?}"
+        ))),
+    }
+}
+
+#[cfg(feature = "dynamics")]
+impl DynamicsResult {
+    fn new(
+        report: crate::dynamics::DynamicsReport,
+        system: &crate::dynamics::DynamicSystem,
+    ) -> Self {
+        use crate::dynamics::DynamicsStatus;
+        let status = match report.status {
+            DynamicsStatus::Completed => "completed".to_string(),
+            DynamicsStatus::NewtonFailed { time } => format!("newton_failed at {time}"),
+            DynamicsStatus::Singular { time } => format!("singular at {time}"),
+            DynamicsStatus::LostSynchronism { time } => format!("lost_synchronism at {time}"),
+            DynamicsStatus::Stopped { time } => format!("stopped at {time}"),
+        };
+        DynamicsResult {
+            status,
+            steps: report.steps,
+            newton_iterations: report.newton_iterations,
+            events_applied: report.events_applied,
+            warnings: report.warnings.iter().map(|w| w.to_string()).collect(),
+            relay_actions: report
+                .relay_actions
+                .iter()
+                .map(|a| (a.id.clone(), a.crossed_at, a.fired_at))
+                .collect(),
+            loss_of_synchronism: report
+                .loss_of_synchronism
+                .map(|l| (system.device_id(l.unit).to_string(), l.time, l.angle)),
+            time: report.trajectory.time,
+            names: report.trajectory.names,
+            rows: report.trajectory.rows,
+        }
+    }
+}
+
 /// Runs an RMS (phasor-domain) dynamic simulation over a gridoxide JSON
 /// document carrying a `dynamics` section.
 ///
@@ -356,19 +402,9 @@ fn dynamics(
     speed_voltages: Option<bool>,
     relays: Option<Vec<Bound<'_, pyo3::types::PyAny>>>,
 ) -> PyResult<DynamicsResult> {
-    use crate::dynamics::{DynamicsOptions, DynamicsStatus, json, run_dynamics};
-    use crate::solver::JacobianBackend;
+    use crate::dynamics::{DynamicsOptions, json, run_dynamics};
 
-    let backend = match backend {
-        None | Some("scalar") => JacobianBackend::Scalar,
-        Some("klu_native") => JacobianBackend::KluNative,
-        Some(other) => {
-            return Err(PyValueError::new_err(format!(
-                "backend must be \"scalar\" or \"klu_native\", got {other:?}"
-            )));
-        }
-    };
-
+    let backend = dynamics_backend(backend)?;
     let mut document = json::read(path).map_err(|e| PyValueError::new_err(e.to_string()))?;
     // The document states this; the argument overrides it, so one case can be
     // asked both ways without editing the file.
@@ -426,31 +462,7 @@ fn dynamics(
         },
     );
 
-    let status = match report.status {
-        DynamicsStatus::Completed => "completed".to_string(),
-        DynamicsStatus::NewtonFailed { time } => format!("newton_failed at {time}"),
-        DynamicsStatus::Singular { time } => format!("singular at {time}"),
-        DynamicsStatus::LostSynchronism { time } => format!("lost_synchronism at {time}"),
-        DynamicsStatus::Stopped { time } => format!("stopped at {time}"),
-    };
-    Ok(DynamicsResult {
-        status,
-        steps: report.steps,
-        newton_iterations: report.newton_iterations,
-        events_applied: report.events_applied,
-        warnings: report.warnings.iter().map(|w| w.to_string()).collect(),
-        relay_actions: report
-            .relay_actions
-            .iter()
-            .map(|a| (a.id.clone(), a.crossed_at, a.fired_at))
-            .collect(),
-        loss_of_synchronism: report
-            .loss_of_synchronism
-            .map(|l| (system.device_id(l.unit).to_string(), l.time, l.angle)),
-        time: report.trajectory.time,
-        names: report.trajectory.names,
-        rows: report.trajectory.rows,
-    })
+    Ok(DynamicsResult::new(report, &system))
 }
 
 /// One mode of the linearized system.
@@ -2405,167 +2417,6 @@ impl GpuDcSolver {
     }
 }
 
-/// The result of `security_analysis`.
-#[cfg(feature = "cgmes")]
-#[pyclass(name = "SecurityAnalysis")]
-struct PySecurityAnalysis {
-    inner: crate::security_analysis::SecurityAnalysis,
-}
-
-#[cfg(feature = "cgmes")]
-#[pymethods]
-impl PySecurityAnalysis {
-    /// Contingencies solved.
-    #[getter]
-    fn solved(&self) -> usize {
-        self.inner.solved
-    }
-
-    /// The contingencies that did not converge, by mRID.
-    #[getter]
-    fn stalled(&self) -> Vec<String> {
-        self.inner.stalled.clone()
-    }
-
-    /// The contingencies naming equipment the model lacks, by mRID.
-    #[getter]
-    fn absent(&self) -> Vec<String> {
-        self.inner.absent.clone()
-    }
-
-    #[getter]
-    fn scenario_time(&self) -> String {
-        self.inner.scenario_time.clone()
-    }
-
-    /// The contingency datasets' identifiers, which the SAR requires.
-    #[getter]
-    fn requires(&self) -> Vec<String> {
-        self.inner.requires.clone()
-    }
-
-    /// The base case's flow at each terminal, by mRID: `(p, q, i)` in MW, Mvar and A.
-    fn base_flows(&self) -> std::collections::HashMap<String, (f64, f64, f64)> {
-        self.inner
-            .base
-            .iter()
-            .map(|(mrid, flow)| (mrid.clone(), (flow.p_mw, flow.q_mvar, flow.amps)))
-            .collect()
-    }
-
-    /// At each terminal with a limit, its highest flow after any one contingency, by mRID:
-    /// `(contingency, p, q, i)` in MW, Mvar and A.
-    fn worst_flows(&self) -> std::collections::HashMap<String, (String, f64, f64, f64)> {
-        self.inner
-            .worst
-            .iter()
-            .map(|(mrid, w)| {
-                let f = w.flow;
-                (
-                    mrid.clone(),
-                    (w.contingency.clone(), f.p_mw, f.q_mvar, f.amps),
-                )
-            })
-            .collect()
-    }
-
-    /// Each violated limit in each state, as a dict: `contingency` (`None` in the base case),
-    /// `terminal`, `limit`, `limit_a`, `percent`, `p`, `q`, `i`.
-    fn violations(&self, py: Python<'_>) -> PyResult<Vec<Py<pyo3::types::PyDict>>> {
-        self.inner
-            .violations
-            .iter()
-            .map(|v| {
-                let d = pyo3::types::PyDict::new(py);
-                d.set_item("contingency", v.contingency.as_deref())?;
-                d.set_item("terminal", &v.terminal)?;
-                d.set_item("limit", &v.limit.mrid)?;
-                d.set_item("limit_a", v.limit.amps)?;
-                d.set_item("percent", v.percent())?;
-                d.set_item("p", v.flow.p_mw)?;
-                d.set_item("q", v.flow.q_mvar)?;
-                d.set_item("i", v.flow.amps)?;
-                Ok(d.unbind())
-            })
-            .collect()
-    }
-
-    /// Where capability sharing moved a machine past a limit: `(contingency, machine, MW, limit)`.
-    fn past_limits(&self) -> Vec<(Option<String>, String, f64, f64)> {
-        self.inner
-            .past_limits
-            .iter()
-            .map(|p| (p.contingency.clone(), p.machine.clone(), p.mw, p.limit))
-            .collect()
-    }
-
-    /// The analysis as a dataset of the `SecurityAnalysisResult` profile, as text.
-    #[pyo3(signature = (publisher, is_version_of, rights_holder, generated_at, title, description))]
-    fn to_sar(
-        &self,
-        publisher: String,
-        is_version_of: String,
-        rights_holder: String,
-        generated_at: String,
-        title: String,
-        description: String,
-    ) -> PyResult<String> {
-        self.inner
-            .to_sar(&crate::security_analysis::SarHeader {
-                title,
-                description,
-                publisher,
-                is_version_of,
-                rights_holder,
-                generated_at,
-            })
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
-    }
-}
-
-/// Solves a CGMES model's base case and each contingency of its CO files, and holds each
-/// terminal's current against its limits. `sharing` is who takes the imbalance: `"capability"`
-/// (the machines by `maxOperatingP`), `"reference"` or `"equal"`. `topology` is where the buses
-/// come from: `"tp"`, the TP's `TopologicalNode`s, or `"switches"`, the switches as the SSH sets
-/// them.
-#[cfg(feature = "cgmes")]
-#[pyfunction]
-#[pyo3(signature = (paths, contingency_paths, sharing="capability", enforce_q_limits=false, topology="tp"))]
-fn security_analysis(
-    paths: Vec<String>,
-    contingency_paths: Vec<String>,
-    sharing: &str,
-    enforce_q_limits: bool,
-    topology: &str,
-) -> PyResult<PySecurityAnalysis> {
-    let topology = match topology {
-        "tp" => crate::cgmes::CgmesTopologyMode::BusBranchFromTp,
-        "switches" => crate::cgmes::CgmesTopologyMode::NodeBreakerFromEq,
-        other => {
-            return Err(PyValueError::new_err(format!(
-                "unknown topology '{other}', expected 'tp' or 'switches'"
-            )));
-        }
-    };
-    let decode = |paths: &[String]| {
-        let refs: Vec<&std::path::Path> = paths.iter().map(std::path::Path::new).collect();
-        load_profiles(&refs)
-            .map_err(|e| PyRuntimeError::new_err(format!("decoding CGMES profiles: {e}")))
-    };
-    let mut grid = decode(&paths)?;
-    let contingencies = decode(&contingency_paths)?;
-    let options = crate::security_analysis::SecurityOptions {
-        sharing: sharing.parse().map_err(PyValueError::new_err)?,
-        enforce_q_limits,
-        topology,
-        ..Default::default()
-    };
-    Ok(PySecurityAnalysis {
-        inner: crate::security_analysis::run(&mut grid, &contingencies, &options)
-            .map_err(PyRuntimeError::new_err)?,
-    })
-}
-
 #[pymodule]
 fn _gridoxide(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<model::PyModel>()?;
@@ -2574,6 +2425,7 @@ fn _gridoxide(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<model::PyPowerFlow>()?;
     m.add_class::<model::PyShortCircuit>()?;
     m.add_class::<model::PyFault>()?;
+    m.add_class::<security::PySecurityAnalysis>()?;
     m.add_class::<estimation::PyStateEstimation>()?;
     m.add_class::<estimation::PyResidual>()?;
     m.add_class::<estimation::PyObservability>()?;
@@ -2582,8 +2434,7 @@ fn _gridoxide(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<compiled::CompiledModel>()?;
     #[cfg(feature = "cgmes")]
     {
-        m.add_class::<PySecurityAnalysis>()?;
-        m.add_function(wrap_pyfunction!(security_analysis, m)?)?;
+        m.add_function(wrap_pyfunction!(security::read_contingencies, m)?)?;
     }
     m.add_class::<BatchResult>()?;
     m.add_class::<ContingencyResult>()?;

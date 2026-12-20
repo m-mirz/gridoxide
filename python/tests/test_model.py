@@ -289,3 +289,33 @@ def test_ucte_and_iidm_are_read():
     for end in (0, 1):
         ours_there, theirs_there = (r.lines["BBE1AA1  BBE2AA1  1"][end] for r in (ours, theirs))
         assert ours_there == pytest.approx(theirs_there, abs=1e-6)
+
+
+def test_each_branch_is_taken_out_in_turn(model):
+    for branch in [*model.lines.values(), *model.transformers.values()]:
+        branch.rating_mva = None
+    line = model.lines["branch 1"]
+    flow = max(abs(complex(*end)) for end in model.power_flow().lines["branch 1"])
+    line.rating_mva = 1.01 * flow
+    found = model.security_analysis(sharing="reference")
+    branches = len(model.lines) + len(model.transformers)
+    assert found.solved + len(found.stalled) == branches and found.absent == []
+    assert found.violations, "some outage loads it more"
+    for v in found.violations:
+        assert (v["branch"], v["kind"], v["limit"]) == ("branch 1", "power", line.rating_mva)
+        assert v["contingency"] not in (None, "branch 1")
+        assert v["percent"] == pytest.approx(100 * abs(complex(v["p"], v["q"])) / line.rating_mva)
+
+    # The worst is the power flow of that outage.
+    worst = found.worst_flows["branch 1", 0]
+    out = worst["contingency"]
+    after = model.copy()
+    (after.lines if out in after.lines else after.transformers)[out].in_service = False
+    assert after.power_flow().lines["branch 1"][0] == pytest.approx((worst["p"], worst["q"]), abs=1e-6)
+
+    two = model.security_analysis({"both": [out, "branch 1"], "elsewhere": ["no such line"]}, sharing="reference")
+    assert (two.solved + len(two.stalled), two.absent) == (1, ["elsewhere"])
+    with pytest.raises(ValueError, match="list of ids"):
+        model.security_analysis({"one": "branch 1"})
+    with pytest.raises(ValueError, match="sharing"):
+        model.security_analysis(sharing="nonsense")

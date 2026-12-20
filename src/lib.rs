@@ -16,8 +16,8 @@ pub use gridoxide_core::{
 };
 pub use gridoxide_core::{
     ac_sensitivity, batch, bde, branch_flow, constrained, continuation, cost, dc, dispatch,
-    injection_hessian, jacobian, json, linear, measurement, model, network, outerloop, qv, ratings,
-    roots, scenario, se, shortcircuit, solver, switches, topology, types,
+    injection_hessian, jacobian, json, linear, measurement, model, network, outerloop, qv, roots,
+    scenario, se, shortcircuit, solver, switches, topology, types,
 };
 
 #[cfg(feature = "capi")]
@@ -43,8 +43,6 @@ pub use gridoxide_gpu as gpu;
 mod python;
 #[cfg(feature = "rao")]
 pub mod rao;
-#[cfg(feature = "cgmes")]
-pub mod security_analysis;
 pub mod switch_branches;
 #[cfg(feature = "ucte")]
 pub mod ucte;

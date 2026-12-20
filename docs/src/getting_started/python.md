@@ -25,7 +25,8 @@ package's own PyPI landing page and carries a full worked example of the PGM for
 
 `gridoxide.Model` loads a grid once, to be changed by the ids of its equipment and analysed again: see
 [The Model](./model.md). For many runs on one grid, `model.compile()` makes a `CompiledModel`, below.
-Continuation, AC sensitivities and dynamics each still read a file of their own.
+Continuation and AC sensitivities each still read a file of their own, as does `gridoxide.dynamics`, beside
+`Model.simulate`.
 
 ## `CompiledModel`: many runs on one grid
 
@@ -343,9 +344,9 @@ python -m gridoxide.matpower case14.m case14.json    # also writes case14.opf.js
 
 ### Security analysis
 
-`gridoxide.security_analysis(profiles, co_files)` solves a model's base case and each contingency of its CO files,
-holds each terminal's current against its limits and writes a SAR: see
-[Security Analysis and the SAR](../cgmes/security_analysis.md).
+`Model.security_analysis` solves [a model](./model.md#security-analysis) and each contingency, and holds what flows
+against the limits. `gridoxide.read_contingencies` reads the contingencies from CGMES's CO files, and the result's
+`to_sar` writes a SAR: see [Security Analysis and the SAR](../cgmes/security_analysis.md).
 
 ## Backends available from Python
 

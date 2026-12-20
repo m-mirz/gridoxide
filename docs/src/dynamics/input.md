@@ -1,7 +1,7 @@
 # Reading Dynamic Data
 
-Four readers, all producing the same internal representation. Nothing downstream of them knows
-which format a case arrived in.
+Four ways in, all producing the same internal representation. Nothing downstream of them knows
+which one a case took.
 
 ## gridoxide JSON
 
@@ -158,10 +158,56 @@ A bus whose voltage a generator holds starts at the voltage the IIDM file record
 generator's `targetV`. The two differ where the generator is at a reactive limit, and Dynawo starts
 from the recorded state.
 
+## A model
+
+`dynamics::from_model::build` takes a [model](../getting_started/model.md#simulation-over-time), solves its
+power flow and returns the system at that operating point. In Python it is `Model.simulate`. What each
+generator does is its `dynamics`:
+
+| `kind` | |
+|---|---|
+| `synchronous_machine` | a `machine` with, if wanted, an `avr`, a `gov`, a `pss` and a `step_up`, spelled as in the JSON above; the governor is per unit on the model's `base_mva` |
+| `constant_current` | a current that follows the angle of its voltage |
+| `constant_admittance` | what feeds in reactive power as a capacitor does |
+| `infinite_bus` | its node's voltage and frequency are held |
+
+An external grid is an infinite bus too, behind its impedance if it has one. So a generator tripped in
+a model with either shows no lasting frequency dip.
+
+**Wind and solar units** need no data: behind a converter there is no rotor to swing, and they are
+constant currents. So is any other net injection, such as a boundary's or a DC link's. As an admittance,
+a source would grow with the square of the voltage.
+
+**Loads** with `exponents` follow their voltage by them, starting from the power they draw at the
+operating point. Every other load is a constant admittance.
+
+**Several generators on one node** start from the output each has in the power flow. A power flow finds
+only the sum, and [its rules](../getting_started/model.md#results) divide it. A wrong division is
+self-consistent and nothing downstream can detect it, so this is an assumption wherever the schedule is
+not what the solve found.
+
+**Without dynamic data** a generator is refused, unless `typical_data` is set. It is then the classical
+machine that the IEEE Reliability Test System 1996 (table 15) gives as typical of its `source`:
+
+| `source` | `X'd` | `H`, s |
+|---|---|---|
+| hydro | 0.28 | 3.30 |
+| nuclear | 0.40 | 4.25 |
+| thermal, or not stated | 0.30 | 2.55 |
+
+Both are on its `rated_mva`, which it needs; the table has the inertia per MW of unit size, converted here
+by its own ratio of MW to MVA. An `x_transient` in the model replaces `X'd`. No damping is stated, so none
+is assumed, and neither regulators nor damper windings are there to add any. Runs on such data show how a
+grid of this shape can swing. They are no statement about the real one.
+
+The result's notes name the generators on typical data, machines at an infinite bus, net injections, and
+islands without a machine, whose voltages are held.
+
+The frequency and the [speed voltages](./validation.md) are options.
+
 ## CGMES, with a DY profile
 
-`cgmes::dynamics::cgmes_to_dynamics` takes a CGMES model, its converted network and the buses of its
-solved power flow, and returns the system at that operating point. Machines are matched by
+The model read from CGMES has the DY profile's data. Machines are matched by
 `SynchronousMachineDynamics.SynchronousMachine`:
 
 | DY class | model |
@@ -172,51 +218,19 @@ solved power flow, and returns the system at that operating point. Machines are 
 | `ExcSEXS` | SEXS, unless it has its PI controller (`tc` above zero) |
 | `GovSteam0` | TGOV1 |
 
-Everything per unit is on `RotatingMachine.ratedS`. An `ExternalNetworkInjection` is an infinite bus:
-its voltage and frequency are held, so a generator tripped in a model with one shows no lasting
-frequency dip.
-
-**Wind and solar units** are constant currents that follow the angle of their voltage, also where the
-model has them as a `SynchronousMachine`: behind a converter there is no rotor to swing. So is any
-other net injection, such as a boundary's. As an admittance, a source would grow with the square of the
-voltage.
+Everything per unit is on `RotatingMachine.ratedS`. An `ExternalNetworkInjection` is an infinite bus, a
+`PowerElectronicsConnection` a constant current and a `StaticVarCompensator` a constant admittance. The
+`GeneratingUnit`'s class says what drives a machine, and `satDirectTransX` is its transient reactance. A
+load's exponents are those of its `LoadResponseCharacteristic`.
 
 **Saturation** comes as two factors per axis, at 1.0 and 1.2 per unit: by how much more field current
 than the air-gap line's the machine needs there, with no load. The model's `m·ψ^n` goes through both, so
 `m = S(1.0)` and `n = ln(S(1.2) / S(1.0)) / ln 1.2`. With load, programs differ in which flux they take
 for `ψ`. Here it is the one in the air gap, as in Dynawo.
 
-**Loads** whose `LoadResponseCharacteristic` states exponents follow their voltage by them, starting from
-the power they draw at the operating point. Every other load is a constant admittance.
-
-**Several machines on one node** divide what the power flow has only as a sum. Each keeps its scheduled
-power, and only what the solve added is shared: active power, which a slack bus takes up, by rating, and
-reactive power by the width of the limits of those that regulate a voltage. A wrong division is
-self-consistent and nothing downstream can detect it, so this is an assumption wherever the schedule is
-not what the solve found.
-
-**Without dynamic data** a machine is refused, unless `typical_data` is set. It is then the classical
-machine that the IEEE Reliability Test System 1996 (table 15) gives as typical of its kind:
-
-| `GeneratingUnit` | `X'd` | `H`, s |
-|---|---|---|
-| hydro | 0.28 | 3.30 |
-| nuclear | 0.40 | 4.25 |
-| thermal, or not stated | 0.30 | 2.55 |
-
-Both are on the machine's rating; the table has the inertia per MW of unit size, converted here by its
-own ratio of MW to MVA. A `satDirectTransX` in the model replaces `X'd`. No damping is stated, so none is
-assumed, and neither regulators nor damper windings are there to add any. Runs on such data show how a
-grid of this shape can swing. They are no statement about the real one.
-
-**What is refused** besides: a machine of a class with no model here. With `typical_data` it is a
-typical one too. **What is reported**: machines on typical data; every other exciter and governor,
-without which a machine keeps the field voltage or mechanical power of its operating point, and all
-stabilizers; saturation factors that give no curve; machines at an infinite bus; net injections; and
-islands without a machine, whose voltages are held.
-
-The frequency and the [speed voltages](./validation.md) are options, as the DY profile states
-neither.
+**What has no model here** is in the model's notes: every other machine, exciter and governor, all
+stabilizers, and saturation factors that give no curve. Without its exciter or governor a machine keeps the
+field voltage or mechanical power of its operating point. Without a model for itself it has no `dynamics`.
 
 ## Limits are carried through
 
@@ -231,6 +245,7 @@ initialization reproduces Dynawo's `efdPu` exactly.
 
 PSS/E gives two points on a curve, `S(1.0)` and `S(1.2)`. Dynawo gives an exponential
 characteristic, `md`/`mq`/`nd`/`nq`. The two are not convertible without committing to a curve
-shape. Dynawo's is the one [implemented](./models.md), so its reader uses it; the PSS/E and CGMES
-readers parse theirs and **report a nonzero value** — because ignoring it changes answers, and a
-silent drop is exactly what surfaces later as a small unexplained disagreement with a reference.
+shape. Dynawo's is the one [implemented](./models.md). The PSS/E reader parses its points and **reports a
+nonzero value** — because ignoring it changes answers, and a silent drop is exactly what surfaces later as a
+small unexplained disagreement with a reference. CGMES gives two points as well, and there Dynawo's shape is
+[drawn through them](#cgmes-with-a-dy-profile).

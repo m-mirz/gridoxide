@@ -11,9 +11,7 @@ mod dynamics_ring;
 use num_complex::Complex;
 
 use gridoxide::dynamics::arnoldi::{self, ArnoldiOptions};
-use gridoxide::dynamics::models::machine::{
-    GenCls, GenClsParams, GenTransient, GenTransientParams,
-};
+use gridoxide::dynamics::models::machine::{GenCls, GenTransient};
 use gridoxide::dynamics::models::{DynamicModel, GeneratingUnit};
 use gridoxide::dynamics::shift::{ShiftError, ShiftedDae};
 use gridoxide::dynamics::smallsignal::{
@@ -23,6 +21,7 @@ use gridoxide::dynamics::{
     DeviceSpec, DynamicSystem, DynamicsOptions, DynamicsStatus, SystemSpec, build, run_dynamics,
     settle,
 };
+use gridoxide::model::dynamics::{GenClsParams, GenTransientParams};
 use gridoxide::network::{build_ybus, power_injections};
 use gridoxide::types::{Bus, BusType, Line};
 

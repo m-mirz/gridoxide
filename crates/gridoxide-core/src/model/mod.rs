@@ -30,22 +30,24 @@ use std::sync::{Arc, Mutex};
 
 pub mod balanced;
 mod dc;
+pub mod dynamics;
 mod equipment;
 mod estimation;
 mod iec;
 mod measurement;
 pub mod phases;
 mod result;
+mod security;
 mod short_circuit;
 mod table;
 mod topology;
 
-pub use balanced::BalancedNetwork;
+pub use balanced::{BalancedNetwork, Solved};
 pub use dc::{DcGrid, DcPoint};
 pub use equipment::{
     Area, Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Infeed,
     InfeedLevel, Line, Load, Node, Power, Shunt, Switch, TapChanger, TapControl, TapStep,
-    Transformer, Transformer3, Winding, ZeroSequence,
+    TemporaryLimit, Transformer, Transformer3, Winding, ZeroSequence,
 };
 pub use estimation::{
     ChiSquared, EstimationNetwork, EstimationOptions, EstimationRows, Observability, PerPhase,
@@ -55,6 +57,10 @@ pub use iec::{Correction, Decision, IecNetwork};
 pub use measurement::{MeasuredAt, Measurement, Reading};
 pub use phases::PhaseNetwork;
 pub use result::{ConverterFlow, Flow, PowerFlow, TapResult, Voltage};
+pub use security::{
+    BranchEnd, Contingency, Curative, EndFlow, ImbalanceSharing, Limit, PastLimit,
+    SecurityAnalysis, SecurityOptions, Violation, Worst,
+};
 pub use short_circuit::{
     Fault, FaultCurrent, ShortCircuit, ShortCircuitMethod, ShortCircuitOptions,
 };
@@ -222,7 +228,7 @@ impl Model {
     ///
     /// A solve that does not converge is not an error: [`PowerFlow::converged`] says so.
     pub fn power_flow(&self, options: PowerFlowOptions) -> Result<PowerFlow<f64>, ModelError> {
-        self.balanced()?.solve(self, options)
+        Ok(self.balanced()?.solve(self, options)?.flow)
     }
 
     /// The [`Area`]s' scheduled exports as [`PowerFlowOptions::area_interchange`] takes them, for a
@@ -283,6 +289,7 @@ impl Line {
             end_temperature: None,
             rating_mva: None,
             rating_a: [None; 2],
+            temporary_a: Default::default(),
             angle_min: None,
             angle_max: None,
         }
@@ -318,6 +325,7 @@ impl Transformer {
             generator_unit: false,
             rating_mva: None,
             rating_a: [None; 2],
+            temporary_a: Default::default(),
             angle_min: None,
             angle_max: None,
         }
@@ -344,6 +352,7 @@ impl Transformer3 {
             neutral: [[0.0; 2]; 3],
             rated_mva: [None; 3],
             rating_a: [None; 3],
+            temporary_a: Default::default(),
         }
     }
 }
@@ -359,6 +368,7 @@ impl Load {
             q: q.into(),
             kind: crate::types::ZipKind::ConstPower,
             infeed: None,
+            exponents: None,
         }
     }
 }
@@ -376,11 +386,16 @@ impl Generator {
             voltage_node: None,
             p_min: None,
             p_max: None,
+            participates: true,
             q_min: None,
             q_max: None,
             cost: None,
             kind: crate::types::ZipKind::ConstPower,
             infeed: None,
+            rated_mva: None,
+            source: None,
+            x_transient: None,
+            dynamics: None,
         }
     }
 }

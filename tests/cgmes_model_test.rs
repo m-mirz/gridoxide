@@ -310,7 +310,7 @@ fn relicapgrid(areas: &[&str]) -> Option<CimDataset> {
 ///
 /// Espheim is compared from the TP only, alone and merged: its switches connect a machine the SV has
 /// on a dead node, which the network reader then has as a second angle reference
-/// (`where_the_tp_and_the_switches_disagree_two_references_meet`), and the model does not.
+/// (`where_the_switches_join_two_references_one_is_kept`), and the model does not.
 /// Jotunheim is converters, which are left out here.
 #[test]
 fn relicapgrid_is_what_the_network_reader_makes_of_it() {

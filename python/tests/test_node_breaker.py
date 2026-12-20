@@ -19,7 +19,7 @@ MINIGRID = (
 
 @pytest.fixture(scope="module")
 def grid():
-    if not hasattr(gridoxide, "security_analysis"):
+    if not hasattr(gridoxide, "read_contingencies"):
         pytest.skip("built without the cgmes feature")
     if not MINIGRID.exists():
         pytest.skip(f"{MINIGRID} not found; CGMES submodule not checked out")

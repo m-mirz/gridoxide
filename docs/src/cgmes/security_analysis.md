@@ -1,15 +1,18 @@
 # Security Analysis and the SAR
 
-`gridoxide::security_analysis` (`--features cgmes`) takes a CGMES model and a decoded CO dataset, solves
-the base case and each contingency, holds each terminal's current against its `CurrentLimit`s, and
-writes what it finds as a dataset of the `SecurityAnalysisResult` (SAR) profile.
+A security analysis solves the grid as it is and after each contingency, and holds what flows against
+what the branches may carry. `Model.security_analysis` does this for
+[a model of any format](../getting_started/model.md#security-analysis). From CGMES (`--features cgmes`)
+the contingencies can come from a dataset of the Contingency (CO) profile, and the result can be written
+as one of the `SecurityAnalysisResult` (SAR) profile.
 
 ```python
 import gridoxide
 
-analysis = gridoxide.security_analysis(profiles, co_files)      # sharing="capability"
-print(analysis.solved, analysis.stalled, analysis.violations()[:1])
-xml = analysis.to_sar(publisher=..., is_version_of=..., rights_holder=...,
+m = gridoxide.Model.load(profiles, buses="reported")
+analysis = m.security_analysis(gridoxide.read_contingencies(co_files))
+print(analysis.solved, analysis.stalled, analysis.violations[:1])
+xml = analysis.to_sar(profiles, co_files, publisher=..., is_version_of=..., rights_holder=...,
                       generated_at=..., title=..., description=...)
 ```
 
@@ -18,48 +21,44 @@ gridox cgmes-security profiles/*.xml --contingencies co/*.xml --sar out.xml \
     --publisher <iri> --version-of <iri> --rights-holder <name> --generated-at <time>
 ```
 
-The building blocks are public: `read_contingencies`, `current_limits`, `terminal_flows`, `monitor`,
-`machines`, `capability_weights`. `solve` solves one state as the analysis solves each: it returns the
-buses, each component's outcome, each `TopologicalNode`'s bus, the terminal flows, and what the options
-did (the buses reactive limits took off voltage control, the shift sharing the imbalance gave each bus,
-the machines it took past their limits).
-
 ## What it reports
 
-A SAR holds the violations, a violating terminal's per limit exceeded, plus the base case of each
-terminal a contingency violates. A contingency's own equipment is not monitored: it carries nothing.
-`PowerFlowResult.value` is in percent, as the profile defines it. A contingency that does not converge
-has no result, as the profile has no place for one; `stalled` lists them.
+`violations` has each limit exceeded at each end of a branch. Equipment a contingency takes out is not
+monitored after it, as it carries nothing.
 
-Beside the violations, `worst` (`worst_flows()` in Python) keeps, for each terminal with a limit, its
-highest flow after any one contingency and that contingency, before curative actions: how close a
-terminal within its limits after every outage comes to them. It is not in the SAR. A tie goes to the
-contingency of the lower mRID, so analyses of parts of the contingencies, `worst` merged by
-`Worst::beats` or `note_worst`, give what one analysis of them all does.
+A SAR holds the violations, and the base case of each terminal a contingency violates.
+`PowerFlowResult.value` is in percent, as the profile defines it. Two kinds of contingency have no
+result, as the profile has no place for them:
+
+- `stalled` lists those whose power flow did not converge;
+- `absent` lists those of equipment the model does not have, which are not solved. A `BusbarSection` is
+  such equipment, since the model has nodes and no busbars. So is what the TP leaves without a node,
+  where the buses are the reported ones.
+
+`worst_flows` keeps, for each end with a limit, its highest current after any one contingency and that
+contingency, before curative actions: how close an end within its limits after every outage comes to
+them. It is not in the SAR. A tie goes to the contingency of the lower id, so analyses of parts of the
+contingencies, merged by `Worst::beats`, give what one analysis of them all does.
 
 A TATL allows more than the PATL for a while, so one at or below its PATL is not a limit, and is left
-out. Otherwise terminals are held against every limit they have.
+out. Otherwise an end is held against every limit it has.
 
 ## Where the buses come from
 
-`SecurityOptions::topology` (`topology=` in Python) says where the network's buses come from: the
-TP's `TopologicalNode`s (`BusBranchFromTp`, the default), or the switches as the SSH sets them, every
-closed one merged (`NodeBreakerFromEq`, `"switches"`). From the switches a switch opened or closed in
-the data, as a remedial action does, makes a different network; the TP, written for the switches as
-they were, does not see it. Everything else is the same: taps, regulation, terminal flows, limits.
-On ReliCapGrid's IGMs whose TP agrees with their switches (Belgovia, Britheim, Galia, Svedala) the
-two give the same voltages to within 1e-6 p.u.; Espheim's TP leaves equipment off that its switches
-connect, and from the switches one component holds two angle references.
+With `buses="reported"` they are the TP's `TopologicalNode`s; otherwise they follow from the switches as
+the SSH sets them. From the switches, one opened or closed in the model, as a remedial action does,
+makes a different network. The TP was written for the switches as they were, and does not see it. On
+ReliCapGrid's IGMs whose TP agrees with their switches (Belgovia, Britheim, Galia, Svedala) the two give
+the same flows; Espheim's TP leaves equipment off that its switches connect. The command line takes the
+TP's.
 
 ## Curative actions
 
-`run_with_curative` takes, by contingency, the remedial actions to apply after it: each a
-`Curative`, its RemedialAction's mRID and the changes it makes (an object's `Class.attr` set to a
-value). The contingency is solved, then solved again with all its actions applied together; the
-violations of that state carry the actions in `Violation::applied`, and the SAR writes a
-`RemedialActionApplied` for each action on each such result. Which actions go with a contingency,
-and their values, the caller decides from the RA data. A switch an action sets is seen only from
-the switches (`topology`).
+In Rust, `Model::security_analysis` takes, by contingency, the remedial actions to apply after it: a
+`Curative` has their mRIDs and the model with all of them applied. The contingency is solved, then
+solved again in that model. The violations of that state carry the actions in `Violation::applied`, and
+the SAR has a `RemedialActionApplied` for each action on each such result. Which actions go with a
+contingency, and what they change, the caller decides from the RA data.
 
 ## Who takes the imbalance
 
@@ -68,9 +67,12 @@ choice can move the answer more than anything else here, and no CGMES attribute 
 
 | `sharing` | Who | Note |
 |---|---|---|
-| `capability` (default) | the machines in service, by `GeneratingUnit.maxOperatingP` | |
-| `reference` | the angle reference the model declares | loads what is near it |
-| `equal` | every generator bus alike | ignores machine size |
+| `capability` (default) | the generators in service that `participates`, by their `p_max` | from CGMES, `GeneratingUnit.maxOperatingP` |
+| `reference` | what is at the angle reference | loads what is near it |
+| `equal` | every bus where a generator holds a voltage, alike | ignores their size |
+
+An `ExternalNetworkInjection` does not participate: it stands for a neighbouring grid, and files give it
+a `maxP` so large that it would take all there is.
 
 `GeneratingUnit.normalPF` would be the model's own statement, but in ReliCapGrid it is scaled per IGM, so
 it cannot share across a merged model. Generator limits do not stop a share; `past_limits` lists
@@ -79,9 +81,8 @@ where one goes past them. None of these is a dispatch: reserves and control area
 ## Limits
 
 - Reactive limits are off by default (`enforce_q_limits`): a model whose voltage targets they cannot all
-  hold stalls with them, in the base case and so everywhere.
-- Only current limits are monitored, not voltage or power limits.
-- Remedial actions are not applied.
+  hold does not converge with them, in the base case and so everywhere.
+- What flows is monitored, in A or MVA, and voltages are not.
 - A `contingentStatus` other than `outOfService` is an error.
 
 See [the 2026 SV-IOP](./sv_iop_2026.md) for how this does on ReliCapGrid.

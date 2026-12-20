@@ -164,6 +164,9 @@ mod dynamics_events_test;
 #[path = "dynamics_json_test.rs"]
 mod dynamics_json_test;
 #[cfg(feature = "dynamics")]
+#[path = "dynamics_model_test.rs"]
+mod dynamics_model_test;
+#[cfg(feature = "dynamics")]
 #[path = "dynamics_models_test.rs"]
 mod dynamics_models_test;
 #[cfg(all(feature = "dynamics", feature = "iidm"))]

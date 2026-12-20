@@ -16,7 +16,7 @@ REALGRID = ROOT / "tests/data/CGMES-Test-Configurations/v3.0/RealGrid/RealGrid-M
 
 
 pytestmark = pytest.mark.skipif(
-    not hasattr(gridoxide, "security_analysis"), reason="built without the cgmes feature"
+    not hasattr(gridoxide, "read_contingencies"), reason="built without the cgmes feature"
 )
 
 

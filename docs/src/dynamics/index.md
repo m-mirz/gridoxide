@@ -134,10 +134,9 @@ also say which machine parameter moves a mode, and by how much.
 | Limits | non-windup on the exciter's field voltage and the governor's valve position, a rate limit on the valve's travel, a clamp on the stabilizer's output |
 | Events | bus faults, clearings, branch trip and close, unit trip and close, load steps |
 | Protection | relays on bus voltage, machine speed or angle excursion, with a delay and a located crossing |
-| Input | gridoxide JSON, PSS/E `.dyr`, Dynawo `.dyd`/`.par` |
+| Input | a [model](./input.md#a-model), also from CGMES with a DY profile; gridoxide JSON, PSS/E `.dyr`, Dynawo `.dyd`/`.par` |
 
 Deliberately **not** implemented:
 
-- **Saturation as PSS/E and CGMES state it**, as two points on a curve. It is not convertible to
-  Dynawo's exponential characteristic without committing to a shape, so those readers report a
-  nonzero value rather than dropping it silently.
+- **Saturation as PSS/E states it**, as two points on a curve whose shape the file does not say. The
+  reader reports a nonzero value rather than dropping it silently.

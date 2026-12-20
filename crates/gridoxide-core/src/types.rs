@@ -17,6 +17,17 @@ pub enum ZipKind {
     ConstImpedance,
 }
 
+impl ZipKind {
+    /// The share of its power at nominal voltage that there is at `v` per unit.
+    pub fn follows(self, v: f64) -> f64 {
+        match self {
+            Self::ConstPower => 1.0,
+            Self::ConstCurrent => v,
+            Self::ConstImpedance => v * v,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct ZipTerm {
     pub s_const: Complex<f64>,
