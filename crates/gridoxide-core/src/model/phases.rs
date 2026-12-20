@@ -10,7 +10,7 @@ use super::topology::{Branches, LegOf, Topology, grid_impedance};
 use super::{DcGrid, Flow, Model, ModelError, PowerFlow, Table, Voltage};
 use crate::branch_flow::{Terminal, bus_voltages};
 use crate::network::{
-    ShuntAdm3Ph, TransformerEarth, YBus, branch_calc_param, build_ybus_3ph, stamp_shunts_3ph,
+    ShuntAdm3Ph, TransformerEarth, YBus, branch_calc_param, stamp_shunts_3ph,
     stamp_transformers_3ph, transformer_seq_params, transformer3ph_blocks, without_supply,
 };
 use crate::run_power_flow_analysis_from_ybus;
@@ -27,10 +27,10 @@ pub struct PhaseNetwork {
     pub branches: Vec<Transformer3PhSeq>,
     pub shunts: Vec<ShuntAdm3Ph>,
     pub topology: Topology,
-    line_ends: Vec<[Option<(usize, Terminal)>; 2]>,
-    transformer_ends: Vec<[Option<(usize, Terminal)>; 2]>,
-    transformer3_ends: Vec<[Option<(usize, Terminal)>; 3]>,
-    grid_branch: Vec<Option<usize>>,
+    pub(super) line_ends: Vec<[Option<(usize, Terminal)>; 2]>,
+    pub(super) transformer_ends: Vec<[Option<(usize, Terminal)>; 2]>,
+    pub(super) transformer3_ends: Vec<[Option<(usize, Terminal)>; 3]>,
+    pub(super) grid_branch: Vec<Option<usize>>,
     dc: DcGrid,
 }
 
@@ -187,6 +187,16 @@ impl Passive {
 
 impl PhaseNetwork {
     pub fn new(model: &Model) -> Result<Self, ModelError> {
+        Self::build(model, true)
+    }
+
+    /// For an estimate, where what holds a voltage does not matter: that voltage is estimated too.
+    pub(super) fn for_estimation(model: &Model) -> Result<Self, ModelError> {
+        Self::build(model, false)
+    }
+
+    /// `solved` is whether a power flow is to be solved on it.
+    fn build(model: &Model, solved: bool) -> Result<Self, ModelError> {
         let topology = Topology::new(model)?;
         let from_model = Branches::new(model, &topology)?;
         let base = model.base_mva;
@@ -209,7 +219,7 @@ impl PhaseNetwork {
             let Some(at) = at.filter(|_| g.in_service) else {
                 continue;
             };
-            if g.voltage.is_some() {
+            if solved && g.voltage.is_some() {
                 return Err(ModelError::Unsupported(format!(
                     "generator \"{id}\" holds a voltage, which a three-phase power flow has no \
                      rule for: which of the phases, and how its reactive power divides. Set its \
@@ -228,7 +238,7 @@ impl PhaseNetwork {
             let (Some(at), Some(point)) = (at, point) else {
                 continue;
             };
-            if c.voltage.is_some() && point.runs {
+            if solved && c.voltage.is_some() && point.runs {
                 return Err(ModelError::Unsupported(format!(
                     "converter \"{id}\" holds a voltage, which a three-phase power flow has no rule \
                      for. Set its voltage to none for a fixed reactive power"
@@ -312,7 +322,7 @@ impl PhaseNetwork {
 
     /// The admittance matrix over the phases.
     pub fn ybus(&self) -> YBus {
-        let mut ybus = build_ybus_3ph(self.buses.len() / 3, &[]);
+        let mut ybus = YBus::new(self.buses.len());
         stamp_transformers_3ph(&mut ybus, &self.branches);
         stamp_shunts_3ph(&mut ybus, &self.shunts);
         ybus

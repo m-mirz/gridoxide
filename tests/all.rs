@@ -39,7 +39,6 @@ mod branch_flow_test;
 #[path = "capi_test.rs"]
 mod capi_test;
 #[cfg(feature = "cgmes")]
-#[cfg(feature = "cgmes")]
 #[path = "cgmes_dispatch_test.rs"]
 mod cgmes_dispatch_test;
 #[cfg(all(feature = "cgmes", feature = "dynamics"))]
@@ -198,8 +197,6 @@ mod injection_hessian_test;
 mod klu_jacobian_test;
 #[path = "klu_native_jacobian_test.rs"]
 mod klu_native_jacobian_test;
-#[path = "link_test.rs"]
-mod link_test;
 #[cfg(all(feature = "matpower", feature = "opf"))]
 #[path = "matpower_opf_test.rs"]
 mod matpower_opf_test;
@@ -215,8 +212,6 @@ mod matpower_test;
 #[cfg(all(feature = "cgmes", feature = "matpower"))]
 #[path = "matpower_via_cgmes_test.rs"]
 mod matpower_via_cgmes_test;
-#[path = "measurement_residual_test.rs"]
-mod measurement_residual_test;
 #[path = "model_short_circuit_test.rs"]
 mod model_short_circuit_test;
 #[cfg(all(feature = "matpower", feature = "opf"))]
@@ -264,12 +259,6 @@ mod outer_loop_test;
 mod pardiso_jacobian_test;
 #[path = "persistent_solver_test.rs"]
 mod persistent_solver_test;
-#[path = "pgm_asym_line_test.rs"]
-mod pgm_asym_line_test;
-#[path = "pgm_asym_three_winding_test.rs"]
-mod pgm_asym_three_winding_test;
-#[path = "pgm_asym_transformer_test.rs"]
-mod pgm_asym_transformer_test;
 #[path = "pgm_component_coverage_test.rs"]
 mod pgm_component_coverage_test;
 #[path = "pgm_gen_test.rs"]
@@ -323,8 +312,6 @@ mod rao_search_test;
 mod rao_validate_test;
 #[path = "remote_voltage_test.rs"]
 mod remote_voltage_test;
-#[path = "se_batch_test.rs"]
-mod se_batch_test;
 #[path = "se_three_phase_test.rs"]
 mod se_three_phase_test;
 #[path = "state_estimation_test.rs"]

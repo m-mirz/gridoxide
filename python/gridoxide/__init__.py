@@ -1,7 +1,7 @@
 """gridoxide: AC power flow analysis (Newton-Raphson) — Python bindings.
 
-`Model`, `CompiledModel`, `StateEstimationModel`, `AcSensitivityModel`,
-`continuation` and `dynamics` are implemented in Rust
+`Model`, `CompiledModel`, `AcSensitivityModel`, `continuation` and
+`dynamics` are implemented in Rust
 (`src/python.rs`) and built as the
 private `_gridoxide` compiled extension alongside this package (see
 `pyproject.toml`'s `python-source`/`module-name`), re-exported here so
@@ -18,7 +18,6 @@ from ._gridoxide import (
     ContinuationCurve,
     ContinuationEvent,
     Model,
-    StateEstimationModel,
     continuation,
 )
 
@@ -28,7 +27,6 @@ __all__ = [
     "ContinuationCurve",
     "ContinuationEvent",
     "Model",
-    "StateEstimationModel",
     "continuation",
 ]
 

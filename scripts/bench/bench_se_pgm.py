@@ -136,13 +136,11 @@ def main():
 
         for label, method in (("nr", "newton_raphson"), ("il", "iterative_linear")):
             try:
-                gx = gridoxide.StateEstimationModel.from_pgm_json(
-                    str(path), method=method, max_iter=100 if label == "il" else 20
-                )
-                best, _, _ = timed(gx.solve)
+                grid = gridoxide.Model.load(path)
+                best, _, out = timed(lambda m=method: grid.state_estimation(method=m, suspects=0))
                 results[f"gx_{label}"] = best
-                u_rated = np.array([n["u_rated"] for n in raw["node"]])
-                results[f"gx_{label}_u"] = np.array(gx.voltage_mag()[: len(u_rated)]) * u_rated
+                volts = [out.v_kv[str(n["id"])] * 1e3 for n in raw["node"]]
+                results[f"gx_{label}_u"] = np.array(volts)
             except Exception as exc:  # noqa: BLE001
                 results[f"gx_{label}"] = None
                 results[f"gx_{label}_err"] = type(exc).__name__
@@ -164,12 +162,8 @@ def main():
     print("\nTimes are milliseconds, best of", REPEATS, "runs. Measurements are scalar rows")
     print("(a power sensor contributes two), so both tools see the same count.")
     print()
-    print("Warm-vs-warm on both sides: power-grid-model amortizes its setup across")
-    print("repeated calls on one `PowerGridModel`, and `StateEstimationModel` holds a")
-    print("`se::nr::PersistentEstimator` whose symbolic factorization survives across")
-    print("`solve()` calls the same way. This note used to warn that gridoxide's column")
-    print("alone carried per-call setup; that stopped being true when the persistent")
-    print("estimator landed.")
+    print("power-grid-model keeps its setup between calls on one `PowerGridModel`;")
+    print("gridoxide's figures include building the network from the model.")
 
 
 if __name__ == "__main__":

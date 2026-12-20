@@ -196,10 +196,8 @@ the unobservable set instead, which is the prerequisite for it.
 
 ### The phase domain
 
-`SeNetwork::from_3ph` builds the measurement model for a 3N-bus network, `pgm::pgm_3ph_maps` supplies
-the object-ID maps a sensor resolves against, and `pgm::measurement::measurements_from_pgm_3ph` maps
-sensors onto phase-expanded targets. `pgm::se::se_case_from_pgm_3ph` does all of it, and
-`gridox estimate --asymmetric` and `StateEstimationModel.from_pgm_json(..., asymmetric=True)` reach it.
+`Model::state_estimation_3ph` estimates the phases: in Python `state_estimation(three_phase=True)`, on
+the command line `gridox estimate --asymmetric`.
 
 `Target`, `StateLayout`, the Jacobian, the constraints, both methods and the batch solver are the same in
 both domains, because a three-phase branch terminal is a six-coefficient `CurrentFunctional` where a

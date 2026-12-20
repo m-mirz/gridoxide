@@ -659,7 +659,7 @@ fn finished_ybus(
 /// Runs a power flow analysis given a pre-built Y-bus matrix.
 /// Intended for the 3-phase case too, where `buses` is a 3N-element vector
 /// and `ybus` is the 3N×3N phase-domain admittance matrix from
-/// `build_ybus_3ph` — a physical bus's 3 phase-rows always share the same
+/// [`YBus`](network::YBus) of three phases — a physical bus's 3 phase-rows always share the same
 /// `BusType`, so the island partitioning `PersistentSolver::solve` does
 /// internally is safe for that case too (worst case, in a network with
 /// perfectly balanced zero/positive-sequence impedances, phases may

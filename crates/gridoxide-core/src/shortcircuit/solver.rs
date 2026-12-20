@@ -13,8 +13,8 @@ use num_complex::Complex;
 
 use super::ScNetwork3Ph;
 use crate::network::{
-    build_ybus_3ph, connected_components, seq_to_phase_shunt, stamp_shunts_3ph,
-    stamp_transformers_3ph, transformer3ph_blocks,
+    YBus, connected_components, seq_to_phase_shunt, stamp_shunts_3ph, stamp_transformers_3ph,
+    transformer3ph_blocks,
 };
 use gridoxide_sparse::sparse;
 
@@ -92,7 +92,7 @@ pub fn short_circuit(
     // The passive network first, reusing the same Y-bus builders the
     // asymmetric power flow uses — a short circuit sees the same lines,
     // transformers and shunts, which is the whole reason this is cheap.
-    let mut ybus = build_ybus_3ph(n, &[]);
+    let mut ybus = YBus::new(3 * n);
     stamp_transformers_3ph(&mut ybus, &net.branches);
     stamp_shunts_3ph(&mut ybus, &net.shunts);
     let mut entries = ybus.into_entries();
@@ -612,7 +612,7 @@ fn assemble_report(
 /// Which nodes have a path to an active source, over the passive network's own
 /// connectivity.
 fn energized_nodes(net: &ScNetwork3Ph) -> Vec<bool> {
-    let mut ybus = build_ybus_3ph(net.n_nodes, &[]);
+    let mut ybus = YBus::new(3 * net.n_nodes);
     stamp_transformers_3ph(&mut ybus, &net.branches);
     let finished = ybus.finish();
     let components = connected_components(&finished);

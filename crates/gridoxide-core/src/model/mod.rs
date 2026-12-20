@@ -31,7 +31,9 @@ use std::sync::{Arc, Mutex};
 pub mod balanced;
 mod dc;
 mod equipment;
+mod estimation;
 mod iec;
+mod measurement;
 pub mod phases;
 mod result;
 mod short_circuit;
@@ -45,7 +47,12 @@ pub use equipment::{
     InfeedLevel, Line, Load, Node, Power, Shunt, Switch, TapChanger, TapControl, TapStep,
     Transformer, Transformer3, Winding, ZeroSequence,
 };
+pub use estimation::{
+    ChiSquared, EstimationNetwork, EstimationOptions, EstimationRows, Observability, PerPhase,
+    Residual, StateEstimation, Undetermined,
+};
 pub use iec::{Correction, Decision, IecNetwork};
+pub use measurement::{MeasuredAt, Measurement, Reading};
 pub use phases::PhaseNetwork;
 pub use result::{ConverterFlow, Flow, PowerFlow, TapResult, Voltage};
 pub use short_circuit::{
@@ -109,6 +116,9 @@ pub struct Model {
     pub dc_lines: Table<DcLine>,
     pub converters: Table<Converter>,
     pub areas: Table<Area>,
+    /// What [`state_estimation`](Self::state_estimation) fits the state to. No other analysis
+    /// uses them.
+    pub measurements: Table<Measurement>,
     /// What the importer decided or left out.
     pub notes: Vec<String>,
     kept: Kept,
@@ -132,13 +142,14 @@ impl Default for Model {
             dc_lines: Table::default(),
             converters: Table::default(),
             areas: Table::default(),
+            measurements: Table::default(),
             notes: Vec::new(),
             kept: Kept::default(),
         }
     }
 }
 
-/// What a model's networks depend on: the revision of every table, and the base.
+/// What a model's networks depend on: the revision of every table of equipment, and the base.
 type Revision = ([u64; 13], u64);
 
 /// The balanced network, with the revision of the model it was made from.

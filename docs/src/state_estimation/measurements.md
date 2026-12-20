@@ -34,10 +34,11 @@ S = \sum_k S_k, \qquad \sigma^2 = \sum_k \sigma_k^2
 
 The result is *less* certain than its parts, because independent errors accumulate.
 
-Conflating these is easy and costly. An early version of gridoxide's aggregation merged per *bus*
-rather than per *appliance*, which turned two sensors watching one load into two loads and doubled
-the injection. The ordering that works is: merge per appliance first, then sum across appliances at
-the bus.
+The order matters: merge per appliance first, then sum across the appliances at the bus. The other way
+round, two sensors watching one load would count as two loads.
+
+The sum says something about the bus only if every appliance there is measured. Where one is not,
+what the others read is left out of the estimate.
 
 ## Sign conventions are not uniform
 
@@ -75,8 +76,7 @@ Each of the three needs its own measurement function:
 
 Using the plain bus injection for any of them is wrong by construction: at the state
 power-grid-model publishes for such a node, the model says 0 and the sensor says 2.4 p.u., a
-**63-sigma** disagreement. `tests/measurement_residual_test.rs` evaluates every measurement function
-at the published states.
+**63-sigma** disagreement.
 
 ## Zero-injection buses
 
@@ -105,9 +105,9 @@ the system consumes the row.
 
 Two details worth knowing:
 
-- **Which buses qualify is read off the input document**, not off `Bus::p_spec`. A state-estimation
+- **Which buses qualify is read off the model's equipment**, not off `Bus::p_spec`. A state-estimation
   document leaves `p_specified` unset, so an unmeasured load looks exactly like zero injection in the
-  converted network while being nothing of the sort. Getting this backwards would constrain real
+  network while being nothing of the sort. Getting this backwards would constrain real
   loads to zero.
 - **Sources and shunts do not disqualify a bus**, because gridoxide models both structurally and
   neither appears in that bus's injection. The virtual slack buses *are* excluded, since that is

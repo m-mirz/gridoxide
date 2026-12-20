@@ -634,8 +634,8 @@ different harness.
 ### Timing results
 
 Best of 5 warm calls on one persistent model per tool, ms. Both sides amortize symbolic factorization across
-those calls — PGM through `PowerGridModel`, gridoxide through the `PersistentEstimator` that
-`StateEstimationModel` holds:
+those calls, PGM through `PowerGridModel`, gridoxide through a `PersistentEstimator`. The script now
+times `Model.state_estimation`, which builds the network anew on each call:
 
 | case | buses | measurements | PGM nr | PGM il | gridoxide nr | gridoxide il |
 |---|---|---|---|---|---|---|
@@ -708,10 +708,6 @@ case14 and 3.3e-15 V on case118. Against the state the measurements were read fr
 Newton-Raphson lands at ~1e-14 p.u. throughout and its iterative-linear at 8.7e-10 through 1.1e-6, degrading
 with size — the linearization bias inherent to the method, documented in
 `docs/src/state_estimation/iterative.md`, not an implementation artifact.
-
-A caveat this table used to carry is now retired: gridoxide's column no longer includes a fresh symbolic
-factorization per call. `StateEstimationModel` holds a `crate::se::nr::PersistentEstimator` whose cache
-survives across `solve()` calls, so the symbolic phase is paid once per model on both sides.
 
 ### Sanity-checking against `examples/bench_se.rs`
 

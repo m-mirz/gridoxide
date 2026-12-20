@@ -1,9 +1,7 @@
 //! State estimation over a CGMES node-breaker network.
 //!
-//! The goal is that a measurement can attach to a breaker. The real
-//! prerequisite was that `SeNetwork::new` took a `pgm::PgmNetwork`, so no CGMES model of any
-//! kind could reach the estimator. `SeNetwork::from_bus_network` closes that,
-//! and `NodeBreakerNetwork::se_network` is the bridge.
+//! A measurement can attach to a breaker, through
+//! `SeNetwork::from_node_breaker`.
 //!
 //! # What is actually different about estimating a node-breaker model
 //!

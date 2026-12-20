@@ -119,8 +119,8 @@ fn estimate_reads_matpower_with_its_measurements() {
     for (bus, state) in truth {
         let line = text
             .lines()
-            .find(|l| l.trim_start().starts_with(&format!("node {bus}:")))
-            .unwrap_or_else(|| panic!("no node {bus} in {text}"));
+            .find(|l| l.trim_start().starts_with(&format!("bus {bus}:")))
+            .unwrap_or_else(|| panic!("no bus {bus} in {text}"));
         let numbers: Vec<f64> = line
             .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
             .filter_map(|s| s.parse().ok())

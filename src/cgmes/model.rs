@@ -28,7 +28,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::limits::{self, Bounds};
+use super::measurements::add_measurements;
 use super::*;
+use crate::measurement_file::Place;
 use crate::model::{
     Area, Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Infeed,
     InfeedLevel, Line, Load, Model, Node, Shunt, Switch, TapChanger, TapControl, TapStep, Topology,
@@ -103,11 +105,38 @@ pub fn to_model(ds: &CimDataset, mode: CgmesTopologyMode) -> Result<Model, Cgmes
     Ok(model)
 }
 
-/// Gives `model`, made from `ds`, the costs and the angle limits of a `.gridox.json` file. Entries
-/// for what the model does not have are named in its notes.
-#[cfg(feature = "opf")]
+/// Gives `model`, made from `ds`, the costs, the angle limits and the measurements of a
+/// `.gridox.json` file. Entries for what the model does not have are named in its notes.
 pub fn add_gridox(model: &mut Model, ds: &CimDataset, file: &crate::gridox_file::GridoxFile) {
-    let (file, _) = super::gridox::fit(file, ds);
+    let (mut file, fit) = super::gridox::fit(file, ds);
+    let measured: HashSet<&str> = (fit.missing.iter())
+        .filter(|(section, _)| *section == "measurements")
+        .map(|(_, id)| id.as_str())
+        .collect();
+    if !measured.is_empty() {
+        let has = |id: &str| !measured.contains(id);
+        file.measurements.meters.retain(|m| match &m.at {
+            Place::Node(id) | Place::Terminal(id) => has(id),
+            Place::Bus(_) | Place::BranchRow { .. } => true,
+        });
+        file.measurements.readings.retain(|r| has(&r.analog));
+        for id in &measured {
+            (model.notes).push(format!(
+                "the model has no \"{id}\", which has a measurement"
+            ));
+        }
+    }
+    if let Err(e) = add_measurements(model, ds, &file.measurements) {
+        model
+            .notes
+            .push(format!("the measurements are not used: {e}"));
+    }
+    #[cfg(feature = "opf")]
+    add_costs(model, ds, file);
+}
+
+#[cfg(feature = "opf")]
+fn add_costs(model: &mut Model, ds: &CimDataset, file: crate::gridox_file::GridoxFile) {
     let mut unused = Vec::new();
     for entry in file.costs {
         match model.generators.get_mut(&entry.machine) {

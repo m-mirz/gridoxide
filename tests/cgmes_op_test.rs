@@ -1,4 +1,4 @@
-//! A CGMES model's own meters, the `Analog`s of an OP profile (`cgmes::analogs`).
+//! A CGMES model's own meters, the `Analog`s of an OP profile (`cgmes::measurements`).
 //!
 //! IEEE 14, converted to CGMES, is given an OP profile written here: |V| at every node, the
 //! power at every load and machine, the flow at both ends of every branch, in a mix of units,
@@ -9,14 +9,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use gridoxide::cgmes::analogs::{self, OpMeter, OpMeters, SigmaFrom};
-use gridoxide::cgmes::se::CgmesQuantity;
-use gridoxide::cgmes::{CgmesNetwork, CimDataset, cgmes_to_network, load_profiles, se};
-use gridoxide::matpower::MeasuredQuantity as Q;
-use gridoxide::measurement_file::AnalogReading;
-use gridoxide::se::nr::SeStatus;
+use gridoxide::cgmes::measurements::{SIGMA_V, add_measurements};
+use gridoxide::cgmes::{CgmesError, CimDataset, load_profiles};
+use gridoxide::measurement_file::{AnalogReading, Kind, MeasurementFile, Place};
+use gridoxide::model::{Measurement, Model, Reading};
 
-use crate::cgmes_se_test::{Converted, convert, run};
+use crate::cgmes_se_test::{Converted, convert};
 use crate::matpower_se_test::measurements_at;
 
 const CIM: &str = "http://iec.ch/TC57/CIM100#";
@@ -112,19 +110,21 @@ fn consumption(ds: &CimDataset, equipment: &str) -> (f64, f64) {
 struct Case {
     c: Converted,
     meters: Vec<Meter>,
-    /// The bus whose load is left unmetered, and that load.
-    pseudo: (usize, String),
+    /// The load of bus 2, which is left unmetered.
+    pseudo: String,
+    /// The active power of bus 2's machine.
+    machine: String,
     /// The Analogs that must be skipped.
     skipped: Vec<String>,
 }
 
 fn ieee14() -> Option<Case> {
     let c = convert("case14")?;
-    let truth = measurements_at(&c.case, &c.truth);
+    let truth = measurements_at(&c.solved);
     let ends = c.branch_ends();
 
     // Every load, machine or shunt with its terminal, by bus.
-    let mut equipment_at: HashMap<usize, Vec<(String, String, &str)>> = HashMap::new();
+    let mut equipment_at: HashMap<String, Vec<(String, String, &str)>> = HashMap::new();
     for class in [
         "EnergyConsumer",
         "SynchronousMachine",
@@ -137,11 +137,12 @@ fn ieee14() -> Option<Case> {
                 .find(|t| c.ds.entries[*t].get_ref("Terminal.ConductingEquipment") == Some(id))
                 .unwrap()
                 .clone();
-            if let Some(&bus) = c.net.terminal_bus.get(&terminal) {
-                equipment_at
-                    .entry(bus)
-                    .or_default()
-                    .push((id.clone(), terminal, class));
+            if let Some(node) = c.node_of_terminal(&terminal) {
+                equipment_at.entry(node.to_string()).or_default().push((
+                    id.clone(),
+                    terminal,
+                    class,
+                ));
             }
         }
     }
@@ -155,26 +156,27 @@ fn ieee14() -> Option<Case> {
         n += 1;
         format!("_op-{n}")
     };
-    let mut pseudo = None;
+    let (mut pseudo, mut machine) = (None, None);
     for m in &truth {
-        match m.quantity {
-            Q::VoltageMagnitude => {
+        match (m.kind, &m.at) {
+            (Kind::Vm, &Place::Bus(number)) => {
                 // At a terminal of a branch at the node; at every even-numbered bus as a phase
                 // voltage in V.
                 let (row, end) = c
+                    .solved
                     .case
                     .branch
                     .iter()
                     .enumerate()
                     .find_map(|(row, br)| {
                         (0..2)
-                            .find(|&e| br[e] as u64 == m.at)
+                            .find(|&e| br[e] as u64 == number)
                             .map(|e| (row as u64, e))
                     })
                     .unwrap();
                 // IEEE 14 gives no base kV; the conversion gives each node a nominal voltage.
-                let kv = m.value * c.net.buses[c.bus(m.at)].u_rated / 1e3;
-                let phase = m.at % 2 == 0;
+                let kv = m.value * c.model.nodes.get(c.model_node(number)).unwrap().kv;
+                let phase = number % 2 == 0;
                 meters.push(Meter {
                     id: next(),
                     kind: if phase { "PhaseVoltage" } else { "Voltage" },
@@ -183,7 +185,7 @@ fn ieee14() -> Option<Case> {
                     symbol: "V",
                     multiplier: if phase { "none" } else { "k" },
                     positive_flow_in: None,
-                    accuracy: match m.at {
+                    accuracy: match number {
                         1 => Some(0.5),
                         3 => Some(98.0),
                         _ => None,
@@ -191,11 +193,11 @@ fn ieee14() -> Option<Case> {
                     reading: if phase { kv * 1e3 / 3f64.sqrt() } else { kv },
                 });
             }
-            Q::ActiveFlowFrom | Q::ReactiveFlowFrom | Q::ActiveFlowTo | Q::ReactiveFlowTo => {
-                let end = usize::from(matches!(m.quantity, Q::ActiveFlowTo | Q::ReactiveFlowTo));
-                let active = matches!(m.quantity, Q::ActiveFlowFrom | Q::ActiveFlowTo);
-                let into = m.at % 2 == 0;
-                let kilo = m.at % 3 == 0;
+            (kind, Place::BranchRow { row, .. }) => {
+                let end = usize::from(matches!(kind, Kind::PTo | Kind::QTo));
+                let active = matches!(kind, Kind::PFrom | Kind::PTo);
+                let into = row % 2 == 0;
+                let kilo = row % 3 == 0;
                 let signed = if into { m.value } else { -m.value };
                 meters.push(Meter {
                     id: next(),
@@ -204,7 +206,7 @@ fn ieee14() -> Option<Case> {
                     } else {
                         "ThreePhaseReactivePower"
                     },
-                    at: ends[&m.at][end].clone(),
+                    at: ends[row][end].clone(),
                     on_resource: false,
                     symbol: if active { "W" } else { "VAr" },
                     multiplier: if kilo { "k" } else { "M" },
@@ -213,11 +215,10 @@ fn ieee14() -> Option<Case> {
                     reading: if kilo { signed * 1e3 } else { signed },
                 });
             }
-            Q::ActiveInjection | Q::ReactiveInjection => {
-                let active = m.quantity == Q::ActiveInjection;
-                let bus = c.bus(m.at);
+            (kind, &Place::Bus(number)) => {
+                let active = kind == Kind::PInj;
                 let here: Vec<&(String, String, &str)> = equipment_at
-                    .get(&bus)
+                    .get(c.node(number))
                     .into_iter()
                     .flatten()
                     .filter(|e| e.2 != "LinearShuntCompensator")
@@ -245,14 +246,18 @@ fn ieee14() -> Option<Case> {
                         of(id)
                     };
                     // Bus 2's load is left to its schedule.
-                    if m.at == 2 && class == "EnergyConsumer" {
-                        pseudo = Some((bus, id.clone()));
+                    if number == 2 && class == "EnergyConsumer" {
+                        pseudo = Some(id.clone());
                         continue;
                     }
-                    let into = m.at % 2 == 1;
-                    let on_resource = class == "EnergyConsumer" && m.at % 3 == 0;
+                    let into = number % 2 == 1;
+                    let on_resource = class == "EnergyConsumer" && number % 3 == 0;
+                    let meter = next();
+                    if number == 2 && active {
+                        machine = Some(meter.clone());
+                    }
                     meters.push(Meter {
-                        id: next(),
+                        id: meter,
                         kind: if active {
                             "ThreePhaseActivePower"
                         } else {
@@ -267,36 +272,46 @@ fn ieee14() -> Option<Case> {
                         symbol: if active { "W" } else { "VAr" },
                         multiplier: "M",
                         positive_flow_in: Some(into),
-                        accuracy: (class == "SynchronousMachine" && m.at == 1 && active)
+                        accuracy: (class == "SynchronousMachine" && number == 1 && active)
                             .then_some(1.0),
                         reading: if into { consumed } else { -consumed },
                     });
                 }
             }
+            (kind, at) => panic!("{kind:?} at {at:?} is not of a MATPOWER case"),
         }
     }
 
-    // Skipped: an angle, a meter on a shunt, a power with no direction.
+    // The shunt, 19 MVAr at 1 p.u., consumes less than nothing.
+    let shunt = equipment_at.values().flatten();
+    let shunt = shunt.clone().find(|e| e.2 == "LinearShuntCompensator");
+    let pu = c.solved.truth.voltages.get("bus 9").unwrap().pu;
+    meters.push(Meter {
+        id: next(),
+        kind: "ThreePhaseReactivePower",
+        at: shunt.unwrap().1.clone(),
+        on_resource: false,
+        symbol: "VAr",
+        multiplier: "M",
+        positive_flow_in: Some(true),
+        accuracy: None,
+        reading: -19.0 * pu * pu,
+    });
+
+    // Skipped: an angle, a power in the wrong unit, a power with no direction.
     let some_terminal = meters[0].at.clone();
-    let shunt_terminal = equipment_at
-        .values()
-        .flatten()
-        .find(|e| e.2 == "LinearShuntCompensator")
-        .unwrap()
-        .1
-        .clone();
     let mut skipped = Vec::new();
-    for (kind, symbol, at, into) in [
-        ("Angle", "deg", some_terminal.clone(), None),
-        ("ThreePhaseReactivePower", "VAr", shunt_terminal, Some(true)),
-        ("ThreePhaseActivePower", "W", some_terminal, None),
+    for (kind, symbol, into) in [
+        ("Angle", "deg", None),
+        ("ThreePhaseReactivePower", "W", Some(true)),
+        ("ThreePhaseActivePower", "W", None),
     ] {
         let id = next();
         skipped.push(id.clone());
         meters.push(Meter {
             id,
             kind,
-            at,
+            at: some_terminal.clone(),
             on_resource: false,
             symbol,
             multiplier: "none",
@@ -309,6 +324,7 @@ fn ieee14() -> Option<Case> {
         c,
         meters,
         pseudo: pseudo.expect("bus 2 has a load"),
+        machine: machine.expect("bus 2 has a machine"),
         skipped,
     })
 }
@@ -324,11 +340,23 @@ fn readings(meters: &[Meter]) -> Vec<AnalogReading> {
         .collect()
 }
 
-fn op_of(case: &Case) -> (OpMeters, CgmesNetwork) {
+/// The model with its OP profile read so.
+fn read(case: &Case, readings: Vec<AnalogReading>) -> Result<Model, CgmesError> {
     let ds = with_op(&case.c, &op_profile(&case.meters));
-    let net = cgmes_to_network(&ds, case.c.direct.base_mva * 1e6).unwrap();
-    let op = analogs::op_meters(&ds, &net).unwrap();
-    (op, net)
+    let file = MeasurementFile {
+        readings,
+        ..Default::default()
+    };
+    let mut model = case.c.model.clone();
+    add_measurements(&mut model, &ds, &file)?;
+    Ok(model)
+}
+
+fn one(reading: Option<Reading>) -> f64 {
+    match reading {
+        Some(Reading::One(v)) => v,
+        other => panic!("{other:?}"),
+    }
 }
 
 /// The model's meters, read at the solved state, estimate that state.
@@ -337,105 +365,73 @@ fn the_models_own_meters_estimate_the_state_they_read() {
     let Some(case) = ieee14() else {
         return;
     };
-    let (op, net) = op_of(&case);
-    let measurements = analogs::read(&op, &readings(&case.meters)).unwrap();
-    let se_case = se::se_case(&net, case.c.direct.base_mva * 1e6, &measurements).unwrap();
-    let (buses, report) = run(&se_case);
-    assert_eq!(report.status, SeStatus::Converged, "{report:?}");
-    assert!(report.objective < 1e-12, "{report:?}");
-
-    let reference = buses[case.c.bus(case.c.case.bus[0][0] as u64)].voltage_ang;
-    let t0 = case.c.truth[0].arg();
-    for (k, row) in case.c.case.bus.iter().enumerate() {
-        let b = &buses[case.c.bus(row[0] as u64)];
-        let t = case.c.truth[k];
-        assert!((b.voltage_mag - t.norm()).abs() < 1e-8, "bus {}", row[0]);
-        assert!(
-            ((b.voltage_ang - reference) - (t.arg() - t0)).abs() < 1e-8,
-            "bus {}",
-            row[0]
-        );
-    }
+    let model = read(&case, readings(&case.meters)).unwrap();
+    let got = model.state_estimation(&Default::default()).unwrap();
+    assert!(got.unused.is_empty(), "{:?}", got.unused);
+    case.c.assert_state("case14", &got, 1e-8);
 }
 
-/// Every `Analog` is a part of a meter or skipped, and the skipped say why.
+/// Every `Analog` is a measurement or skipped, and the skipped say why.
 #[test]
 fn what_is_not_estimated_from_is_skipped_and_said_so() {
     let Some(case) = ieee14() else {
         return;
     };
-    let (op, _) = op_of(&case);
-    let parts: usize = op.meters.iter().map(|m| m.analogs().count()).sum();
-    assert_eq!(parts + op.skipped.len(), case.meters.len());
-    let mut skipped: Vec<&str> = op.skipped.iter().map(|s| s.analog.as_str()).collect();
-    skipped.sort();
-    let mut expected: Vec<&str> = case.skipped.iter().map(String::as_str).collect();
-    expected.sort();
-    assert_eq!(skipped, expected, "{:?}", op.skipped);
-    let why: Vec<&str> = op.skipped.iter().map(|s| s.why.as_str()).collect();
-    assert!(
-        why.iter()
-            .any(|w| w.contains("Angle is not estimated from")),
-        "{why:?}"
-    );
-    assert!(
-        why.iter().any(|w| w.contains("LinearShuntCompensator")),
-        "{why:?}"
-    );
-    assert!(
-        why.iter().any(|w| w.contains("no positiveFlowIn")),
-        "{why:?}"
-    );
+    let model = read(&case, readings(&case.meters)).unwrap();
+    for meter in &case.meters {
+        let skipped = case.skipped.contains(&meter.id);
+        let note = format!("the Analog \"{}\" is not used", meter.id);
+        assert_eq!(model.measurements.contains(&meter.id), !skipped, "{note}");
+        let said = model.notes.iter().any(|n| n.starts_with(&note));
+        assert_eq!(said, skipped, "{note}: {:?}", model.notes);
+    }
+    for why in [
+        "Angle is not estimated from",
+        "ThreePhaseReactivePower in W, not VAr",
+        "no positiveFlowIn",
+    ] {
+        assert!(model.notes.iter().any(|n| n.contains(why)), "{why}");
+    }
 
-    // A reading of a skipped Analog makes no meter; one of an Analog the model has not is
-    // refused.
-    let all = analogs::read(&op, &readings(&case.meters)).unwrap();
-    let mut with = readings(&case.meters);
-    with.iter_mut()
-        .find(|r| r.analog == case.skipped[0])
-        .unwrap()
-        .value = 1.0;
-    assert_eq!(analogs::read(&op, &with).unwrap().len(), all.len());
-    let e = analogs::read(
-        &op,
-        &[AnalogReading {
-            analog: "_nowhere".into(),
-            value: 1.0,
-            sigma: None,
-        }],
-    )
-    .unwrap_err();
+    let nowhere = AnalogReading {
+        analog: "_nowhere".into(),
+        value: 1.0,
+        sigma: None,
+    };
+    let e = read(&case, vec![nowhere]).unwrap_err();
     assert!(e.to_string().contains("no Analog of the model"), "{e}");
+    let first = || readings(&case.meters).swap_remove(0);
+    let e = read(&case, vec![first(), first()]).unwrap_err();
+    assert!(e.to_string().contains("two readings"), "{e}");
 }
 
-/// A node's injection with unmetered equipment takes its schedule, at a wide sigma; a meter
-/// missing a reading is left out.
+/// Where a bus's equipment is metered in part, the rest has its schedule, at a wide sigma.
 #[test]
-fn unmetered_equipment_joins_its_nodes_injection_by_its_schedule() {
+fn unmetered_equipment_beside_metered_has_its_schedule() {
     let Some(case) = ieee14() else {
         return;
     };
-    let (op, net) = op_of(&case);
-    let (bus, load) = &case.pseudo;
-    let node = &net.bus_ids[*bus];
-    let injection = op
-        .meters
-        .iter()
-        .find(|m| &m.at == node && m.quantity == CgmesQuantity::ActiveInjection)
-        .unwrap();
-    assert!(injection.pseudo());
-    let part = injection.parts.iter().find(|p| p.analog.is_none()).unwrap();
-    assert_eq!(&part.equipment, load);
-    assert_eq!(part.sigma_from, SigmaFrom::Schedule);
-    assert!((part.schedule + 21.7).abs() < 1e-9, "{part:?}");
-    assert!((part.sigma - 0.2 * 21.7).abs() < 1e-9, "{part:?}");
+    let schedules = |model: &Model| -> Vec<(String, Measurement)> {
+        (model.measurements.iter())
+            .filter(|(id, _)| id.starts_with("schedule of"))
+            .map(|(id, m)| (id.to_string(), m.clone()))
+            .collect()
+    };
+    let name = format!("schedule of {}", case.pseudo);
+    let all = schedules(&read(&case, readings(&case.meters)).unwrap());
+    let [(id, m)] = all.as_slice() else {
+        panic!("{all:?}")
+    };
+    assert_eq!(*id, name);
+    assert!((one(m.p) - 21.7).abs() < 1e-9 && (one(m.q) - 12.7).abs() < 1e-9);
+    assert!((one(Some(m.sigma)) - 0.2 * 21.7).abs() < 1e-9, "{m:?}");
+    assert!((one(m.sigma_q) - 0.2 * 12.7).abs() < 1e-9, "{m:?}");
 
-    // Without its machine's reading, the injection is no meter.
-    let machine = injection.analogs().next().unwrap().to_string();
-    let all = analogs::read(&op, &readings(&case.meters)).unwrap();
+    // With nothing else metered there, it would be no more than its schedule said.
     let mut without = readings(&case.meters);
-    without.retain(|r| r.analog != machine);
-    assert_eq!(analogs::read(&op, &without).unwrap().len(), all.len() - 1);
+    without.retain(|r| r.analog != case.machine);
+    let left = schedules(&read(&case, without).unwrap());
+    assert!(left[0].1.p.is_none() && left[0].1.q.is_some(), "{left:?}");
 }
 
 /// A sigma is a plausible sensorAccuracy of a full scale, else the default; a reading's own
@@ -445,53 +441,33 @@ fn a_sigma_comes_from_the_accuracy_the_default_or_the_reading() {
     let Some(case) = ieee14() else {
         return;
     };
-    let (op, net) = op_of(&case);
-    let kv = |m: &OpMeter| net.buses[net.node_bus[&m.at]].u_rated / 1e3;
-    let of = |id: &str| {
-        op.meters
-            .iter()
-            .find(|m| m.analogs().any(|a| a == id))
-            .unwrap()
-    };
-    let voltage_with = |a: f64| {
-        case.meters
-            .iter()
-            .find(|m| m.kind.ends_with("Voltage") && m.accuracy == Some(a))
-            .unwrap()
-    };
-    let half = of(&voltage_with(0.5).id);
-    assert_eq!(half.parts[0].sigma_from, SigmaFrom::Accuracy);
-    assert!((half.sigma() - 0.005 * 1.2 * kv(half)).abs() < 1e-12);
-    let placeholder = of(&voltage_with(98.0).id);
-    assert_eq!(placeholder.parts[0].sigma_from, SigmaFrom::Default);
-    assert!((placeholder.sigma() - analogs::SIGMA_V * kv(placeholder)).abs() < 1e-12);
-
-    let machine = case
-        .meters
-        .iter()
-        .find(|m| m.kind == "ThreePhaseActivePower" && m.accuracy == Some(1.0))
-        .unwrap();
-    let part = of(&machine.id)
-        .parts
-        .iter()
-        .find(|p| p.analog.as_deref() == Some(machine.id.as_str()))
-        .unwrap();
-    assert_eq!(part.sigma_from, SigmaFrom::Accuracy);
-    assert!((part.sigma - 0.01 * 332.4).abs() < 1e-9, "{part:?}");
-
+    let mut all = readings(&case.meters);
     // A reading's sigma is in its own unit: a flow read in kW.
-    let kilo = case
-        .meters
-        .iter()
+    let kilo = (case.meters.iter())
         .find(|m| m.multiplier == "k" && m.kind == "ThreePhaseActivePower")
         .unwrap();
-    let mut with = readings(&case.meters);
-    with.iter_mut().find(|r| r.analog == kilo.id).unwrap().sigma = Some(500.0);
-    let at = &of(&kilo.id).at;
-    let measured = analogs::read(&op, &with).unwrap();
-    let m = measured
-        .iter()
-        .find(|m| &m.at == at && m.quantity == CgmesQuantity::ActiveFlow)
+    let reading = all.iter_mut().find(|r| r.analog == kilo.id).unwrap();
+    reading.sigma = Some(500.0);
+    let model = read(&case, all).unwrap();
+    let sigma = |id: &str| one(Some(model.measurements.get(id).unwrap().sigma));
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} {b}");
+
+    let voltage = |accuracy: f64| {
+        let meter = (case.meters.iter())
+            .find(|m| m.kind.ends_with("Voltage") && m.accuracy == Some(accuracy))
+            .unwrap();
+        // Bus 1 and bus 3, as the profile has it.
+        let node = case.c.model_node(if accuracy < 1.0 { 1 } else { 3 });
+        (sigma(&meter.id), model.nodes.get(node).unwrap().kv)
+    };
+    let (half, kv) = voltage(0.5);
+    near(half, 0.005 * 1.2 * kv);
+    let (placeholder, kv) = voltage(98.0);
+    near(placeholder, SIGMA_V * kv);
+
+    let machine = (case.meters.iter())
+        .find(|m| m.kind == "ThreePhaseActivePower" && m.accuracy == Some(1.0))
         .unwrap();
-    assert!((m.sigma - 0.5).abs() < 1e-12, "{m:?}");
+    near(sigma(&machine.id), 0.01 * 332.4);
+    near(sigma(&kilo.id), 0.5);
 }

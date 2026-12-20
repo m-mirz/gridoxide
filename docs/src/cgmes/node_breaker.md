@@ -240,8 +240,7 @@ none and any IGM with a boundary was singular.
 
 ## What is not there yet
 
-- **Measurements** are not read from CGMES. The estimator accepts a node-breaker network (below),
-  but the profiles carry nothing to feed it: only the OP profile holds `Analog`/`AnalogValue`, only
-  FullGrid ships one in the conformance set, and it holds four of them. A caller supplies its own
-  measurements.
+- **Measurements** are not read for this view. The estimator accepts a node-breaker network (above),
+  and a caller supplies its own measurements. `Model::state_estimation`
+  [reads them](../state_estimation/index.md#from-a-cgmes-model) and keeps a measured switch a branch.
 - **FullGrid** does not solve on either path. This is pre-existing and unrelated to switches.

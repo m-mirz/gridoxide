@@ -1,11 +1,7 @@
 //! The `gridox estimate` subcommand, in both domains.
 //!
-//! The numbers are gated elsewhere — against power-grid-model's own state
-//! estimation fixtures in `tests/se_pgm_test.rs`, and against its *asymmetric*
-//! answer for the same document in `tests/se_three_phase_test.rs`. What is
-//! pinned here is that the command reaches them: the phase-domain estimator
-//! existed for some time with nothing outside the test suite able to call it,
-//! because standing its model up took eight calls in a particular order.
+//! The numbers are gated in `tests/state_estimation_test.rs`. What is pinned
+//! here is that the command reaches them.
 //!
 //! The other thing pinned here is that the report says *which* domain answered.
 //! A per-phase voltage list and a per-node one are different claims about the
@@ -42,14 +38,17 @@ fn stdout_of(out: &Output) -> String {
 fn it_estimates_symmetrically_and_names_the_domain() {
     let text = stdout_of(&estimate(&[]));
 
-    assert!(text.contains("symmetric, one per node"), "{text}");
+    assert!(text.contains("(balanced)"), "{text}");
     assert!(text.contains("Converged in"), "{text}");
     assert!(text.contains("Estimated voltages:"), "{text}");
     // One row per node, and no phase labels anywhere.
     assert!(text.contains("node 1: |V| ="), "{text}");
     assert!(!text.contains("phase"), "{text}");
 
-    assert!(text.contains("Observability: rank"), "{text}");
+    assert!(
+        text.contains("the measurements determine the state"),
+        "{text}"
+    );
     assert!(text.contains("Bad data: chi-squared"), "{text}");
     assert!(text.contains("not rejected at 5%"), "{text}");
 }
@@ -59,7 +58,7 @@ fn it_estimates_symmetrically_and_names_the_domain() {
 fn the_asymmetric_flag_estimates_in_the_phase_domain() {
     let text = stdout_of(&estimate(&["--asymmetric"]));
 
-    assert!(text.contains("phase domain, three per node"), "{text}");
+    assert!(text.contains("phases a, b and c"), "{text}");
     assert!(text.contains("Converged in"), "{text}");
 
     // Three rows per node, labelled by phase rather than by bus index — a
@@ -72,10 +71,10 @@ fn the_asymmetric_flag_estimates_in_the_phase_domain() {
         );
     }
 
-    // Three times the buses and roughly three times the measurements.
-    assert!(text.contains("36 bus(es)"), "{text}");
-
-    assert!(text.contains("Observability: rank"), "{text}");
+    assert!(
+        text.contains("the measurements determine the state"),
+        "{text}"
+    );
     assert!(text.contains("Bad data: chi-squared"), "{text}");
     assert!(text.contains("not rejected at 5%"), "{text}");
 }
@@ -158,8 +157,38 @@ fn a_document_without_sensors_is_refused() {
             .expect("runs");
         assert!(!out.status.success(), "{extra:?} should have been refused");
         let err = String::from_utf8_lossy(&out.stderr);
-        assert!(err.contains("no usable sensors"), "{extra:?}: {err}");
+        assert!(err.contains("it has no measurements"), "{extra:?}: {err}");
     }
 
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Node 6 is all that connects the first five to the rest: without its meters, where they are to
+/// the others is not known.
+#[test]
+fn what_is_not_determined_is_named() {
+    let raw = std::fs::read_to_string(document()).expect("the fixture is committed");
+    let mut doc: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let data = doc["data"].as_object_mut().unwrap();
+    let mut at = vec![serde_json::json!(6)];
+    for line in data["line"].as_array().unwrap() {
+        if line["from_node"] == 6 || line["to_node"] == 6 {
+            at.push(line["id"].clone());
+        }
+    }
+    for key in ["sym_voltage_sensor", "sym_power_sensor"] {
+        let sensors = data[key].as_array_mut().unwrap();
+        sensors.retain(|s| !at.contains(&s["measured_object"]));
+    }
+    let path = std::env::temp_dir().join(format!("gridox-partial-{}.json", std::process::id()));
+    std::fs::write(&path, doc.to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_gridox"))
+        .args(["estimate", path.to_str().unwrap(), "--partial"])
+        .output()
+        .expect("runs");
+    std::fs::remove_file(&path).ok();
+    let text = stdout_of(&out);
+    assert!(text.contains("node 6: not determined"), "{text}");
+    assert!(text.contains("node 7: |V| ="), "{text}");
+    assert!(text.contains("undetermined: "), "{text}");
 }

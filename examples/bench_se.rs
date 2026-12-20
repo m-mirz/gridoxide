@@ -9,15 +9,15 @@
 //!
 //! There is no telemetry for these grids, so a measurement set is synthesized
 //! from a converged power flow: solve, then read the quantities a real SCADA
-//! system would report off that solution, exactly. That makes the estimator's
+//! system would report off that solution, exactly (`measured/mod.rs`). That makes the estimator's
 //! job easy in one specific way — the data is perfectly consistent, so the
 //! objective collapses to zero and the residuals carry no information. It is
 //! still the right shape for a *timing* comparison, because cost is set by the
 //! measurement count and the sparsity pattern, not by how well the data agrees.
 //!
 //! Redundancy is the ratio of measurements to unknowns. Real estimators run
-//! around 1.5-3x; this builds voltage magnitudes everywhere plus branch flows at
-//! both ends of every branch, which lands in that range.
+//! around 1.5-3x; this builds voltage magnitudes everywhere, the power of all that
+//! feeds in and branch flows at both ends of every branch.
 //!
 //! Run with:
 //!
@@ -25,24 +25,14 @@
 //! cargo run --release --example bench_se
 //! ```
 
+mod measured;
+
 use std::path::PathBuf;
 use std::time::Instant;
 
-use gridoxide::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
-use gridoxide::measurement::{Measurement, MeasurementKind, Target};
-use gridoxide::network::{build_ybus, linear_initial_guess, power_injections, stamp_shunts};
-use gridoxide::pgm::{PgmInput, node_id_to_idx, pgm_shunts_1ph, pgm_to_network};
-use gridoxide::se::SeNetwork;
+use gridoxide::model::{EstimationNetwork, MeasuredAt, Model, Reading};
 use gridoxide::se::nr::{SeMethod, SeOptions, SeStatus, estimate, flat_start};
-use gridoxide::solver::{JacobianBackend, PersistentSolver};
 use gridoxide::types::Bus;
-
-const S_BASE_VA: f64 = 1e6;
-
-/// Sensor accuracies, per-unit. Loosely realistic: voltage transducers are the
-/// best-trusted instrument on a substation, power measurements much less so.
-const SIGMA_V: f64 = 1e-3;
-const SIGMA_S: f64 = 1e-2;
 
 /// `--emit <dir>`, if given.
 fn emit_dir() -> Option<PathBuf> {
@@ -54,80 +44,37 @@ fn emit_dir() -> Option<PathBuf> {
 /// Writes the case plus its synthesized sensors as a power-grid-model input
 /// document, in SI units.
 ///
-/// Only voltage and branch-terminal sensors are emitted. gridoxide's
-/// bus-injection measurements have no direct power-grid-model counterpart here —
-/// its node-injection sensor sums *every* appliance at the bus, which is a
-/// different quantity — so including them would give the two tools different
-/// information, which is exactly what this document exists to prevent.
-fn emit_pgm_document(
-    dir: &std::path::Path,
-    case: &str,
-    original: &str,
-    truth: &[Bus],
-    measurements: &[Measurement],
-    net: &gridoxide::pgm::PgmNetwork,
-) {
-    let mut doc: serde_json::Value = serde_json::from_str(original).expect("case parses");
-    let bus_to_node: std::collections::HashMap<usize, u64> =
-        net.node_idx.iter().map(|(&id, &idx)| (idx, id)).collect();
-    let branch_to_id: std::collections::HashMap<usize, u64> =
-        net.branch_idx.iter().map(|(&id, &idx)| (idx, id)).collect();
-
-    let mut next_id = 1_000_000u64;
+/// Only voltage and branch-terminal sensors, so that what is timed is the size of
+/// a problem that does not depend on how each tool sums what feeds in at a bus.
+fn emit_pgm_document(dir: &std::path::Path, case: &str, model: &Model) {
+    let text = std::fs::read_to_string(measured::path(case)).expect("read before");
+    let mut doc: serde_json::Value = serde_json::from_str(&text).expect("case parses");
+    let one = |r: Option<Reading>| match r {
+        Some(Reading::One(v)) => v,
+        other => panic!("{other:?} is not a balanced reading"),
+    };
+    let number = |id: &str| id.parse::<u64>().expect("ids of the document are numbers");
     let (mut voltage, mut power) = (Vec::new(), Vec::new());
-    // A power sensor is two scalar rows; pair them back up by target.
-    let mut pending: std::collections::HashMap<(usize, bool), (Option<f64>, Option<f64>)> =
-        std::collections::HashMap::new();
-
-    for m in measurements {
-        match (m.kind, m.target) {
-            (MeasurementKind::VoltageMagnitude, Target::Bus(bus)) => {
-                let Some(&node) = bus_to_node.get(&bus) else {
-                    continue;
-                };
-                let u_rated = truth[bus].u_rated;
-                voltage.push(serde_json::json!({
-                    "id": next_id,
-                    "measured_object": node,
-                    "u_measured": m.value * u_rated,
-                    "u_sigma": (m.sigma * u_rated).max(1.0),
-                }));
-                next_id += 1;
-            }
-            (kind, Target::BranchTerminal { branch, terminal }) => {
-                if branch_to_id.get(&branch).is_none() {
-                    continue;
-                }
-                let slot = pending
-                    .entry((branch, terminal == Terminal::To))
-                    .or_default();
-                if kind == MeasurementKind::ActivePower {
-                    slot.0 = Some(m.value);
-                } else {
-                    slot.1 = Some(m.value);
-                }
-            }
+    for (k, (_, m)) in model.measurements.iter().enumerate() {
+        let id = 1_000_000 + k;
+        match &m.at {
+            MeasuredAt::Node(node) => voltage.push(serde_json::json!({
+                "id": id,
+                "measured_object": number(node),
+                "u_measured": one(m.voltage) * 1e3,
+                "u_sigma": (one(Some(m.sigma)) * 1e3).max(1.0),
+            })),
+            MeasuredAt::Branch { id: branch, end } => power.push(serde_json::json!({
+                "id": id,
+                "measured_object": number(branch),
+                "measured_terminal_type": end,
+                "p_measured": one(m.p) * 1e6,
+                "q_measured": one(m.q) * 1e6,
+                "power_sigma": measured::SIGMA_MVA * 1e6,
+            })),
             _ => {}
         }
     }
-
-    let mut keys: Vec<_> = pending.keys().copied().collect();
-    keys.sort();
-    for key in keys {
-        let (Some(p), Some(q)) = pending[&key] else {
-            continue;
-        };
-        power.push(serde_json::json!({
-            "id": next_id,
-            "measured_object": branch_to_id[&key.0],
-            "measured_terminal_type": if key.1 { 1 } else { 0 },
-            "p_measured": p * S_BASE_VA,
-            "q_measured": q * S_BASE_VA,
-            "power_sigma": SIGMA_S * S_BASE_VA,
-        }));
-        next_id += 1;
-    }
-
     doc["data"]["sym_voltage_sensor"] = serde_json::Value::Array(voltage);
     doc["data"]["sym_power_sensor"] = serde_json::Value::Array(power);
     std::fs::create_dir_all(dir).ok();
@@ -135,7 +82,6 @@ fn emit_pgm_document(
 }
 
 fn main() {
-    let cache = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/bench/.case-cache");
     let mut cases: Vec<String> = std::env::args()
         .skip(1)
         .take_while(|a| a != "--emit")
@@ -148,9 +94,8 @@ fn main() {
             "case1354pegase",
             "case2869pegase",
         ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+        .map(String::from)
+        .to_vec();
     }
 
     println!(
@@ -159,72 +104,50 @@ fn main() {
     );
 
     for case in &cases {
-        let path = cache.join(format!("{case}.json"));
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            println!("{case:<16} (not in .case-cache — run scripts/bench/matpower_to_pgm.py)");
-            continue;
-        };
-        let input: PgmInput = match serde_json::from_str(&text) {
-            Ok(i) => i,
+        let (model, truth) = match measured::case(case) {
+            Ok(read) => read,
             Err(e) => {
-                println!("{case:<16} parse error: {e}");
+                println!("{case:<16} {e} (see scripts/bench/matpower_to_pgm.py)");
                 continue;
             }
         };
-
-        let id_to_idx = node_id_to_idx(&input);
-        let shunts = pgm_shunts_1ph(&input, &id_to_idx, S_BASE_VA);
-        let net = pgm_to_network(serde_json::from_str(&text).unwrap(), S_BASE_VA, 50.0);
-        let mut ybus = build_ybus(net.buses.len(), &net.lines, &net.transformers);
-        stamp_shunts(&mut ybus, &shunts);
-        let ybus = ybus.finish();
-
-        // The "true" state: an ordinary power-flow solution.
-        let mut truth = net.buses.clone();
-        linear_initial_guess(&mut truth, &ybus);
-        let mut solver = PersistentSolver::new(JacobianBackend::Scalar);
-        solver.solve(&mut truth, &ybus, 1e-10, 40);
-
-        let se_net = net.se_network(ybus, &shunts);
-        let measurements = synthesize(&truth, &se_net, &net);
+        // `--emit <dir>` writes the augmented PGM document so another tool can
+        // estimate from byte-identical sensors; see scripts/bench/bench_se_pgm.py.
+        if let Some(dir) = emit_dir() {
+            emit_pgm_document(&dir, case, &model);
+        }
+        let net = EstimationNetwork::balanced(&model, true).unwrap();
+        let rows = net.rows(&model).unwrap().rows;
 
         // 2N-1 unknowns; redundancy below ~1 cannot possibly be observable.
-        let unknowns = 2 * truth.len() - 1;
-        let redundancy = measurements.len() as f64 / unknowns as f64;
+        let redundancy = rows.len() as f64 / (2 * net.buses.len() - 1) as f64;
 
         let run = |method| {
             let mut buses = net.buses.clone();
-            flat_start(&mut buses, &measurements);
+            flat_start(&mut buses, &rows);
             let options = SeOptions {
                 method,
-                max_iter: if method == SeMethod::IterativeLinear {
-                    100
-                } else {
-                    20
+                max_iter: match method {
+                    SeMethod::IterativeLinear => 100,
+                    SeMethod::NewtonRaphson => 20,
                 },
                 ..SeOptions::default()
             };
             let start = Instant::now();
-            let report = estimate(&measurements, &mut buses, &se_net, &options);
+            let report = estimate(&rows, &mut buses, &net.network, &options);
             (start.elapsed().as_secs_f64() * 1e3, report, buses)
         };
-
-        // `--emit <dir>` writes the augmented PGM document so another tool can
-        // estimate from byte-identical sensors; see scripts/bench/bench_se_pgm.py.
-        if let Some(dir) = emit_dir() {
-            emit_pgm_document(&dir, case, &text, &truth, &measurements, &net);
-        }
-
         let (nr_ms, nr, nr_buses) = run(SeMethod::NewtonRaphson);
         let (il_ms, il, il_buses) = run(SeMethod::IterativeLinear);
 
         // Do the two agree, and did either recover the state the measurements
         // were read from? Timing a method that produced the wrong answer, or no
         // answer, would be meaningless.
-        let worst = |a: &[Bus]| {
-            a.iter()
-                .zip(&truth)
-                .map(|(x, t)| (x.voltage_mag - t.voltage_mag).abs())
+        let worst = |buses: &[Bus]| {
+            let nodes = model.nodes.ids().iter().zip(&net.topology.bus_of_node);
+            nodes
+                .filter_map(|(id, bus)| Some((buses[(*bus)?].voltage_mag, truth.voltages.get(id)?)))
+                .map(|(pu, v)| (pu - v.pu).abs())
                 .fold(0.0f64, f64::max)
         };
         let verdict = match (nr.status, il.status) {
@@ -233,11 +156,10 @@ fn main() {
             }
             (a, b) => format!("nr={a:?} il={b:?}"),
         };
-
         println!(
             "{case:<16} {:>6} {:>7} {:>6.2} {:>10.1} {:>7} {:>10.1} {:>7}  {verdict}",
-            truth.len(),
-            measurements.len(),
+            net.buses.len(),
+            rows.len(),
             redundancy,
             nr_ms,
             nr.iterations,
@@ -245,71 +167,4 @@ fn main() {
             il.iterations,
         );
     }
-}
-
-/// Reads a measurement set off a known state: a voltage magnitude at every bus,
-/// and active/reactive flow at both ends of every branch.
-///
-/// Branch flows rather than bus injections, because that is what a real system
-/// mostly has — line-end telemetry is far more common than a metered injection —
-/// and because it produces the sparsity pattern the estimator will actually
-/// meet.
-fn synthesize(
-    truth: &[Bus],
-    net: &SeNetwork,
-    pgm: &gridoxide::pgm::PgmNetwork,
-) -> Vec<Measurement> {
-    let v = bus_voltages(truth);
-    let params = branch_params(&pgm.lines, &pgm.transformers);
-    let (p_inj, q_inj) = power_injections(truth, &net.ybus);
-    let mut out = Vec::new();
-
-    for (bus, b) in truth.iter().enumerate() {
-        out.push(Measurement {
-            kind: MeasurementKind::VoltageMagnitude,
-            target: Target::Bus(bus),
-            value: b.voltage_mag,
-            sigma: SIGMA_V,
-        });
-        // An injection measurement wherever there is something to inject; a bus
-        // that injects nothing is a zero-injection bus and is constrained, not
-        // measured.
-        if p_inj[bus].abs() > 1e-9 || q_inj[bus].abs() > 1e-9 {
-            out.push(Measurement {
-                kind: MeasurementKind::ActivePower,
-                target: Target::Bus(bus),
-                value: p_inj[bus],
-                sigma: SIGMA_S,
-            });
-            out.push(Measurement {
-                kind: MeasurementKind::ReactivePower,
-                target: Target::Bus(bus),
-                value: q_inj[bus],
-                sigma: SIGMA_S,
-            });
-        }
-    }
-
-    for (branch, p) in params.iter().enumerate() {
-        if p.from == p.to {
-            continue;
-        }
-        for terminal in [Terminal::From, Terminal::To] {
-            let (pf, qf) = terminal_flow(p, terminal, &v);
-            let target = Target::BranchTerminal { branch, terminal };
-            out.push(Measurement {
-                kind: MeasurementKind::ActivePower,
-                target,
-                value: pf,
-                sigma: SIGMA_S,
-            });
-            out.push(Measurement {
-                kind: MeasurementKind::ReactivePower,
-                target,
-                value: qf,
-                sigma: SIGMA_S,
-            });
-        }
-    }
-    out
 }

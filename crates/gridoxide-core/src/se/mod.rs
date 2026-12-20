@@ -32,7 +32,6 @@
 
 pub mod bad_data;
 pub mod batch;
-pub mod case;
 pub mod constraints;
 pub mod functional;
 pub mod iterative;
@@ -73,8 +72,8 @@ pub struct SeNetwork {
     pub shunt_y: Vec<Complex<f64>>,
     /// For each bus, the synthesized source branches delivering into it.
     pub source_branches: Vec<Vec<usize>>,
-    /// Per-bus zero-injection flags, carried through from the conversion — see
-    /// gridoxide's `pgm::PgmNetwork::zero_injection`.
+    /// By bus, whether nothing that can feed in or take out is connected to it, so
+    /// that its injection is zero without being measured.
     pub zero_injection: Vec<bool>,
     /// Whether each bus is reachable from any source.
     ///
@@ -96,6 +95,21 @@ pub struct SeNetwork {
     pub energized: Vec<bool>,
 }
 
+/// By bus, whether its island has a fixed voltage. `network::classify` has the rule: a slack at no
+/// voltage is a place without supply and not a reference.
+fn supplied(buses: &[Bus], ybus: &YBusSparse) -> Vec<bool> {
+    let mut supplied = vec![false; ybus.n()];
+    let components = crate::network::connected_components(ybus);
+    for island in crate::network::classify(buses, &components) {
+        if !island.slack_indices.is_empty() {
+            for &i in &island.bus_indices {
+                supplied[i] = true;
+            }
+        }
+    }
+    supplied
+}
+
 /// One `[from, to]` functional pair per scalar branch.
 fn terminals_from_params(params: &[BranchParams]) -> Vec<[functional::CurrentFunctional; 2]> {
     use crate::branch_flow::Terminal;
@@ -115,61 +129,6 @@ fn terminals_from_params(params: &[BranchParams]) -> Vec<[functional::CurrentFun
 }
 
 impl SeNetwork {
-    /// Builds the model from a converted network plus the shunt list that was
-    /// stamped into its Y-bus.
-    ///
-    /// `shunts` must be the same slice passed to
-    /// [`network::stamp_shunts`](crate::network::stamp_shunts) — the shunt
-    /// measurement function needs the admittance itself, and the Y-bus has
-    /// already summed it together with everything else on that diagonal.
-    ///
-    /// `source_branch_idx` maps each source to the branch synthesized for it,
-    /// and `zero_injection` flags the buses known to inject nothing; the PGM
-    /// converter records both, and
-    /// gridoxide's `pgm::PgmNetwork::se_network` passes
-    /// them on.
-    pub fn new(
-        ybus: YBusSparse,
-        lines: &[crate::types::Line],
-        transformers: &[crate::types::Transformer],
-        shunts: &[crate::network::ShuntAdm],
-        source_branch_idx: &std::collections::HashMap<u64, usize>,
-        zero_injection: &[bool],
-    ) -> Self {
-        let n = ybus.n();
-        let terminals = terminals_from_params(&branch_params(lines, transformers));
-        let mut source_branches = vec![Vec::new(); n];
-        for &branch in source_branch_idx.values() {
-            // The synthesized branch runs virtual -> node, so the node it feeds
-            // is its `to` end.
-            source_branches[terminals[branch][1].at].push(branch);
-        }
-        for list in &mut source_branches {
-            list.sort_unstable();
-        }
-
-        // A component is energized if any bus in it is fed by a source. The
-        // virtual slack bus behind a source is in that same component, since
-        // the synthesized branch connects them.
-        let mut energized = vec![false; n];
-        for component in crate::network::connected_components(&ybus) {
-            if component.iter().any(|&i| !source_branches[i].is_empty()) {
-                for &i in &component {
-                    energized[i] = true;
-                }
-            }
-        }
-
-        Self::from_parts(
-            ybus,
-            terminals,
-            shunts,
-            source_branches,
-            zero_injection.to_vec(),
-            energized,
-        )
-    }
-
     /// The measurement model for state estimation over a node-breaker
     /// network's bus view.
     ///
@@ -198,21 +157,17 @@ impl SeNetwork {
             &net.lines,
             &net.transformers,
             &net.shunts,
+            &[],
             net.zero_injection.clone(),
         )
     }
 
-    /// Builds the model for a network whose sources are **bus types** rather
-    /// than synthesized source branches — everything that does not come through
-    /// gridoxide's `pgm`, which for now means CGMES, including the
-    /// node-breaker view.
+    /// Builds the model for a balanced network.
     ///
-    /// The two differ in exactly one thing, and it is not the measurement model:
-    /// power-grid-model gives a source its own virtual bus behind a Thévenin
-    /// impedance, so "is this bus fed?" is answered by a branch list, while
-    /// CGMES marks a reference bus as `BusType::Slack` and injects nothing extra.
-    /// `source_branches` is therefore empty here, and every place that consulted
-    /// it for a *reference* goes through [`SeNetwork::reference_bus`] instead.
+    /// `source_branches` are the impedances of external grids, each from the
+    /// fixed voltage behind it to the bus it feeds: a source's power is what
+    /// flows out of that branch. A source without an impedance has none and holds
+    /// its bus itself.
     ///
     /// `zero_injection` is the caller's: which buses carry no appliance at all.
     /// It has to be structural, not a test on `p_spec`/`q_spec` — a load that
@@ -224,37 +179,19 @@ impl SeNetwork {
         lines: &[crate::types::Line],
         transformers: &[crate::types::Transformer],
         shunts: &[crate::network::ShuntAdm],
+        source_branches: &[usize],
         zero_injection: Vec<bool>,
     ) -> Self {
         let n = ybus.n();
-        let components = crate::network::connected_components(&ybus);
-
-        // A component with no reference bus carries nothing any measurement can
-        // resolve, which is what `energized` means here. `network::classify`
-        // owns that rule for power flow — including the part that is easy to get
-        // wrong, that a `Slack` bus at `V = 0` is a de-energized placeholder and
-        // not a reference — so it decides it here too rather than being
-        // reimplemented a second way.
-        let mut energized = vec![false; n];
-        for c in crate::network::classify(buses, &components) {
-            if !c.slack_indices.is_empty() {
-                for &i in &c.bus_indices {
-                    energized[i] = true;
-                }
-            }
-        }
-
+        let energized = supplied(buses, &ybus);
         let terminals = terminals_from_params(&branch_params(lines, transformers));
         let mut zero_injection = zero_injection;
         zero_injection.resize(n, false);
-        Self::from_parts(
-            ybus,
-            terminals,
-            shunts,
-            vec![Vec::new(); n],
-            zero_injection,
-            energized,
-        )
+        let mut feeding = vec![Vec::new(); n];
+        for &branch in source_branches {
+            feeding[terminals[branch][1].at].push(branch);
+        }
+        Self::from_parts(ybus, terminals, shunts, feeding, zero_injection, energized)
     }
 
     /// The common tail of both constructors: everything that does not depend on
@@ -323,11 +260,11 @@ impl SeNetwork {
     /// model, and a disagreement between the two would produce an estimate that
     /// converges confidently to the wrong answer.
     pub fn from_3ph(
+        buses: &[Bus],
         ybus: YBusSparse,
-        lines: &[crate::types::Line3Ph],
         transformers: &[crate::types::Transformer3PhSeq],
         shunts: &[crate::network::ShuntAdm3Ph],
-        source_branch_idx: &std::collections::HashMap<u64, usize>,
+        source_branches: &[usize],
         zero_injection_per_node: &[bool],
     ) -> Self {
         let n = ybus.n();
@@ -335,15 +272,10 @@ impl SeNetwork {
 
         // One functional per (branch, phase), laid out `3·branch + phase` so the
         // index arithmetic matches the bus one.
-        let mut terminals = Vec::with_capacity(3 * (lines.len() + transformers.len()));
-        let blocks = lines
+        let mut terminals = Vec::with_capacity(3 * transformers.len());
+        let blocks = transformers
             .iter()
-            .map(|ln| (ln.from, ln.to, crate::network::line3ph_blocks(ln)))
-            .chain(
-                transformers
-                    .iter()
-                    .map(|t| (t.from, t.to, crate::network::transformer3ph_blocks(t))),
-            );
+            .map(|t| (t.from, t.to, crate::network::transformer3ph_blocks(t)));
         for (from, to, [yff, yft, ytf, ytt]) in blocks {
             for p in 0..3 {
                 // From side: `I_p = Σ_q Yff[p][q]·V_from,q + Σ_q Yft[p][q]·V_to,q`.
@@ -381,15 +313,12 @@ impl SeNetwork {
             }
         }
 
-        let mut source_branches = vec![Vec::new(); n];
-        for &branch in source_branch_idx.values() {
+        let mut feeding = vec![Vec::new(); n];
+        for &branch in source_branches {
             for p in 0..3 {
                 let phase_branch = 3 * branch + p;
-                source_branches[terminals[phase_branch][1].at].push(phase_branch);
+                feeding[terminals[phase_branch][1].at].push(phase_branch);
             }
-        }
-        for list in &mut source_branches {
-            list.sort_unstable();
         }
 
         // A node's zero-injection flag applies to all three of its phases: an
@@ -401,20 +330,12 @@ impl SeNetwork {
             }
         }
 
-        let mut energized = vec![false; n];
-        for component in crate::network::connected_components(&ybus) {
-            if component.iter().any(|&i| !source_branches[i].is_empty()) {
-                for &i in &component {
-                    energized[i] = true;
-                }
-            }
-        }
-
+        let energized = supplied(buses, &ybus);
         Self {
             ybus,
             terminals,
             shunt_y,
-            source_branches,
+            source_branches: feeding,
             zero_injection,
             energized,
         }
