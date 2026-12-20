@@ -23,10 +23,6 @@ use gridoxide::ucte;
 
 mod openrao;
 
-fn ucte_fixture(name: &str) -> PathBuf {
-    openrao::fixture(name)
-}
-
 fn rao_fixture(name: &str) -> PathBuf {
     openrao::fixture(name)
 }
@@ -44,15 +40,15 @@ fn rao_fixture(name: &str) -> PathBuf {
 /// the operator is actually moving.
 #[test]
 fn phase_shift_sensitivity_matches_a_finite_difference() {
-    let net = ucte::read(ucte_fixture("TestCase12Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase12Nodes.uct");
     let options = Default::default();
     let branches = dc_branches(&net.lines, &net.transformers, options);
-    let n_branches = net.n_branches();
+    let n_branches = net.branch_ids.len();
     let sensitivity = DcSensitivity::new(&net.buses, &branches, n_branches).expect("sensitivity");
 
     // The one transformer in this network is a phase shifter.
     assert_eq!(net.transformers.len(), 1);
-    let branch = net.transformer_branch(0);
+    let branch = net.lines.len() + 0;
     let analytic = phase_shift_sensitivity(&sensitivity, &branches, branch).expect("psdf");
 
     // Central difference on the shift itself, at ±0.001 rad.
@@ -101,12 +97,12 @@ fn phase_shift_sensitivity_matches_a_finite_difference() {
 fn a_shift_does_not_move_a_radial_branch() {
     // A DC sensitivity has to respect the topology: a branch with no parallel
     // path carries whatever its bus demands regardless of any shifter.
-    let net = ucte::read(ucte_fixture("3nodes_pst.uct")).expect("network");
+    let net = openrao::network("3nodes_pst.uct");
     let options = Default::default();
     let branches = dc_branches(&net.lines, &net.transformers, options);
     let sensitivity =
-        DcSensitivity::new(&net.buses, &branches, net.n_branches()).expect("sensitivity");
-    let branch = net.transformer_branch(0);
+        DcSensitivity::new(&net.buses, &branches, net.branch_ids.len()).expect("sensitivity");
+    let branch = net.lines.len() + 0;
     let analytic = phase_shift_sensitivity(&sensitivity, &branches, branch).expect("psdf");
     for (b, s) in analytic.iter().enumerate() {
         if sensitivity.is_radial(b) {
@@ -120,12 +116,12 @@ fn a_shift_does_not_move_a_radial_branch() {
 // ---------------------------------------------------------------------------
 
 struct Case {
-    net: ucte::UcteImport,
+    net: gridoxide::rao::Case,
     crac: Crac,
 }
 
 fn case() -> Case {
-    let net = ucte::read(ucte_fixture("TestCase12Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase12Nodes.uct");
     let (crac, _) = crac_json::read(rao_fixture("crac-for-12nodes.json")).expect("crac");
     Case { net, crac }
 }
@@ -279,18 +275,8 @@ fn the_network_is_left_where_the_result_says_it_is() {
 
     // Re-evaluate from scratch against the network as it now stands.
     let view = Network {
-        generation: &c.net.generation,
-        buses: &c.net.buses,
-        lines: &c.net.lines,
         transformers: &transformers,
-        branch_ids: &c.net.branch_ids,
-        bus_ids: &[],
-        initially_open: &[],
-        bus_countries: &[],
-        shunts: &[],
-        tap_changers: &[],
-        switches: &[],
-        base_mva: c.net.base_mva,
+        ..c.net.network()
     };
     let after = evaluate(&c.crac, &view, &resolution);
     let margin = after
@@ -451,20 +437,7 @@ fn a_curative_perimeter_optimizes_its_own_state() {
     // The starting margin here must be the *post-contingency* one, which
     // differs from the preventive margin — optimizing the wrong perimeter is
     // the mistake this catches.
-    let view = Network {
-        generation: &c.net.generation,
-        buses: &c.net.buses,
-        lines: &c.net.lines,
-        transformers: &c.net.transformers,
-        branch_ids: &c.net.branch_ids,
-        bus_ids: &[],
-        initially_open: &[],
-        bus_countries: &[],
-        shunts: &[],
-        tap_changers: &[],
-        switches: &[],
-        base_mva: c.net.base_mva,
-    };
+    let view = c.net.network();
     let baseline = evaluate(&c.crac, &view, &resolution);
     let expected = baseline
         .perimeters
@@ -603,8 +576,7 @@ fn the_objective_unit_changes_what_the_optimizer_maximizes() {
     // network with two voltage levels the same set of margins does not have the
     // same minimum in the two units — and the optimizer trades one CNEC against
     // another differently as a result.
-    let net =
-        ucte::read(ucte_fixture("TestCase12Nodes_with_2_voltage_levels_1.uct")).expect("network");
+    let net = openrao::network("TestCase12Nodes_with_2_voltage_levels_1.uct");
     // This CRAC states 225 kV on some CNECs and 400 kV on others, which is what
     // makes the two units disagree; a CRAC that says 400 everywhere would make
     // the ampere objective a constant rescaling of the megawatt one.
@@ -612,20 +584,7 @@ fn the_objective_unit_changes_what_the_optimizer_maximizes() {
         crac_json::read(openrao::path("files/crac/epic15/SL_ep15us3case1.json")).expect("crac");
     let resolution = Resolution::new(&crac, &net.branch_ids);
 
-    let view = Network {
-        generation: &net.generation,
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &[],
-        initially_open: &[],
-        bus_countries: &[],
-        shunts: &[],
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+    let view = net.network();
     let result = evaluate(&crac, &view, &resolution);
     let cnecs: Vec<_> = result
         .perimeters
@@ -733,24 +692,11 @@ fn an_ampere_objective_is_reported_in_megawatts_all_the_same() {
 /// moving it to 0 shuts both down — the reference's own words for this case.
 #[test]
 fn a_redispatch_starts_at_the_set_point_its_machines_are_already_on() {
-    let net = ucte::read(ucte_fixture("2Nodes.uct")).expect("network");
+    let net = openrao::network("2Nodes.uct");
     let (crac, _) =
         crac_json::read(openrao::path("files/crac/epic93/crac-93-1-1.json")).expect("crac");
-    let resolution = Resolution::with_buses(&crac, &net.branch_ids, &net.node_codes);
-    let network = Network {
-        generation: &net.generation,
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &net.initially_open,
-        bus_countries: &net.bus_countries,
-        shunts: &net.shunts,
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+    let resolution = net.resolve(&crac);
+    let network = net.network();
 
     let action = crac
         .range_actions
@@ -811,25 +757,14 @@ fn a_cost_objective_buys_the_cheapest_answer_not_the_roomiest() {
     use gridoxide::rao::linear::ObjectiveKind;
     use gridoxide::rao::{Costly, CostlyOptions};
 
-    let net =
-        ucte::read(openrao::path("files/cases/epic92/2Nodes4ParallelLines.uct")).expect("network");
+    let net = gridoxide::rao::Case::new(
+        &ucte::read(openrao::path("files/cases/epic92/2Nodes4ParallelLines.uct")).expect("network"),
+    )
+    .expect("network");
     let (crac, _) =
         crac_json::read(openrao::path("files/crac/epic92/crac-92-1-1.json")).expect("crac");
-    let resolution = Resolution::with_buses(&crac, &net.branch_ids, &net.node_codes);
-    let network = Network {
-        generation: &net.generation,
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &net.initially_open,
-        bus_countries: &net.bus_countries,
-        shunts: &net.shunts,
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+    let resolution = net.resolve(&crac);
+    let network = net.network();
 
     // The three actions and their stated prices, so the assertion below is
     // about *which* is cheapest rather than about a name.

@@ -223,10 +223,7 @@ fn refuses_what_it_cannot_do() {
         "power_flow",
         json!({ "path": CASE14, "area_interchange": true }),
     );
-    assert!(
-        is_error && text.contains("needs an area assignment"),
-        "{text}"
-    );
+    assert!(is_error && text.contains("needs control areas"), "{text}");
 }
 
 #[test]

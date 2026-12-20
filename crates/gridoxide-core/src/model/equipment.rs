@@ -115,6 +115,8 @@ pub struct Node {
     pub reference: Option<f64>,
     /// The [`Area`] it is in, by id. A node where areas meet may be in none.
     pub area: Option<String>,
+    /// The country it is in, as an ISO 3166 code.
+    pub country: Option<String>,
     /// Out of service, the node and what is connected to it take no part.
     #[serde(default = "yes")]
     pub in_service: bool,
@@ -129,6 +131,7 @@ impl Node {
             v_max: None,
             reference: None,
             area: None,
+            country: None,
             in_service: true,
         }
     }

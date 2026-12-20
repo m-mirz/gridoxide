@@ -18,7 +18,7 @@ print(result.angle)   # node id to angle, degrees
 ```
 
 Grids are loaded from [power-grid-model (PGM)](https://github.com/PowerGridModel/power-grid-model)
-JSON input files, MATPOWER cases and CGMES profiles. `python/README.md` in the repository is the
+JSON input files, MATPOWER cases, UCTE-DEF and IIDM files, and CGMES profiles. `python/README.md` in the repository is the
 package's own PyPI landing page and carries a full worked example of the PGM format.
 
 ## One grid, several analyses

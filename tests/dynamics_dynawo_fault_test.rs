@@ -23,8 +23,8 @@ use gridoxide::dynamics::models::saturated::GenSaturated;
 use gridoxide::dynamics::{
     DynamicsOptions, DynamicsStatus, Event, EventKind, Trajectory, run_dynamics,
 };
-use gridoxide::iidm::IidmImport;
 use gridoxide::iidm::dynamics::load_case;
+use gridoxide::model::Model;
 
 const FAULT: f64 = 1.0;
 const CLEARED: f64 = 1.1;
@@ -69,12 +69,30 @@ fn simulated(
 ) -> (Trajectory, Vec<String>) {
     let (bus, y) = (bus.to_string(), z.inv());
     run(case, stem, end, move |network, _| {
-        let bus = at(&network.bus_labels, &bus);
+        let bus = at(&network.bus_ids, &bus);
         vec![
             Event::new(FAULT, EventKind::BusFault { bus, y }),
             Event::new(CLEARED, EventKind::ClearFault { bus }),
         ]
     })
+}
+
+/// The ids of a model's buses and branches, in the order the simulation has them.
+struct Network {
+    bus_ids: Vec<String>,
+    branch_ids: Vec<String>,
+}
+
+impl Network {
+    fn new(model: &Model) -> Self {
+        let network = model.balanced().unwrap();
+        Self {
+            bus_ids: network.bus_ids(model),
+            branch_ids: (network.branch_ids(model).iter())
+                .map(|(id, _)| id.to_string())
+                .collect(),
+        }
+    }
 }
 
 fn at(labels: &[String], label: &str) -> usize {
@@ -87,11 +105,11 @@ fn run(
     case: &str,
     stem: &str,
     end: f64,
-    events: impl FnOnce(&IidmImport, &[String]) -> Vec<Event>,
+    events: impl FnOnce(&Network, &[String]) -> Vec<Event>,
 ) -> (Trajectory, Vec<String>) {
     let case = case.split('/').next().unwrap();
     let network = file(case, &format!("{stem}.iidm"));
-    let imported = gridoxide::iidm::read(&network).unwrap();
+    let imported = Network::new(&gridoxide::iidm::read(&network).unwrap());
     let (mut system, warnings) = load_case(
         &network,
         file(case, &format!("{stem}.dyd")),
@@ -117,7 +135,7 @@ fn run(
         },
     );
     assert_eq!(report.status, DynamicsStatus::Completed);
-    (report.trajectory, imported.bus_labels)
+    (report.trajectory, imported.bus_ids)
 }
 
 /// The largest differences of one quantity before the fault, during it, in the
@@ -371,7 +389,7 @@ fn ieee_57_follows_dynawo_through_a_line_trip() {
     let case = "ieee57/line_trip";
     let ran = run(case, "IEEE57", 10.0, |network, _| {
         let branch = at(&network.branch_ids, "_BEAV___6-CLIN___8-1_AC");
-        let bus = at(&network.bus_labels, "_CLIN___8_TN");
+        let bus = at(&network.bus_ids, "_CLIN___8_TN");
         // Ohms and siemens as in the file, on 69 kV and 100 MVA.
         let base = 69.0f64.powi(2) / 100.0;
         let z = Complex::new(1.61398, 8.23653) / base;
@@ -391,7 +409,7 @@ fn ieee_57_follows_dynawo_through_a_line_trip() {
 fn ieee_57_follows_dynawo_through_a_load_step() {
     let case = "ieee57/load_step";
     let ran = run(case, "IEEE57", 10.0, |network, _| {
-        let bus = at(&network.bus_labels, "_SALT___9_TN");
+        let bus = at(&network.bus_ids, "_SALT___9_TN");
         let ds = -Complex::new(1.21, 0.26);
         vec![Event::new(FAULT, EventKind::LoadStep { bus, ds })]
     });

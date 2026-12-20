@@ -1,24 +1,20 @@
-//! gridoxide's UCTE and CGMES readers against each other, through cimoxide's
-//! UCTE → CGMES converter (`cimimport`).
+//! gridoxide's UCTE and CGMES readers against each other, through cimoxide's UCTE → CGMES converter
+//! (`cimimport`).
 //!
-//! Every UCTE file in `tests/data/benchmark-grids/powsybl-open-rao` (OpenRAO's)
-//! is solved twice: as `ucte::read` gives it, through `UcteImport::merged`
-//! (closed couplers' nodes one bus), and converted to CGMES (EQ, SSH and TP, no
-//! SV: UCTE holds no state) and read by `cgmes_to_network_with` in both
-//! topology modes. Both start flat. They agree to [`AGREE`] at every node
-//! the slack reaches, or by what [`KNOWN`] says and why.
+//! Every UCTE file in `tests/data/benchmark-grids/powsybl-open-rao` (OpenRAO's) is solved twice: as
+//! read here, and converted to CGMES (EQ, SSH and TP, no SV: UCTE holds no state) and read with the
+//! buses of its TP and with those its switches give. All start flat. They agree to [`AGREE`] at
+//! every node, or by what [`KNOWN`] says and why.
 //!
-//! The converter is checked against pypowsybl's own conversions in cimoxide;
-//! this is the reading side: a deviation found here is fixed where it is, in
-//! the converter if it departs from CGMES, here if a reader does.
+//! The converter is compared with pypowsybl's own conversions in cimoxide. A deviation found here is
+//! fixed where it is: in the converter if it departs from CGMES, here if a reader does.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use gridoxide::cgmes::model::to_model;
 use gridoxide::cgmes::{CgmesTopologyMode, load_profiles};
-use gridoxide::solver::SolveStatus;
-use gridoxide::types::{Bus, Line, Transformer};
-use gridoxide::{PowerFlowInit, PowerFlowOptions, TapData, ucte};
+use gridoxide::model::PowerFlow;
+use gridoxide::{PowerFlowInit, PowerFlowOptions, ucte};
 
 /// Per-unit magnitude and radians.
 const AGREE: f64 = 1e-9;
@@ -33,11 +29,6 @@ const KNOWN: &[(&str, &str)] = &[
         "3nodes_pst.uct",
         "a phase shifter without reactance: the UCTE reader clamps it to a small \
          one, the CGMES reader refuses a transformer without impedance",
-    ),
-    (
-        "TestCase12NodesDisconnectedHvdc.uct",
-        "both HVDC lines out leave two X-nodes of ±719 MW alone: the UCTE reader \
-         solves them as buses and diverges, the CGMES reader leaves them dead",
     ),
 ];
 
@@ -75,48 +66,30 @@ fn options() -> PowerFlowOptions {
     }
 }
 
-/// The buses a conducting branch path joins to `from`.
-fn reached(n: usize, lines: &[Line], transformers: &[Transformer], from: usize) -> Vec<bool> {
-    let open = gridoxide::topology::reduction::OPEN_BRANCH_Z;
-    let mut next = vec![Vec::new(); n];
-    for l in lines.iter().filter(|l| !(l.r == open && l.x == open)) {
-        next[l.from].push(l.to);
-        next[l.to].push(l.from);
+/// The largest difference in magnitude or in angle, over the nodes both have a voltage for. `name_of`
+/// gives a node of `b` the id it has in `a`.
+fn difference(
+    a: &PowerFlow<f64>,
+    b: &PowerFlow<f64>,
+    name_of: impl Fn(&str) -> String,
+) -> Result<f64, String> {
+    let mut shift = None;
+    let mut worst = 0.0f64;
+    let mut compared = 0;
+    for (id, through) in b.voltages.iter() {
+        let Some(direct) = a.voltages.get(&name_of(id)) else {
+            continue;
+        };
+        let turned = through.angle - direct.angle;
+        let shift = *shift.get_or_insert(turned);
+        worst =
+            (worst.max((through.pu - direct.pu).abs())).max((turned - shift).to_radians().abs());
+        compared += 1;
     }
-    for t in transformers
-        .iter()
-        .filter(|t| t.from_status == 1 && t.to_status == 1)
-    {
-        next[t.from].push(t.to);
-        next[t.to].push(t.from);
+    match compared {
+        0 => Err("no node is in both".to_string()),
+        _ => Ok(worst),
     }
-    let mut seen = vec![false; n];
-    let mut stack = vec![from];
-    seen[from] = true;
-    while let Some(u) = stack.pop() {
-        for &v in &next[u] {
-            if !seen[v] {
-                seen[v] = true;
-                stack.push(v);
-            }
-        }
-    }
-    seen
-}
-
-/// The largest difference in magnitude or in angle from each side's slack,
-/// over the nodes the slack reaches.
-fn difference(a: &[Bus], b: &[Bus], pairs: &[(usize, usize)], slack: (usize, usize)) -> f64 {
-    let angle =
-        |buses: &[Bus], bus: usize, at: usize| buses[bus].voltage_ang - buses[at].voltage_ang;
-    pairs
-        .iter()
-        .map(|&(i, j)| {
-            let dv = (a[i].voltage_mag - b[j].voltage_mag).abs();
-            let da = (angle(a, i, slack.0) - angle(b, j, slack.1)).abs();
-            dv.max(da)
-        })
-        .fold(0.0, f64::max)
 }
 
 /// `Err` with what failed, `Ok(None)` for a known file, `Ok(Some(d))` with the
@@ -133,17 +106,7 @@ fn check(root: &Path, path: &Path) -> Result<Option<f64>, String> {
         Err(e) => return Err(format!("{name}: conversion: {e}")),
     };
     let direct = ucte::read(path).map_err(|e| format!("{name}: ucte::read: {e}"))?;
-    // As the file switches it, closed couplers merged as CGMES's TP has them.
-    let merged = direct.merged();
-    let solved = gridoxide::run_power_flow(
-        merged.buses.clone(),
-        &merged.lines,
-        &merged.transformers,
-        &merged.shunts(&direct.shunts),
-        TapData::none(),
-        options(),
-    );
-    let solved_buses = merged.unmerge(&direct.buses, &solved.buses);
+    let solved = (direct.power_flow(options())).map_err(|e| format!("{name}: {e}"))?;
 
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("ucte-via-cgmes")
@@ -160,65 +123,47 @@ fn check(root: &Path, path: &Path) -> Result<Option<f64>, String> {
         .collect();
     let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
     let ds = load_profiles(&refs).map_err(|e| format!("{name}: decode: {e}"))?;
-    // A node's topological node is named by its code.
-    let node: HashMap<String, String> = ds.by_type["TopologicalNode"]
-        .iter()
-        .filter_map(|id| {
-            let code = ds.entries[id].get_str("IdentifiedObject.name")?;
-            Some((code.to_string(), id.clone()))
-        })
-        .collect();
-    let reach = {
-        let on_bus = reached(
-            merged.buses.len(),
-            &merged.lines,
-            &merged.transformers,
-            merged.bus_of[direct.slack],
-        );
-        merged.bus_of.iter().map(|&b| on_bus[b]).collect::<Vec<_>>()
-    };
-
     let mut worst = 0.0f64;
     let mut failed = Vec::new();
     for mode in [
         CgmesTopologyMode::BusBranchFromTp,
         CgmesTopologyMode::NodeBreakerFromEq,
     ] {
-        let net = match gridoxide::cgmes::cgmes_to_network_with(&ds, direct.s_base_va(), mode) {
-            Ok(net) => net,
+        let model = match to_model(&ds, mode) {
+            Ok(model) => model,
             Err(e) => {
                 failed.push(format!("{mode:?}: {e}"));
                 continue;
             }
         };
-        let through = gridoxide::run_power_flow(
-            net.buses.clone(),
-            &net.lines,
-            &net.transformers,
-            &net.shunts,
-            TapData::none(),
-            options(),
-        );
-        if through.stats.status != solved.stats.status {
+        let through = match model.power_flow(options()) {
+            Ok(result) => result,
+            Err(e) => {
+                failed.push(format!("{mode:?}: {e}"));
+                continue;
+            }
+        };
+        if through.converged != solved.converged {
             failed.push(format!(
-                "{mode:?}: {:?} where the direct solve is {:?}",
-                through.stats.status, solved.stats.status
+                "{mode:?}: converged {} where the direct solve is {}",
+                through.converged, solved.converged
             ));
             continue;
         }
-        if solved.stats.status != SolveStatus::Converged {
+        if !solved.converged {
             continue;
         }
-        let bus_of = |code: &str| net.node_bus.get(&node[code.trim_end()]).copied();
-        let pairs: Vec<(usize, usize)> = direct
-            .node_codes
-            .iter()
-            .enumerate()
-            .filter(|&(k, _)| reach[k])
-            .filter_map(|(k, code)| Some((k, bus_of(code)?)))
-            .collect();
-        let slack = bus_of(&direct.node_codes[direct.slack]).expect("the slack's node");
-        let d = difference(&solved_buses, &through.buses, &pairs, (direct.slack, slack));
+        // The converter names a node by its code.
+        let d = match difference(&solved, &through, |id| {
+            let node = model.nodes.get(id).expect("a node");
+            node.name.clone().unwrap_or_default()
+        }) {
+            Ok(d) => d,
+            Err(e) => {
+                failed.push(format!("{mode:?}: {e}"));
+                continue;
+            }
+        };
         worst = worst.max(d);
         if d >= AGREE {
             failed.push(format!("{mode:?}: differs by {d:.2e}"));

@@ -198,7 +198,7 @@ impl PhaseNetwork {
     /// `solved` is whether a power flow is to be solved on it.
     fn build(model: &Model, solved: bool) -> Result<Self, ModelError> {
         let topology = Topology::new(model)?;
-        let from_model = Branches::new(model, &topology)?;
+        let from_model = Branches::new(model, &topology, false)?;
         let base = model.base_mva;
 
         let mut buses = Vec::new();

@@ -151,6 +151,9 @@ The governor puts out a per-unit power that the machine reads on its turbine's r
 `generator_PNomTurb`, so `governor_KGover` is a gain on that rating. The proportional governor wants
 one on the network base: `k = KGover · PNomTurb / s_base`.
 
+A line between two nominal voltages is a transformer of their ratio here, as Dynawo has the voltages at
+its ends each per unit of their own level.
+
 A bus whose voltage a generator holds starts at the voltage the IIDM file records rather than at the
 generator's `targetV`. The two differ where the generator is at a reactive limit, and Dynawo starts
 from the recorded state.

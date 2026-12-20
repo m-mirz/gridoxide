@@ -13,6 +13,7 @@
 //! [`crac_json`] are the data layer underneath.
 
 pub mod automaton;
+pub mod case;
 pub mod castor;
 pub mod costly;
 pub mod crac;
@@ -27,6 +28,7 @@ pub mod usage;
 pub mod validate;
 
 pub use automaton::{AutomatonResult, simulate};
+pub use case::Case;
 pub use castor::{PerimeterPlan, Plan, ScenarioPlan, StepsExecuted, run};
 pub use costly::{Costly, CostlyOptions};
 pub use crac::{

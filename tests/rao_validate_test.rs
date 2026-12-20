@@ -13,25 +13,20 @@ use gridoxide::rao::crac::*;
 use gridoxide::rao::evaluate::AcOptions;
 use gridoxide::rao::validate::{ValidationOptions, Verdict, validate};
 use gridoxide::rao::{Network, Resolution, SearchOptions, crac_json, run};
-use gridoxide::ucte;
 
 mod openrao;
-
-fn ucte_fixture(name: &str) -> PathBuf {
-    openrao::fixture(name)
-}
 
 fn rao_fixture(name: &str) -> PathBuf {
     openrao::fixture(name)
 }
 
 struct Case {
-    net: ucte::UcteImport,
+    net: gridoxide::rao::Case,
     crac: Crac,
 }
 
 fn case(crac_name: &str) -> Case {
-    let net = ucte::read(ucte_fixture("TestCase12Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase12Nodes.uct");
     let (crac, _) = crac_json::read(rao_fixture(crac_name)).expect("crac");
     Case { net, crac }
 }
@@ -42,20 +37,7 @@ impl Case {
     }
 
     fn network(&self) -> Network<'_> {
-        Network {
-            generation: &self.net.generation,
-            buses: &self.net.buses,
-            lines: &self.net.lines,
-            transformers: &self.net.transformers,
-            branch_ids: &self.net.branch_ids,
-            bus_ids: &[],
-            initially_open: &[],
-            bus_countries: &[],
-            shunts: &[],
-            tap_changers: &[],
-            switches: &[],
-            base_mva: self.net.base_mva,
-        }
+        self.net.network()
     }
 
     fn plan(&self) -> gridoxide::rao::Plan {

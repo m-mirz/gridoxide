@@ -1,143 +1,67 @@
 # Reading IIDM Input
 
-IIDM is the native serialization of powsybl-core's network model — `.xiidm`
-files — and the second of the two formats published remedial-action test
-material comes in, the other being [UCTE-DEF](./ucte.md).
+IIDM is powsybl's own network format, in `.xiidm` files.
 
-```rust
-let net = gridoxide::iidm::read("nordic32.xiidm")?;
-let report = gridoxide::run_power_flow(
-    net.buses.clone(), &net.lines, &net.transformers, &net.shunts,
-    PowerFlowOptions::default(),
-);
+```python
+m = gridoxide.Model.load("nordic32.xiidm")
+m.power_flow()
 ```
 
-Behind the `iidm` feature. It costs one crate (`quick-xml`, already in the tree
-as a transitive dependency of the CGMES decoder) and no system library, so like
-`ucte` and `opf` it is built and tested in CI.
+In Rust it is `gridoxide::iidm::read`, behind the `iidm` feature. The result is a
+[model](../getting_started/model.md), with the ids of the file.
 
-## Version tolerance is the design constraint
+## Versions
 
-The IIDM fixtures available for testing span **eleven schema versions**, `1_0`
-through `1_16`, and pypowsybl 1.16 writes `1_17`. The model moved underneath
-them. Limits are the clearest case:
+Any `1_*` schema is read. The versions name some things differently: a limit is a `currentLimits1` or
+a `currentLimits` within an `operationalLimitsGroup1`, a `danglingLine` became a `boundaryLine`, and a
+`shunt` a `shuntCompensator`. Both names are read. An element that is not known is skipped, and `notes`
+has its name and how many there were.
 
-```xml
-<!-- older -->                     <!-- newer -->
-<iidm:currentLimits1               <iidm:operationalLimitsGroup1 id="DEFAULT">
-    permanentLimit="721.7"/>           <iidm:currentLimits permanentLimit="5000.0"/>
-                                   </iidm:operationalLimitsGroup1>
-```
+## What each element becomes
 
-and `danglingLine` became `boundaryLine` along the way.
+- **Nodes** are the buses of a `busBreakerTopology`. Those of a `nodeBreakerTopology` have numbers,
+  and the id is the voltage level's with the number: `VL1_3`. Its switches are the model's switches, so
+  opening one splits a bus. Voltage limits are those of the voltage level, the country that of the
+  substation.
+- **Disconnected equipment** is in the model, out of service, at the node it can be connected to.
+- **Dangling lines** end at a node of their own, which the file does not have: the X-node of
+  [UCTE](./ucte.md). Its id is the pairing key, so the two halves of a tie line meet at it. Its
+  nominal voltage is that of the line's other end.
+- **Tap changers** are at the second winding. One that regulates has a `control`, a voltage or an active
+  power. A phase tap changer that limits a current stays where it is, which `notes` says.
+- **Reactive limits** of a generator are read. Where they depend on the active power, the widest ones
+  are taken, since the model has one pair.
+- **Areas** are those of the type `ControlArea`, with the voltage levels they list. The file states
+  what an area imports (`interchangeTarget`), the model what it exports.
+- **Current limits** are the permanent ones, for each end.
 
-So the importer accepts **any** `1_*` namespace, understands both spellings, and
-**skips elements it does not recognise** rather than failing. A parser pinned to
-one version reads a fifth of the available material and breaks against the next
-powsybl release.
+The angle reference is chosen, as the one a file may have is in an extension: the bus with the largest
+generation, of those where a generator holds the voltage. `notes` says which it is.
 
-What it does not do is skip silently. Every unrecognised element type is counted
-and named:
+## Lines between two voltage levels
 
-```text
-note: skipped 4 `hvdcLine` element(s)
-note: skipped 2 `slackTerminal` element(s)
-note: 1 branch(es) omitted as disconnected
-```
+Data in per unit can have a branch between two nominal voltages without a ratio, as the IEEE test cases
+do between 14 and 20 kV. What is meant is the ratio of the nominal voltages. In ohms such a branch is a
+transformer, and IIDM, whose lines have no ratio, has it as a line with the π of that transformer: for
+the ratio \\(a = V_1/V_2\\) of the nominal voltages and the series admittance \\(y\\), shunt admittances
 
-## One topology, two spellings
+\\[ y_1 = y\left(\frac{1}{a} - 1\right), \qquad y_2 = y\,(a - 1) \\]
 
-IIDM voltage levels come in two kinds, and this importer folds them into one
-representation. A `busBreakerTopology` names its buses; a `nodeBreakerTopology`
-numbers its nodes and connects them with switches. Both become nodes of a single
-[`NodeBreakerTopology`](../cgmes/node_breaker.md), and the bus view is whatever
-[`bus_view`] makes of it — for a bus-breaker file with no switches, exactly the
-buses the file declared; for a node-breaker file, the connected components of
-its closed switches.
+at its ends. They are of the size of \\(y\\) itself and of opposite signs. A line of which this is true is
+read as the transformer. Without such admittances a line between two nominal voltages is a line, and
+solved as one.
 
-That is not merely tidy. It is why a topological remedial action will be
-expressible on an IIDM network at all: the switches survive import as
-first-class objects instead of being resolved away, so `RetentionPolicy` picks
-the view rather than the parser fixing it.
+## Not read
 
-```rust
-let options = IidmOptions { retention: RetentionPolicy::RetainAll, ..Default::default() };
-let net = gridoxide::iidm::read_with(path, &options)?;
-net.topology.switches.len();     // 17 on the node-breaker fixture
-net.view.n_buses();              // more than under MergeAll — the switches now split buses
-```
+- **HVDC**: `hvdcLine` and the converter stations, so what they transfer is missing.
+- **Extensions**, such as the slack and reference terminals.
+- **Temporary limits.**
+- **Shunt admittances that differ between the ends** of a line, other than above. Half of their sum is
+  taken at each end, and `notes` has how many lines that was done for.
 
-## Boundary nodes
+## How it is checked
 
-A dangling (boundary) line runs from a real bus to a boundary node — what UCTE
-calls an X-node. gridoxide keeps that boundary as a **real bus** rather than
-collapsing the half-line into an injection, for two reasons: it is what the
-[UCTE importer](./ucte.md) does with an X-node, so the two agree structurally on
-the same network; and it makes tie lines fall out for free. The two halves of a
-tie line share a `pairingKey`, so they land on the same boundary bus with no
-pairing logic at all — which covers both the newer form (a `tieLine` naming two
-`danglingLine`s) and the older one (both halves inline as `_1`/`_2` attributes).
-
-A boundary node belongs to no declared voltage level and so has no `nominalV`.
-It adopts the voltage of whatever it attaches to; without that the per-unit base
-would default to 1 V and every quantity through the boundary would be nonsense.
-
-## How far it agrees
-
-Two gates, and the first is the stronger.
-
-**Cross-format.** Three fixtures are pypowsybl exports of `.uct` files the
-[UCTE suite](./ucte.md#how-far-it-agrees-with-pypowsybl) already checks against
-pypowsybl. gridoxide reads the same network through two parsers sharing no code
-and the answers must agree. On the twelve-node case, with and without the phase
-shifter at tap 16 of 16, they are **bit-identical** — zero deviation across all
-16 branches. On the case with 400/225 transformers and X-nodes the worst
-deviation is **6e-12 MW**, once the seven boundary half-lines whose terminals
-the two formats declare in opposite order are accounted for.
-
-That last point is a labelling difference, not a physical one: a UCTE `##L`
-record may name the X-node first where the IIDM boundary line names the real bus
-first, which flips the reported sign of a flow without changing anything.
-
-**Against pypowsybl**, on fixtures written as IIDM in the first place — which is
-what covers node-breaker topology, temporary limits and the older spellings,
-none of which UCTE can express. `nordic32` (52 buses, 80 branches) agrees to
-1.2e-3 MVar on quantities of several hundred MVar. The residual is the same
-known model difference the UCTE page quantifies: IIDM places a transformer's
-magnetizing shunt entirely on side 2 while `network::branch_calc_param` splits
-it equally between both ends.
-
-## Not modelled
-
-- **HVDC.** `hvdcLine`, `vscConverterStation` and `lccConverterStation` are
-  counted and then skipped with a note. gridoxide has a real DC-side network
-  (`crates/gridoxide-core/src/dc.rs`) reachable from CGMES, and wiring IIDM into it is its own piece of
-  work — one no fixture in the tree calls for, since none contains an HVDC
-  element.
-- **Extensions.** `slackTerminal`, `referenceTerminal`, `mergedXnode`,
-  `busbarSectionPosition`, virtual hubs — all named in `notes` and skipped.
-  Notably `slackTerminal` is where powsybl records a chosen slack, so gridoxide
-  currently picks its own (largest generation, preferring a voltage-regulating
-  bus, ties broken on the bus label) and says so in `notes`.
-- **A generator's reactive capability as a curve.** `reactiveCapabilityCurve`
-  states `minQ`/`maxQ` as a function of P; `types::Bus` carries one pair. The
-  importer takes the curve's **envelope** and reports how many generators it did
-  that for. It is an outer approximation — never forbidding an output the machine
-  can produce, possibly permitting one it cannot at its dispatched P — and it
-  replaces no limit at all, which was the same kind of approximation and a worse
-  one. A `minMaxReactiveLimits` pair is read exactly.
-- **Asymmetric line shunts.** IIDM states `g1`/`b1` and `g2`/`b2` separately;
-  `Line` carries one total that the π-model splits equally. Every line in every
-  vendored fixture is symmetric, and any that is not is counted in `notes`
-  rather than silently averaged.
-
-
-## Individual generators and loads stay addressable
-
-The importer folds every injection into its bus's net `p_spec`/`q_spec`, which is all a power flow
-needs and is not reversible afterwards. `IidmImport::injections` keeps the correspondence back:
-each generator and load by its own IIDM id, the bus it sits on, and the injection the file states.
-
-That is what lets something address an *individual* machine rather than a bus. A Dynawo dynamic
-model attaches to a generator by `staticId`, and a dynamic study needs each machine's own terminal
-power rather than its bus's total — see [Reading Dynamic Data](../dynamics/input.md).
+Three of the files in `tests/iidm_test.rs` are pypowsybl's exports of UCTE files. Read by two readers
+that share no code, each network has the same solution, the same limits and the same areas. What UCTE
+cannot express is compared with pypowsybl's own solution. `nordic32`, with 52 buses and 80 branches,
+agrees to 1.2e-3 MVAr.

@@ -10,22 +10,16 @@ use std::path::PathBuf;
 
 use gridoxide::opf::ipm::IpmSolver;
 use gridoxide::rao::crac::*;
-use gridoxide::rao::linear::LinearOptions;
 use gridoxide::rao::{Network, Resolution, SearchOptions, crac_json, evaluate_with, search};
-use gridoxide::ucte;
 
 mod openrao;
-
-fn ucte_fixture(name: &str) -> PathBuf {
-    openrao::fixture(name)
-}
 
 fn rao_fixture(name: &str) -> PathBuf {
     openrao::fixture(name)
 }
 
 struct Case {
-    net: ucte::UcteImport,
+    net: gridoxide::rao::Case,
     crac: Crac,
 }
 
@@ -34,7 +28,7 @@ struct Case {
 /// makes it the fixture for "correctly declines", which is the property a greedy
 /// search is most likely to get wrong in the expensive direction.
 fn case() -> Case {
-    let net = ucte::read(ucte_fixture("TestCase12Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase12Nodes.uct");
     let (crac, _) = crac_json::read(rao_fixture("crac-for-12nodes.json")).expect("crac");
     Case { net, crac }
 }
@@ -42,7 +36,7 @@ fn case() -> Case {
 /// The mirror image: one topological action, no range actions, and taking it
 /// moves the preventive margin from -512.7 MW to +500.0 — insecure to secure.
 fn topology_case() -> Case {
-    let net = ucte::read(ucte_fixture("TestCase12Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase12Nodes.uct");
     let (crac, _) = crac_json::read(rao_fixture("crac-topology-helps.json")).expect("crac");
     Case { net, crac }
 }
@@ -53,20 +47,7 @@ impl Case {
     }
 
     fn network(&self) -> Network<'_> {
-        Network {
-            generation: &self.net.generation,
-            buses: &self.net.buses,
-            lines: &self.net.lines,
-            transformers: &self.net.transformers,
-            branch_ids: &self.net.branch_ids,
-            bus_ids: &[],
-            initially_open: &[],
-            bus_countries: &[],
-            shunts: &[],
-            tap_changers: &[],
-            switches: &[],
-            base_mva: self.net.base_mva,
-        }
+        self.net.network()
     }
 
     fn preventive(&self) -> State {
@@ -202,18 +183,8 @@ fn the_reported_margin_matches_an_independent_evaluation_of_the_winning_network(
     );
 
     let network = Network {
-        generation: &c.net.generation,
-        buses: &c.net.buses,
-        lines: &c.net.lines,
         transformers: &result.transformers,
-        branch_ids: &c.net.branch_ids,
-        bus_ids: &[],
-        initially_open: &[],
-        bus_countries: &[],
-        shunts: &[],
-        tap_changers: &[],
-        switches: &[],
-        base_mva: c.net.base_mva,
+        ..c.net.network()
     };
     let independent = evaluate_with(&c.crac, &network, &c.resolution(), &result.open_branches);
     let margin = independent
@@ -586,24 +557,11 @@ fn an_action_conditional_on_a_healthy_cnec_is_never_offered() {
     use gridoxide::rao::linear::ObjectiveUnit;
     use gridoxide::rao::usage::{Constrained, branch_countries};
 
-    let net = ucte::read(ucte_fixture("TestCase16Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase16Nodes.uct");
     let (crac, _) =
         crac_json::read(openrao::path("files/crac/epic16/SL_ep16us3case2.json")).expect("crac");
-    let resolution = Resolution::with_buses(&crac, &net.branch_ids, &net.node_codes);
-    let network = Network {
-        generation: &net.generation,
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &[],
-        bus_countries: &net.bus_countries,
-        shunts: &net.shunts,
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+    let resolution = net.resolve(&crac);
+    let network = net.network();
 
     // The margins the decision rests on, read rather than assumed.
     let start = evaluate_with(&crac, &network, &resolution, &[]);
@@ -799,7 +757,7 @@ fn a_malformed_predefined_combination_is_dropped_whole() {
 /// combination is not an exemption from it.
 #[test]
 fn a_predefined_combination_of_conflicting_actions_is_dropped() {
-    let net = ucte::read(ucte_fixture("TestCase12Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase12Nodes.uct");
     let (mut crac, _) = crac_json::read(rao_fixture("crac-for-12nodes.json")).expect("crac");
     // A second action on the element the first one opens.
     let mut clash = crac.network_actions[0].clone();

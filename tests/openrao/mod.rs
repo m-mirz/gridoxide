@@ -34,6 +34,13 @@ pub fn fixture(name: &str) -> PathBuf {
     path(relative)
 }
 
+/// The network of a listed UCTE file.
+#[cfg(all(feature = "ucte", feature = "rao"))]
+pub fn network(name: &str) -> gridoxide::rao::Case {
+    let model = gridoxide::ucte::read(fixture(name)).expect("network");
+    gridoxide::rao::Case::new(&model).expect("network")
+}
+
 /// The names of every listed file with this extension, e.g. `"xiidm"`, sorted.
 pub fn names_with_extension(extension: &str) -> Vec<&'static str> {
     let mut names: Vec<&str> = entries()

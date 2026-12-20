@@ -2335,15 +2335,15 @@ fn run_cgmes_security(_: &args::CgmesSecurityArgs) -> Result<bool, String> {
 /// into an exit code, so this can gate a pipeline: a secure network exits 0, an
 /// insecure one exits 1, and a *broken invocation* exits 2. Conflating the last
 /// two is how a study silently passes because the CRAC failed to load.
-#[cfg(all(feature = "rao", any(feature = "ucte", feature = "iidm")))]
+#[cfg(feature = "rao")]
 fn run_security(a: &args::SecurityArgs) -> Result<bool, String> {
-    use gridoxide::rao::{Network, Resolution, crac_json, evaluate};
+    use gridoxide::rao::{crac_json, evaluate};
 
     let path = a.network.as_str();
     let crac_path = &a.crac;
     let as_json = a.json;
 
-    let network = load_network_for_security(path)?;
+    let network = load_case(path)?;
     let text =
         std::fs::read_to_string(&crac_path).map_err(|e| format!("reading {crac_path}: {e}"))?;
     // gridoxide's own companion document first, then OpenRAO's format. Trying
@@ -2354,26 +2354,8 @@ fn run_security(a: &args::SecurityArgs) -> Result<bool, String> {
         Err(_) => crac_json::parse(&text).map_err(|e| e.to_string())?,
     };
 
-    let resolution = Resolution::with_bus_aliases(
-        &crac,
-        &network.branch_ids,
-        &network.bus_ids,
-        &network.bus_aliases,
-    );
-    let view = Network {
-        generation: &network.generation,
-        buses: &network.buses,
-        lines: &network.lines,
-        transformers: &network.transformers,
-        branch_ids: &network.branch_ids,
-        bus_ids: &network.bus_ids,
-        initially_open: &network.initially_open,
-        bus_countries: &network.bus_countries,
-        shunts: &network.shunts,
-        tap_changers: &network.tap_changers,
-        switches: &network.switches,
-        base_mva: network.base_mva,
-    };
+    let resolution = network.resolve(&crac);
+    let view = network.network();
     let result = evaluate(&crac, &view, &resolution);
 
     if as_json {
@@ -2442,188 +2424,14 @@ fn run_security(a: &args::SecurityArgs) -> Result<bool, String> {
     Ok(result.is_secure())
 }
 
-/// The subset of an import `run_security` needs, so the two importers can be
-/// handled without a trait.
-#[cfg(all(feature = "rao", any(feature = "ucte", feature = "iidm")))]
-struct SecurityNetwork {
-    buses: Vec<gridoxide::types::Bus>,
-    lines: Vec<gridoxide::types::Line>,
-    transformers: Vec<gridoxide::types::Transformer>,
-    branch_ids: Vec<String>,
-    /// Bus labels, so a redispatch's generators and loads resolve.
-    bus_ids: Vec<String>,
-    /// Other names those buses answer to, as `(name, bus)`. Only CGMES has any:
-    /// its skeleton merges galvanically-joined `TopologicalNode`s, so one bus
-    /// can carry several mRIDs and a CRAC may name whichever its author had.
-    /// Empty for every other importer, where a bus has exactly one name.
-    bus_aliases: Vec<(String, usize)>,
-    /// Branches the file says are out of service.
-    initially_open: Vec<usize>,
-    /// ISO country per bus, for the search's "skip actions far from the most
-    /// limiting element" filter. Empty when the importer does not state them.
-    bus_countries: Vec<Option<String>>,
-    /// Tap changers, so a CRAC that omits its own tap table still works.
-    tap_changers: Vec<Option<gridoxide::types::TapChanger>>,
-    /// Branches that are switches; only UCTE's couplers so far.
-    switches: Vec<usize>,
-    /// Shunt admittances. Only the AC re-validation stage reads them; the DC
-    /// search has no use for them.
-    shunts: Vec<gridoxide::network::ShuntAdm>,
-    /// Per-bus generation, per-unit and positive. Empty where the importer does
-    /// not retain it, which leaves a distributed slack weighting by net
-    /// injection instead.
-    generation: Vec<f64>,
-    base_mva: f64,
-    notes: Vec<String>,
+/// The network at `path` for a security analysis: a CGMES model by the buses other programs report.
+#[cfg(feature = "rao")]
+fn load_case(path: &str) -> Result<gridoxide::rao::Case, String> {
+    let (model, _) = gridoxide::load::open(path)?;
+    gridoxide::rao::Case::new(&model).map_err(|e| e.to_string())
 }
 
-#[cfg(all(feature = "rao", any(feature = "ucte", feature = "iidm")))]
-fn load_network_for_security(path: &str) -> Result<SecurityNetwork, String> {
-    let lower = path.to_ascii_lowercase();
-    // CGMES first, because it is the one input that is not a single file: a
-    // model is a set of profiles, and `path` names either the directory holding
-    // them or one profile whose siblings are the rest — the same convention
-    // `run_solve` uses, and how a conformity configuration is laid out on disk.
-    // Checked before the `.xml` arm below, which would otherwise claim a lone
-    // CGMES profile and hand it to the IIDM reader.
-    #[cfg(feature = "cgmes")]
-    if std::path::Path::new(path).is_dir() || is_cgmes_profile(path) {
-        return load_cgmes_for_security(path);
-    }
-    #[cfg(feature = "iidm")]
-    if lower.ends_with(".xiidm") || lower.ends_with(".xml") {
-        let n = gridoxide::iidm::read(path).map_err(|e| e.to_string())?;
-        return Ok(SecurityNetwork {
-            // One name per bus in this format; nothing to alias.
-            bus_aliases: Vec::new(),
-            buses: n.buses,
-            lines: n.lines,
-            transformers: n.transformers,
-            branch_ids: n.branch_ids,
-            bus_ids: n.bus_labels,
-            // The IIDM importer does not retain per-generator set-points as a
-            // per-bus total, so a distributed slack falls back to weighting by
-            // net injection here.
-            generation: Vec::new(),
-            // The IIDM importer omits disconnected branches rather than keeping
-            // them openable, so there is nothing to seed here yet.
-            initially_open: Vec::new(),
-            // IIDM states countries on substations, which `iidm.rs` skips, so
-            // the filter that reads this stays off for IIDM networks.
-            bus_countries: Vec::new(),
-            tap_changers: n.tap_changers,
-            switches: Vec::new(),
-            shunts: n.shunts,
-            base_mva: n.base_mva,
-            notes: n.notes,
-        });
-    }
-    #[cfg(feature = "ucte")]
-    if lower.ends_with(".uct") || lower.ends_with(".ucte") {
-        let n = gridoxide::ucte::read(path).map_err(|e| e.to_string())?;
-        return Ok(SecurityNetwork {
-            // One name per bus in this format; nothing to alias.
-            bus_aliases: Vec::new(),
-            buses: n.buses,
-            lines: n.lines,
-            transformers: n.transformers,
-            branch_ids: n.branch_ids,
-            bus_ids: n.node_codes,
-            initially_open: n.initially_open,
-            bus_countries: n.bus_countries,
-            tap_changers: n.tap_changers,
-            switches: n.switches,
-            shunts: n.shunts,
-            generation: n.generation,
-            base_mva: n.base_mva,
-            notes: n.notes,
-        });
-    }
-    Err(format!(
-        "cannot tell what `{path}` is; expected a .uct, a .xiidm, or a directory of CGMES profiles"
-    ))
-}
-
-/// Whether `path` looks like one file out of a CGMES profile set.
-///
-/// An `.xml` file is either a CGMES profile or an IIDM export, and the two are
-/// told apart by content rather than by name — a CGMES profile declares the CIM
-/// namespace in its first few hundred bytes, an IIDM document declares
-/// `http://www.powsybl.org/schema/iidm`.
-#[cfg(all(
-    feature = "rao",
-    feature = "cgmes",
-    any(feature = "ucte", feature = "iidm")
-))]
-fn is_cgmes_profile(path: &str) -> bool {
-    if !path.to_ascii_lowercase().ends_with(".xml") {
-        return false;
-    }
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let head = &text[..text.len().min(4096)];
-    head.contains("iec.ch/TC57") && !head.contains("powsybl.org/schema/iidm")
-}
-
-/// A CGMES model: the profiles beside `path`, converted and named.
-#[cfg(all(
-    feature = "rao",
-    feature = "cgmes",
-    any(feature = "ucte", feature = "iidm")
-))]
-fn load_cgmes_for_security(path: &str) -> Result<SecurityNetwork, String> {
-    let dir = std::path::Path::new(path);
-    let dir = if dir.is_dir() {
-        dir.to_path_buf()
-    } else {
-        dir.parent().unwrap_or(dir).to_path_buf()
-    };
-    let mut profiles: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
-        .map_err(|e| format!("reading {}: {e}", dir.display()))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "xml"))
-        .collect();
-    profiles.sort();
-    if profiles.is_empty() {
-        return Err(format!("no CGMES profile .xml files in {}", dir.display()));
-    }
-    let refs: Vec<&std::path::Path> = profiles.iter().map(|p| p.as_path()).collect();
-    let ds = gridoxide::cgmes::load_profiles(&refs).map_err(|e| e.to_string())?;
-    let s_base_va = 100e6;
-    let n = gridoxide::cgmes::cgmes_to_network(&ds, s_base_va).map_err(|e| e.to_string())?;
-    let notes = vec![format!(
-        "{} CGMES profile file(s); {} bus(es), {} line(s), {} transformer(s), {} tap table(s)",
-        profiles.len(),
-        n.buses.len(),
-        n.lines.len(),
-        n.transformers.len(),
-        n.tap_changers.iter().filter(|c| c.is_some()).count(),
-    )];
-    Ok(SecurityNetwork {
-        buses: n.buses,
-        lines: n.lines,
-        transformers: n.transformers,
-        branch_ids: n.branch_ids,
-        bus_aliases: n.bus_aliases,
-        bus_ids: n.bus_ids,
-        // The CGMES converter folds a disconnected branch into a shunt-only
-        // self-loop rather than keeping it openable, so there is nothing to
-        // seed here — the same position `iidm.rs` is in.
-        initially_open: Vec::new(),
-        // CGMES states geography on `GeographicalRegion`, which the converter
-        // does not resolve onto buses, so the filter that reads this stays off.
-        bus_countries: Vec::new(),
-        tap_changers: n.tap_changers,
-        switches: Vec::new(),
-        shunts: n.shunts,
-        generation: n.generation,
-        base_mva: s_base_va / 1e6,
-        notes,
-    })
-}
-
-#[cfg(all(feature = "rao", any(feature = "ucte", feature = "iidm")))]
+#[cfg(feature = "rao")]
 fn security_json(
     crac: &gridoxide::rao::Crac,
     result: &gridoxide::rao::SecurityResult,
@@ -2676,19 +2484,15 @@ fn security_json(
     )
 }
 
-#[cfg(not(all(feature = "rao", any(feature = "ucte", feature = "iidm"))))]
+#[cfg(not(feature = "rao"))]
 fn run_security(_: &args::SecurityArgs) -> Result<bool, String> {
-    Err(
-        "security needs the `rao` feature and an importer (`ucte` or `iidm`); \
-         rebuild with `--features rao,ucte`"
-            .to_string(),
-    )
+    Err("security needs the `rao` feature; rebuild with `--features rao`".to_string())
 }
 
 /// Counts by name, in a stable order — a `HashMap`'s iteration order is
 /// unspecified, and a warning list that reorders between runs is a diff nobody
 /// can read.
-#[cfg(all(feature = "rao", any(feature = "ucte", feature = "iidm")))]
+#[cfg(feature = "rao")]
 fn sorted_counts(counts: &std::collections::HashMap<String, usize>) -> Vec<(&String, &usize)> {
     let mut out: Vec<(&String, &usize)> = counts.iter().collect();
     out.sort();
@@ -2702,10 +2506,10 @@ fn sorted_counts(counts: &std::collections::HashMap<String, usize>) -> Vec<(&Str
 /// candidate. States are *not* chained — a curative perimeter here is solved as
 /// if the preventive one had done nothing, which is the multi-perimeter work
 /// still to come. The output says so rather than leaving it to be assumed.
-#[cfg(all(feature = "rao", any(feature = "ucte", feature = "iidm")))]
+#[cfg(feature = "rao")]
 fn run_rao(a: &args::RaoArgs) -> Result<bool, String> {
     use gridoxide::opf::ipm::IpmSolver;
-    use gridoxide::rao::{Network, Resolution, SearchOptions, crac_json};
+    use gridoxide::rao::{SearchOptions, crac_json};
 
     let path = a.network.as_str();
     let crac_path = &a.crac;
@@ -2715,7 +2519,7 @@ fn run_rao(a: &args::RaoArgs) -> Result<bool, String> {
     let as_json = a.json;
     let validate_ac = a.validate_ac;
 
-    let network = load_network_for_security(path)?;
+    let network = load_case(path)?;
     let text =
         std::fs::read_to_string(&crac_path).map_err(|e| format!("reading {crac_path}: {e}"))?;
     // The reader's report travels with the CRAC. Dropping it — which this used
@@ -2728,26 +2532,8 @@ fn run_rao(a: &args::RaoArgs) -> Result<bool, String> {
         Err(_) => crac_json::parse(&text).map_err(|e| e.to_string())?,
     };
 
-    let resolution = Resolution::with_bus_aliases(
-        &crac,
-        &network.branch_ids,
-        &network.bus_ids,
-        &network.bus_aliases,
-    );
-    let view = Network {
-        generation: &network.generation,
-        buses: &network.buses,
-        lines: &network.lines,
-        transformers: &network.transformers,
-        branch_ids: &network.branch_ids,
-        bus_ids: &network.bus_ids,
-        initially_open: &network.initially_open,
-        bus_countries: &network.bus_countries,
-        shunts: &network.shunts,
-        tap_changers: &network.tap_changers,
-        switches: &network.switches,
-        base_mva: network.base_mva,
-    };
+    let resolution = network.resolve(&crac);
+    let view = network.network();
     // The reference states a run's configuration as a `RaoParameters` document,
     // and every scenario in the vendored corpus names one. Without it the only
     // reachable run was max-min-margin, DC, no MNECs, no second preventive —
@@ -2940,7 +2726,7 @@ fn run_rao(a: &args::RaoArgs) -> Result<bool, String> {
 }
 
 /// A finite float, or `null` for an infinity JSON cannot represent.
-#[cfg(all(feature = "rao", any(feature = "ucte", feature = "iidm")))]
+#[cfg(feature = "rao")]
 fn json_number(value: f64) -> String {
     if value.is_finite() {
         value.to_string()
@@ -2949,7 +2735,7 @@ fn json_number(value: f64) -> String {
     }
 }
 
-#[cfg(all(feature = "rao", any(feature = "ucte", feature = "iidm")))]
+#[cfg(feature = "rao")]
 fn print_actions(crac: &gridoxide::rao::Crac, perimeter: &gridoxide::rao::PerimeterPlan) {
     for &action in &perimeter.network_actions {
         println!("  APPLY  {}", crac.network_actions[action].id);
@@ -2971,7 +2757,7 @@ fn print_actions(crac: &gridoxide::rao::Crac, perimeter: &gridoxide::rao::Perime
     }
 }
 
-#[cfg(all(feature = "rao", any(feature = "ucte", feature = "iidm")))]
+#[cfg(feature = "rao")]
 fn rao_json(
     crac: &gridoxide::rao::Crac,
     plan: &gridoxide::rao::Plan,
@@ -3075,13 +2861,9 @@ fn rao_json(
     )
 }
 
-#[cfg(not(all(feature = "rao", any(feature = "ucte", feature = "iidm"))))]
+#[cfg(not(feature = "rao"))]
 fn run_rao(_: &args::RaoArgs) -> Result<bool, String> {
-    Err(
-        "rao needs the `rao` feature and an importer (`ucte` or `iidm`); \
-         rebuild with `--features rao,ucte`"
-            .to_string(),
-    )
+    Err("rao needs the `rao` feature; rebuild with `--features rao`".to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -3154,8 +2936,8 @@ fn run_solve(a: &args::SolveArgs) -> Result<(), String> {
     if dispatch {
         if net.machines.is_empty() {
             println!(
-                "\n--dispatch: this format states no per-machine reactive capability, so there \
-                 is nothing to attribute (CGMES and MATPOWER do)"
+                "\n--dispatch: no machine holds a voltage in this network, so there is nothing to \
+                 attribute"
             );
         } else {
             let mut y =

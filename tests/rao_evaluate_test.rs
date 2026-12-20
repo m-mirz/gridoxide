@@ -15,13 +15,8 @@ use std::path::PathBuf;
 
 use gridoxide::rao::crac::*;
 use gridoxide::rao::{Network, Resolution, crac_json, evaluate};
-use gridoxide::ucte;
 
 mod openrao;
-
-fn ucte_fixture(name: &str) -> PathBuf {
-    openrao::fixture(name)
-}
 
 fn rao_fixture(name: &str) -> PathBuf {
     openrao::fixture(name)
@@ -35,32 +30,19 @@ fn reference_file(name: &str) -> PathBuf {
 }
 
 struct Case {
-    net: ucte::UcteImport,
+    net: gridoxide::rao::Case,
     crac: Crac,
 }
 
 fn case() -> Case {
-    let net = ucte::read(ucte_fixture("TestCase12Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase12Nodes.uct");
     let (crac, _) = crac_json::read(rao_fixture("crac-for-12nodes.json")).expect("crac");
     Case { net, crac }
 }
 
 impl Case {
     fn network(&self) -> Network<'_> {
-        Network {
-            generation: &self.net.generation,
-            buses: &self.net.buses,
-            lines: &self.net.lines,
-            transformers: &self.net.transformers,
-            branch_ids: &self.net.branch_ids,
-            bus_ids: &[],
-            initially_open: &[],
-            bus_countries: &[],
-            shunts: &[],
-            tap_changers: &[],
-            switches: &[],
-            base_mva: self.net.base_mva,
-        }
+        self.net.network()
     }
 }
 
@@ -260,7 +242,7 @@ fn screened_outage_flows_match_a_full_resolve() {
     let mut buses = c.net.buses.clone();
     let base = dc_power_flow(&mut buses, &c.net.lines, &c.net.transformers, options).branch_p;
     let sensitivity =
-        DcSensitivity::new(&c.net.buses, &dc, c.net.n_branches()).expect("sensitivity");
+        DcSensitivity::new(&c.net.buses, &dc, c.net.branch_ids.len()).expect("sensitivity");
 
     let mut compared = 0;
     for outage in 0..c.net.lines.len() {
@@ -526,7 +508,7 @@ fn ac_currents_match_the_reference_load_flow() {
         // the expected side.
         let bus = c.net.lines.get(cnec.branch).map(|l| l.from);
         if let Some(bus) = bus {
-            let code = c.net.node_codes[bus].trim().to_string();
+            let code = c.net.bus_ids[bus].trim().to_string();
             let Some(v_pu) = reference_voltages.get(&code) else {
                 continue;
             };
@@ -833,24 +815,11 @@ fn a_dc_far_end_carries_exactly_what_the_near_end_took() {
 /// threshold needs no other voltage to be stated in.
 #[test]
 fn an_ampere_margin_is_measured_in_amperes() {
-    let net = ucte::read(ucte_fixture("TestCase12Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase12Nodes.uct");
     let (crac, _) =
         crac_json::read(openrao::path("files/crac/epic5/SL_ep5us1.json")).expect("crac");
-    let resolution = Resolution::with_buses(&crac, &net.branch_ids, &net.node_codes);
-    let network = Network {
-        generation: &net.generation,
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &net.initially_open,
-        bus_countries: &net.bus_countries,
-        shunts: &net.shunts,
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+    let resolution = net.resolve(&crac);
+    let network = net.network();
     let ac = gridoxide::rao::AcOptions {
         shunts: &net.shunts,
         ..Default::default()
@@ -930,24 +899,11 @@ fn an_ampere_margin_is_measured_in_amperes() {
 /// ships says so outright: `PROPORTIONAL_TO_GENERATION_P`.
 #[test]
 fn the_slack_is_shared_out_in_proportion_to_generation() {
-    let net = ucte::read(ucte_fixture("TestCase12Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase12Nodes.uct");
     let (crac, _) =
         crac_json::read(openrao::path("files/crac/epic5/SL_ep5us1.json")).expect("crac");
-    let resolution = Resolution::with_buses(&crac, &net.branch_ids, &net.node_codes);
-    let network = Network {
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &net.initially_open,
-        bus_countries: &net.bus_countries,
-        shunts: &net.shunts,
-        generation: &net.generation,
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+    let resolution = net.resolve(&crac);
+    let network = net.network();
 
     // Both of the islanded node's branches.
     let mut open = net.initially_open.clone();
@@ -1012,14 +968,14 @@ fn the_slack_is_shared_out_in_proportion_to_generation() {
 /// The UCTE importer keeps generation apart from the load it is netted against.
 #[test]
 fn generation_is_retained_alongside_the_net_injection() {
-    let net = ucte::read(ucte_fixture("TestCase12Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase12Nodes.uct");
     assert_eq!(net.generation.len(), net.buses.len());
 
     // FFR1AA1: 2000 MW of generation behind 1000 MW of load. The net figure
     // cannot tell it apart from a node generating 1000 behind nothing, which is
     // exactly why it is kept.
     let fr1 = net
-        .node_codes
+        .bus_ids
         .iter()
         .position(|c| c.trim() == "FFR1AA1")
         .expect("FFR1AA1");

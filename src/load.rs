@@ -56,12 +56,7 @@ pub fn detect(path: &Path) -> Option<Format> {
     }
 }
 
-/// A network loaded for a solve, whichever importer produced it.
-///
-/// Deliberately not `SecurityNetwork`: that one is gated behind the `rao`
-/// feature and carries CRAC-shaped fields (countries, initially-open branches)
-/// a power flow has no use for, and it cannot load CGMES — which is the only
-/// format whose fixtures declare tap controls.
+/// A network loaded for a balanced power flow, with the names to print.
 pub struct Network {
     pub format: Format,
     pub buses: Vec<Bus>,
@@ -101,8 +96,6 @@ pub struct Network {
     pub notes: Vec<String>,
     pub s_base_va: f64,
     /// The regulating machines the document declared, where it declares any.
-    /// Empty for UCTE-DEF and IIDM, whose importers give no reactive capability
-    /// per machine: `--dispatch` then has nothing to attribute.
     pub machines: Vec<RegulatingMachine>,
     /// Per-bus reactive injection that is not a regulating machine's.
     pub nonregulating_q: Vec<f64>,
@@ -178,10 +171,7 @@ impl Network {
             }),
             None => {
                 return Err(
-                    "--area-interchange needs an area assignment, and this network states none. \
-                     CGMES supplies one through ControlArea/TieFlow and UCTE through its ##Z \
-                     country codes"
-                        .to_string(),
+                    "--area-interchange needs control areas, and this network states none".into(),
                 );
             }
         };
@@ -218,7 +208,6 @@ impl Network {
 }
 
 /// The network of a balanced analysis of `model`, with the names to print.
-#[cfg(any(feature = "cgmes", feature = "matpower"))]
 fn network(model: &crate::model::Model, format: Format) -> Result<Network, String> {
     let balanced = model.balanced().map_err(|e| e.to_string())?;
     let n = balanced.buses.len();
@@ -306,7 +295,6 @@ fn network(model: &crate::model::Model, format: Format) -> Result<Network, Strin
 }
 
 /// `from-to` by the labels of its buses per branch, `#k` on the k-th parallel one.
-#[cfg(any(feature = "cgmes", feature = "matpower"))]
 fn from_to(lines: &[Line], transformers: &[Transformer], labels: &[String]) -> Vec<String> {
     let mut seen = std::collections::HashMap::new();
     let ends =
@@ -320,195 +308,117 @@ fn from_to(lines: &[Line], transformers: &[Transformer], labels: &[String]) -> V
     .collect()
 }
 
-/// Areas of a format whose importer makes no [`Model`](crate::model::Model) yet. They move by their
-/// buses' generation, whichever type those are: a net position is met by redispatch, and a
-/// generator at a fixed output, a `PQ` bus here, is exactly the machine an operator redispatches.
-#[cfg(any(feature = "ucte", feature = "iidm"))]
-fn areas(
-    buses: &[Bus],
-    of_bus: Vec<Option<usize>>,
-    names: &[String],
-    targets: Vec<f64>,
-) -> Option<AreaDefinition> {
-    if names.is_empty() {
-        return None;
-    }
-    let mut areas = AreaDefinition::by_generation(buses, of_bus, names.len());
-    if !targets.is_empty() {
-        areas.targets = targets;
-    }
-    Some(areas)
+/// Reads the network at `path` into a [`Model`](crate::model::Model): a `.m`, `.uct` or `.xiidm` file,
+/// or a directory of CGMES profiles (or one of them, standing for its directory), by the buses
+/// other programs report.
+pub fn open(path: &str) -> Result<(crate::model::Model, Format), String> {
+    let path = Path::new(path);
+    let extension = path.extension().and_then(|e| e.to_str());
+    let format = match extension.map(str::to_ascii_lowercase).as_deref() {
+        Some("m") if cfg!(feature = "matpower") => Format::Matpower,
+        Some("uct" | "ucte") if cfg!(feature = "ucte") => Format::Ucte,
+        Some("xiidm") if cfg!(feature = "iidm") => Format::Iidm,
+        _ if cfg!(feature = "cgmes") => Format::Cgmes,
+        _ => {
+            return Err(format!(
+                "cannot tell what `{}` is; expected a .uct, .xiidm, .m, or a directory of CGMES \
+                 profiles",
+                path.display()
+            ));
+        }
+    };
+    let path = match format {
+        Format::Cgmes if !path.is_dir() => path.parent().unwrap_or(path),
+        _ => path,
+    };
+    let options = ReadOptions {
+        buses: Buses::Reported,
+        ..Default::default()
+    };
+    Ok((model(&[path.into()], &options)?, format))
 }
 
-/// Reads the network at `path`: a `.m`, `.uct`, `.xiidm`, or a directory of
-/// CGMES profiles (or one of them, standing for its directory).
+/// Reads the network at `path`, as [`open`] does, for a balanced power flow.
 pub fn load(path: &str) -> Result<Network, String> {
-    // Only the extension-dispatched importers look at it; a cgmes-only
-    // build reaches the directory branch without ever asking.
-    #[cfg(any(feature = "ucte", feature = "iidm", feature = "matpower"))]
-    let lower = path.to_ascii_lowercase();
-
-    #[cfg(feature = "matpower")]
-    if lower.ends_with(".m") {
-        return network(
-            &model(&[path.into()], &Default::default())?,
-            Format::Matpower,
-        );
-    }
-
-    #[cfg(feature = "ucte")]
-    if lower.ends_with(".uct") || lower.ends_with(".ucte") {
-        let n = crate::ucte::read(path).map_err(|e| e.to_string())?;
-        // As the file switches it: branches out of operation open, closed
-        // couplers' nodes one bus. A bus several nodes make up is labelled by
-        // all of them and identified by its first.
-        let m = n.merged();
-        let (of_bus, area_names) = n.country_areas();
-        // UCTE states no scheduled net position anywhere; `##Z<cc>` gives the membership and
-        // nothing else.
-        let area_definition = areas(&m.buses, m.first(&of_bus), &area_names, Vec::new());
-        let labels: Vec<String> = m
-            .members
-            .iter()
-            .map(|nodes| {
-                nodes
-                    .iter()
-                    .map(|&i| n.node_codes[i].trim_end())
-                    .collect::<Vec<_>>()
-                    .join("+")
-            })
-            .collect();
-        let mut regulation = n.regulation;
-        for r in &mut regulation {
-            r.controlled_bus = m.bus_of[r.controlled_bus];
+    let (mut model, format) = open(path)?;
+    // A file that states no exchange at all leaves its areas to serve their own load, as far as it
+    // says. Where only some of them state one, the others are free.
+    let unstated = model.areas.iter().all(|(_, area)| area.export.is_none());
+    if unstated {
+        for id in model.areas.ids().to_vec() {
+            model.areas.get_mut(&id).expect("its own id").export = Some(0.0);
         }
-        let shunts = m.shunts(&n.shunts);
-        let bus_ids = m.first(&n.node_codes);
-        return Ok(Network {
-            nominal_v: m.buses.iter().map(|b| b.u_rated).collect(),
-            buses: m.buses,
-            lines: m.lines,
-            transformers: m.transformers,
-            shunts,
-            tap_tables: n.tap_changers.iter().flatten().count(),
-            tap_changers: n.tap_changers,
-            regulation,
-            areas: area_names,
-            areas_scheduled: false,
-            area_definition,
-            bus_ids,
-            labels,
-            branch_labels: n.branch_ids.clone(),
-            branch_ids: n.branch_ids,
-            format: Format::Ucte,
-            notes: n.notes,
-            s_base_va: n.base_mva * 1e6,
-            // UCTE-DEF and IIDM state no per-machine reactive capability, so
-            // there is nothing to attribute and `--dispatch` says so rather
-            // than printing an empty table.
-            machines: Vec::new(),
-            nonregulating_q: Vec::new(),
-        });
     }
-
-    #[cfg(feature = "iidm")]
-    if lower.ends_with(".xiidm") {
-        let n = crate::iidm::read(path).map_err(|e| e.to_string())?;
-        let mut notes = n.notes.clone();
-        if n.areas.report.areas > 0 || n.areas.report.other_types > 0 {
-            let r = &n.areas.report;
-            notes.push(format!(
-                "{} control area(s): {} of another areaType, {} without a schedule, \
-                 {} unknown voltage level(s), {} contested bus(es), {} bus(es) in no area",
-                r.areas,
-                r.other_types,
-                r.without_target.len(),
-                r.unknown_voltage_levels,
-                r.contested_buses,
-                r.unassigned_buses
-            ));
-        }
-        let names: Vec<String> = (n.areas.ids.iter())
-            .map(|(id, name)| match name.trim() {
-                "" => id.clone(),
-                name => name.to_string(),
-            })
-            .collect();
-        let of_bus = n.areas.of_bus.clone();
-        return Ok(Network {
-            area_definition: areas(&n.buses, of_bus, &names, n.areas.targets.clone()),
-            areas_scheduled: !names.is_empty(),
-            areas: names,
-            nominal_v: n.buses.iter().map(|b| b.u_rated).collect(),
-            buses: n.buses,
-            lines: n.lines,
-            transformers: n.transformers,
-            shunts: n.shunts,
-            tap_tables: n.tap_changers.iter().flatten().count(),
-            tap_changers: n.tap_changers,
-            regulation: n.regulation,
-            bus_ids: n.bus_labels.clone(),
-            labels: n.bus_labels,
-            branch_labels: n.branch_ids.clone(),
-            branch_ids: n.branch_ids,
-            format: Format::Iidm,
-            notes,
-            s_base_va: n.base_mva * 1e6,
-            // See the UCTE branch above.
-            machines: Vec::new(),
-            nonregulating_q: Vec::new(),
-        });
-    }
-
-    #[cfg(feature = "cgmes")]
-    {
-        // A directory of profiles, or one profile file whose siblings are the
-        // rest of the set — which is how every conformity configuration is
-        // laid out, and how a user actually has them on disk.
-        let dir = std::path::Path::new(path);
-        let dir = if dir.is_dir() {
-            dir.to_path_buf()
-        } else {
-            dir.parent().unwrap_or(dir).to_path_buf()
-        };
-        let files = profiles(&dir)?;
-        let model = cgmes(
-            &files,
-            &ReadOptions {
-                buses: Buses::Reported,
-                ..Default::default()
-            },
-        )?;
-        let files = files.len();
-        let mut network = network(&model, Format::Cgmes)?;
-        let taps = (model
-            .transformers
-            .iter()
-            .filter_map(|(_, t)| t.tap.as_ref()))
+    let mut network = network(&model, format)?;
+    let taps = (model.transformers.iter())
+        .filter_map(|(_, t)| t.tap.as_ref())
         .chain(model.transformers3.iter().flat_map(|(_, t)| &t.taps));
-        let (enabled, disabled): (Vec<bool>, Vec<bool>) = taps
-            .filter_map(|tap| tap.control.as_ref().map(|c| c.enabled()))
-            .partition(|enabled| *enabled);
-        let mut notes = vec![format!(
-            "{files} CGMES profile file(s); tap controls: {} read, {} disabled",
+    let (enabled, disabled): (Vec<bool>, Vec<bool>) = taps
+        .filter_map(|tap| tap.control.as_ref().map(|c| c.enabled()))
+        .partition(|enabled| *enabled);
+    let mut notes = Vec::new();
+    if !enabled.is_empty() || !disabled.is_empty() {
+        notes.push(format!(
+            "tap controls: {} read, {} disabled",
             enabled.len(),
             disabled.len()
-        )];
-        if !model.areas.is_empty() {
-            notes.push(format!(
-                "{} control area(s), {} node(s) in none",
-                model.areas.len(),
-                model.nodes.iter().filter(|(_, n)| n.area.is_none()).count()
+        ));
+    }
+    if !model.areas.is_empty() {
+        notes.push(format!(
+            "{} control area(s), {} node(s) in none{}",
+            model.areas.len(),
+            model.nodes.iter().filter(|(_, n)| n.area.is_none()).count(),
+            match unstated {
+                true => "; no agreed export is stated, which is taken as 0 MW",
+                false => "",
+            }
+        ));
+    }
+    network.notes.splice(0..0, notes);
+    Ok(network)
+}
+
+/// Makes `node` the angle reference, for a format that does not say who holds its voltage. Where no
+/// generator at its bus holds it, one there is given the nominal voltage to hold, and where there is
+/// none, an external grid is put there.
+#[cfg(any(feature = "ucte", feature = "iidm"))]
+pub(crate) fn hold_reference(model: &mut crate::model::Model, node: &str) {
+    use crate::model::{ExternalGrid, Topology};
+    let Some(kv) = model.nodes.get(node).map(|n| n.kv) else {
+        return;
+    };
+    // A model that has no topology says why in every analysis.
+    let Ok(topology) = Topology::new(model) else {
+        return;
+    };
+    let bus = |node: &str| (model.nodes.position(node)).and_then(|at| topology.bus_of_node[at]);
+    let here = bus(node);
+    let at_bus = (model.generators.iter()).filter(|(_, g)| g.in_service && bus(&g.node) == here);
+    let generators: Vec<(String, bool, f64)> = at_bus
+        .map(|(id, g)| (id.to_string(), g.voltage.is_some(), g.p.total()))
+        .collect();
+    let holds = generators.iter().any(|(_, holds, _)| *holds);
+    match generators.iter().max_by(|a, b| a.2.total_cmp(&b.2)) {
+        Some((id, ..)) => {
+            model.nodes.get_mut(node).expect("found above").reference = Some(0.0);
+            if !holds {
+                let g = model.generators.get_mut(id).expect("found above");
+                g.voltage = Some(kv);
+                model.notes.push(format!(
+                    "generator \"{id}\" is at the angle reference and holds no voltage: it is given \
+                     {kv} kV"
+                ));
+            }
+        }
+        None => {
+            (model.external_grids)
+                .insert(format!("{node} reference"), ExternalGrid::ideal(node, kv));
+            model.notes.push(format!(
+                "there is no generator at the angle reference: an external grid holds {kv} kV there"
             ));
         }
-        network.notes.splice(0..0, notes);
-        return Ok(network);
     }
-
-    #[allow(unreachable_code)]
-    Err(format!(
-        "cannot tell what `{path}` is; expected a .uct, .xiidm, .m, or a directory of CGMES profiles"
-    ))
 }
 
 /// The CGMES profile files of a directory, in the order of their names.
@@ -656,8 +566,8 @@ impl Default for ReadOptions {
     }
 }
 
-/// Reads a grid into a [`Model`](crate::model::Model): a MATPOWER case (`.m`), a power-grid-model
-/// input document (`.json`), or CGMES profiles, as a directory of them or file by file, with the
+/// Reads a grid into a [`Model`](crate::model::Model): a MATPOWER case (`.m`), a UCTE-DEF (`.uct`) or
+/// IIDM (`.xiidm`) file, a power-grid-model input document (`.json`), or CGMES profiles, as a directory of them or file by file, with the
 /// costs, angle limits and measurements of the `.gridox.json` file beside them.
 pub fn model(
     paths: &[std::path::PathBuf],
@@ -702,6 +612,10 @@ pub fn model(
             }
             model
         }
+        #[cfg(feature = "ucte")]
+        Some("uct" | "ucte") => crate::ucte::read(path).map_err(|e| of_path(&e))?,
+        #[cfg(feature = "iidm")]
+        Some("xiidm") => crate::iidm::read(path).map_err(|e| of_path(&e))?,
         Some("json") => {
             if options.measurements.is_some() {
                 return Err(of_path(
@@ -715,8 +629,8 @@ pub fn model(
         }
         _ => {
             return Err(of_path(
-                &"a model is read from a MATPOWER case (.m), a power-grid-model input (.json) or \
-                  CGMES profiles, a directory or a list of them",
+                &"a model is read from a MATPOWER case (.m), a UCTE-DEF (.uct) or IIDM (.xiidm) file, \
+                  a power-grid-model input (.json) or CGMES profiles, a directory or a list of them",
             ));
         }
     };

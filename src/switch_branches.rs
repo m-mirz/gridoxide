@@ -1,9 +1,8 @@
-//! Switches that a bus-branch importer has to list among its branches.
+//! Switches among a network's branches.
 //!
-//! UCTE writes a busbar coupler as a `##L` record (status 2, or 7 when open),
-//! and a CRAC names it by that record's id, as it names a line. To be switched
-//! by the same machinery as a line, it keeps a slot in the flat branch list.
-//! What it must not keep is a branch's equations: a coupler has no impedance,
+//! A CRAC names a switch by its id, as it names a line. To be switched by the
+//! same machinery as a line, it has a slot in the flat branch list. What it must
+//! not have is a branch's equations: a switch has no impedance,
 //! and a stiff stand-in for zero puts a 1e-6 p.u. reactance in the Y-bus, which
 //! is both an approximation and a conditioning risk.
 //!

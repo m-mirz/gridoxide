@@ -30,7 +30,7 @@ jobs:
             target
           # A cache is not saved again under the same key, so the key names the
           # features: else the dependencies of a new one are built in every run.
-          key: ${{ runner.os }}-cargo-python-opf-cgmes-dynamics-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-python-opf-cgmes-ucte-iidm-dynamics-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-python-
 
       - name: Set up Python
@@ -49,7 +49,7 @@ jobs:
         # klu vendors LGPL-2.1-or-later SuiteSparse source and needs a C
         # compiler + libclang, both extra weight this CI job doesn't need).
         # The tests of a feature that is not built are skipped.
-        run: .venv/bin/maturin develop --release --features python,opf,cgmes,dynamics
+        run: .venv/bin/maturin develop --release --features python,opf,cgmes,ucte,iidm,dynamics
 
       # `-rs` lists what was skipped, and why. Left out: the GPU's tests, and
       # those on ReliCapGrid that need `cimoxide`, which take 90 s.

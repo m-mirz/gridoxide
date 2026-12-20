@@ -6,7 +6,7 @@ use num_complex::Complex;
 
 use super::topology::{Branches, LegOf, PuLine, Topology, grid_impedance};
 use super::{
-    ConverterFlow, DcGrid, Flow, Generator, Model, ModelError, PowerFlow, Table, TapControl,
+    ConverterFlow, DcGrid, Ends, Flow, Generator, Model, ModelError, PowerFlow, Table, TapControl,
     TapResult, Voltage,
 };
 use crate::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
@@ -44,9 +44,10 @@ pub struct BalancedNetwork {
     pub switch_branch: Vec<Option<usize>>,
     /// The generators and converters that hold a voltage, with the bus they feed in at and the one they hold.
     pub machines: Vec<RegulatingMachine>,
-    /// By place in [`transformers`](Self::transformers), for those whose position may be moved.
+    /// By place in [`transformers`](Self::transformers), for those that are to hold something, or all
+    /// ([`operable`](Self::operable)).
     pub changers: Vec<Option<TapChanger>>,
-    /// What those hold.
+    /// What tap changers are to hold.
     pub regulation: Vec<TapRegulation>,
     /// The DC side, solved.
     pub dc: DcGrid,
@@ -127,11 +128,64 @@ impl BalancedNetwork {
     /// One whose nodes are one bus all the same, by way of others that are merged, is no branch:
     /// its position has no influence.
     pub fn retaining(model: &Model, retained: &HashSet<&str>) -> Result<Self, ModelError> {
+        Self::build(model, retained, false)
+    }
+
+    /// The network for a study that switches: every switch is a branch, as with
+    /// [`retaining`](Self::retaining), every tap changer has its positions, and what is open or out of
+    /// service of the switches, lines and transformers is there as if it were not, so that it can be
+    /// closed.
+    ///
+    /// With it come the flat indices of the branches that are open in `model`, at one end or at
+    /// both. A solve has to take them out.
+    pub fn operable(model: &Model) -> Result<(Self, Vec<usize>), ModelError> {
+        fn close<T, const N: usize>(table: &mut Table<T>, ends: fn(&mut T) -> &mut Ends<N>) {
+            for id in table.ids().to_vec() {
+                *ends(table.get_mut(&id).expect("its own id")) = Ends::default();
+            }
+        }
+        let mut closed = model.clone();
+        close(&mut closed.lines, |l| &mut l.in_service);
+        close(&mut closed.transformers, |t| &mut t.in_service);
+        close(&mut closed.transformers3, |t| &mut t.in_service);
+        let switches = model.switches.ids().iter().map(String::as_str).collect();
+        let mut network = Self::build(&closed, &switches, true)?;
+
+        let mut open = Vec::new();
+        let mut add = |ends: &[Option<(usize, Terminal)>], branch: usize| {
+            open.extend(ends.get(branch).and_then(|end| end.map(|(k, _)| k)));
+        };
+        for ((_, l), ends) in model.lines.iter().zip(&network.line_ends) {
+            if l.in_service.0.contains(&false) {
+                add(ends, 0);
+            }
+        }
+        for ((_, t), ends) in model.transformers.iter().zip(&network.transformer_ends) {
+            if t.in_service.0.contains(&false) {
+                add(ends, 0);
+            }
+        }
+        for ((_, t), ends) in model.transformers3.iter().zip(&network.transformer3_ends) {
+            for w in (0..3).filter(|&w| !t.in_service.0[w]) {
+                add(ends, w);
+            }
+        }
+        for (k, (_, switch)) in model.switches.iter().enumerate() {
+            if let Some(branch) = network.switch_branch[k].filter(|_| switch.open) {
+                network.set_switch(k, false);
+                open.push(branch);
+            }
+        }
+        open.sort_unstable();
+        Ok((network, open))
+    }
+
+    fn build(model: &Model, retained: &HashSet<&str>, all_taps: bool) -> Result<Self, ModelError> {
         if let Some(id) = retained.iter().find(|id| !model.switches.contains(id)) {
             return Err(ModelError::Invalid(format!("there is no switch \"{id}\"")));
         }
         let topology = Topology::retaining(model, retained)?;
-        let branches = Branches::new(model, &topology)?;
+        let branches = Branches::new(model, &topology, all_taps)?;
         let base = model.base_mva;
         let mut notes = topology.notes.clone();
         let dc = DcGrid::new(model)?;
@@ -433,7 +487,8 @@ impl BalancedNetwork {
         let mut regulation = Vec::new();
         for (transformer, (of, changer)) in leg_of.iter().zip(&changers).enumerate() {
             let (id, tap) = of.changer(model);
-            let (Some(_), Some(control)) = (changer, tap.and_then(|t| t.control.as_ref())) else {
+            let control = tap.and_then(|t| t.control.as_ref());
+            let (Some(_), Some(control)) = (changer, control.filter(|c| c.enabled())) else {
                 continue;
             };
             let (controlled_bus, mode, target, deadband) = match control {
