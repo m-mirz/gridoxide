@@ -939,7 +939,7 @@ fn solve_dc_opf(
 
 #[cfg(all(feature = "opf", feature = "matpower"))]
 fn matpower_model(path: &str) -> Result<gridoxide::model::Model, String> {
-    gridoxide::load::model(std::path::Path::new(path))
+    gridoxide::load::model(&[path.into()], &Default::default())
 }
 
 #[cfg(all(feature = "opf", not(feature = "matpower")))]

@@ -1,6 +1,6 @@
 """Converts a raw MATPOWER case (`.mat`, MATPOWER's own bus/branch/gen
 matrix format, or `.m`, MATPOWER's plain-text case-file format) directly
-into PGM-format JSON, the format `gridoxide.PowerFlowModel.from_pgm_json`
+into PGM-format JSON, the format `gridoxide.Model.load`
 reads. Needs the `matpower` extra (`pip install gridoxide[matpower]`, which
 pulls in `numpy`/`scipy` for `.mat` reading — plain `.m` parsing only
 actually needs `numpy`, but both extras travel together for simplicity).

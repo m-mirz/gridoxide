@@ -21,22 +21,24 @@
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
-use crate::batch::{BatchSolver, BatchStart, BusOverride, Scenario, uniform_load_scaling};
+#[cfg(feature = "gpu")]
+use crate::batch::{BatchSolver, BatchStart};
+use crate::batch::{BusOverride, Scenario};
 #[cfg(feature = "cgmes")]
-use crate::cgmes::{
-    cgmes_resolve_dc_converters, cgmes_to_buses_and_branches, cgmes_topological_node_bus_index,
-    load_profiles,
-};
-use crate::linear::{
-    DcApproximation, DcIslandStatus, DcOptions, DcSensitivity, DcSolution, LinearIslandStatus,
-    dc_branches, linear_power_flow,
-};
-use crate::network::{ShuntAdm, YBusSparse, build_ybus, linear_initial_guess, stamp_shunts};
+use crate::cgmes::load_profiles;
+use crate::linear::DcApproximation;
+#[cfg(feature = "gpu")]
+use crate::linear::DcIslandStatus;
+use crate::network::build_ybus;
+#[cfg(feature = "gpu")]
+use crate::network::{ShuntAdm, linear_initial_guess};
 use crate::pgm::PgmInput;
-use crate::solver::{IslandStatus, JacobianBackend, PersistentSolver, SolveStatus};
-use crate::types::{Bus, Line, Transformer};
-use crate::{PowerFlowInit, PowerFlowMethod};
+use crate::solver::{JacobianBackend, SolveStatus};
+use crate::types::Bus;
+#[cfg(feature = "gpu")]
+use crate::types::{Line, Transformer};
 
+mod compiled;
 mod model;
 
 fn parse_backend(name: &str) -> PyResult<JacobianBackend> {
@@ -72,41 +74,6 @@ fn source_model(ideal: bool) -> crate::pgm::SourceModel {
     }
 }
 
-fn parse_method(name: &str) -> PyResult<PowerFlowMethod> {
-    match name {
-        "newton_raphson" => Ok(PowerFlowMethod::NewtonRaphson),
-        "dc" => Ok(PowerFlowMethod::Dc),
-        "linear_impedance" => Ok(PowerFlowMethod::LinearImpedance),
-        other => Err(PyValueError::new_err(format!(
-            "unknown method '{other}', expected 'newton_raphson', 'dc', or 'linear_impedance'"
-        ))),
-    }
-}
-
-fn parse_init(name: &str) -> PyResult<PowerFlowInit> {
-    match name {
-        "flat" => Ok(PowerFlowInit::Flat),
-        "linear_impedance" => Ok(PowerFlowInit::LinearImpedance),
-        "dc" => Ok(PowerFlowInit::Dc),
-        other => Err(PyValueError::new_err(format!(
-            "unknown init '{other}', expected 'flat', 'linear_impedance', or 'dc'"
-        ))),
-    }
-}
-
-#[cfg(feature = "cgmes")]
-fn parse_retention(name: &str) -> PyResult<crate::topology::RetentionPolicy> {
-    use crate::topology::RetentionPolicy;
-    match name {
-        "none" => Ok(RetentionPolicy::MergeAll),
-        "all" => Ok(RetentionPolicy::RetainAll),
-        "busbar_adjacent" => Ok(RetentionPolicy::RetainAdjacentToBusbar),
-        other => Err(PyValueError::new_err(format!(
-            "unknown retain '{other}', expected 'none', 'busbar_adjacent' or 'all'"
-        ))),
-    }
-}
-
 fn parse_dc_approximation(name: &str) -> PyResult<DcApproximation> {
     match name {
         "ignore_r" => Ok(DcApproximation::IgnoreR),
@@ -133,7 +100,7 @@ fn overrides_to_scenarios(scenarios: Vec<Vec<(usize, f64, f64)>>) -> Vec<Scenari
         .collect()
 }
 
-/// One scenario's outcome from [`PowerFlowModel::solve_batch`]. Carries
+/// One scenario's outcome from [`CompiledModel::solve_batch`]. Carries
 /// voltages plus the convergence detail `solver::SolveStats` now returns
 /// instead of printing.
 #[pyclass]
@@ -154,7 +121,7 @@ struct BatchResult {
     max_mismatch: f64,
 }
 
-/// One contingency's outcome from [`PowerFlowModel::solve_contingencies`].
+/// One contingency's outcome from [`CompiledModel::solve_contingencies`].
 ///
 /// It used to be a `(status, voltage_mag, voltage_ang)` tuple, and still
 /// unpacks and indexes as one. An object keeps the voltages in Rust until a
@@ -213,1886 +180,21 @@ struct SeBatchOutcome {
     converged: bool,
 }
 
-/// A power flow model loaded from a PGM-format JSON file, solved via a
-/// persistent `solver::PersistentSolver` — repeated `solve()` calls on the
-/// same `PowerFlowModel` reuse cached symbolic factorization exactly the
-/// way `solver::PersistentSolver` documents.
-///
-/// `unsendable`: with the `klu` feature, `PersistentSolver` can hold a
-/// `sparse_klu::KluRealSystem`, which owns raw `*mut klu_symbolic`/`*mut
-/// klu_numeric` pointers into SuiteSparse's own (not thread-safe for
-/// concurrent access) state — not `Send`. `unsendable` tells PyO3 this type
-/// only ever runs on the thread that created it (true for this project's
-/// single-threaded benchmark usage) rather than asserting `Send` ourselves,
-/// which would require verifying SuiteSparse's cross-thread-move safety —
-/// not something to claim without being sure. Deliberately doesn't touch
-/// `sparse_klu.rs`'s own raw-pointer RAII wrapper to stay conservative. With
-/// the `pardiso` feature, `PersistentSolver` can likewise hold a
-/// `sparse_pardiso::PardisoRealSystem` — PARDISO's own `pt` handle has the
-/// same not-safe-for-concurrent-use profile (documented in multiple Intel
-/// community threads, including interactions with its internal METIS
-/// reordering), so this same `unsendable` already covers it too.
-#[pyclass(unsendable)]
-struct PowerFlowModel {
-    buses_template: Vec<Bus>,
-    buses: Vec<Bus>,
-    ybus: YBusSparse,
-    /// Kept alongside the Y-bus because the DC method is formulated per
-    /// branch — it needs each branch's own `x` and `tap`, which the Y-bus has
-    /// already summed away — and because the sensitivity factors need them
-    /// too. Newton and the constant-admittance method use only `ybus`.
-    lines: Vec<Line>,
-    transformers: Vec<Transformer>,
-    /// Kept for the same reason as the branch lists: a contingency sweep
-    /// rebuilds the Y-bus per scenario and has to re-stamp them.
-    shunts: Vec<ShuntAdm>,
-    solver: PersistentSolver,
-    backend: JacobianBackend,
-    method: PowerFlowMethod,
-    dc_opts: DcOptions,
-    /// The last DC solve's result, cleared whenever a non-DC `solve()` runs so
-    /// the accessors cannot serve a stale answer from a previous method.
-    dc_solution: Option<DcSolution>,
-    /// Built on first use and reused, since it holds one factorization per
-    /// island. Invalidated by `reset()` along with the Newton factorization.
-    sensitivity: Option<DcSensitivity>,
-    /// Thread count paired with the pool `dc_contingencies` runs on, kept so
-    /// repeated calls at one setting never respawn workers.
-    dc_pool: Option<(usize, rayon::ThreadPool)>,
-    /// Thread count paired with the `BatchSolver` built for it. Cached so
-    /// repeated `solve_batch` calls at one thread count reuse a single rayon
-    /// pool instead of respawning workers per call.
-    batch: Option<(usize, BatchSolver)>,
-    /// What `set_scenarios` stored, for a `solve_batch()` called without
-    /// scenarios.
-    stored_scenarios: Vec<Scenario>,
-    /// Parallel to `transformers`: every position of that transformer's tap
-    /// changer, where the importer retained one. Empty for every format but
-    /// CGMES's bus-branch view, which is the only one this class loads from.
-    tap_changers: Vec<Option<crate::types::TapChanger>>,
-    /// The regulating controls acting on those changers.
-    regulation: Vec<crate::outerloop::TapRegulation>,
-    /// The regulating machines the document declared, and the per-bus reactive
-    /// injection that is not theirs — what `machine_dispatch()` attributes.
-    ///
-    /// Populated by CGMES's bus-branch view only: no other format states
-    /// per-machine reactive capability, and the node-breaker view has its own
-    /// bus numbering, so carrying indices from the other view would be worse
-    /// than carrying none.
-    machines: Vec<crate::types::RegulatingMachine>,
-    nonregulating_q: Vec<f64>,
-    /// What the last `solve()` with outer loops did. Cleared by any solve that
-    /// configured none, so the accessors cannot serve a stale answer.
-    outer: Option<crate::OuterLoopOutcome>,
-    tol: f64,
-    max_iter: usize,
-    /// The node-breaker network, when the model was built with
-    /// `topology="node_breaker"`. Owns the switch-to-branch mapping, which is
-    /// what makes a switch addressable by identity rather than by index
-    /// arithmetic.
-    #[cfg(feature = "cgmes")]
-    node_breaker: Option<crate::switches::NodeBreakerNetwork>,
-    /// The decoded profiles and options a `from_cgmes` model came from.
-    #[cfg(feature = "cgmes")]
-    cgmes_source: Option<(crate::cgmes::CimDataset, CgmesOptions)>,
-    /// Terminal mRID -> its branch and side, with the system base; bus-branch
-    /// `from_cgmes` models only. For `terminal_flows`.
-    #[cfg(feature = "cgmes")]
-    terminals: Option<(
-        std::collections::HashMap<String, (usize, crate::branch_flow::Terminal)>,
-        f64,
-    )>,
-    /// The last solve moved tap changers, which `transformers` does not show.
-    tap_moved: bool,
-    /// `TopologicalNode` mrid -> bus index, populated by `from_cgmes` (empty
-    /// for `from_pgm_json`, which has no mrid concept at all) — lets Python
-    /// callers look up a specific bus's solved voltage by mrid to compare
-    /// against a CGMES fixture's own published `SvVoltage`, without needing
-    /// to separately re-derive `cgmes::cgmes_topological_node_bus_index`'s
-    /// own post-switch-merge index remapping themselves.
-    tn_bus_index: std::collections::HashMap<String, usize>,
-    /// Each component's outcome in the last Newton `solve()`.
-    islands: Vec<crate::solver::IslandReport>,
-    /// Bus index -> MATPOWER bus number, populated by `from_matpower` only.
-    bus_numbers: Vec<u64>,
-    /// Flat branch index -> 0-based row of `mpc.branch`, populated by
-    /// `from_matpower` only.
-    branch_rows: Vec<usize>,
-    /// Whether the DC solve counts each bus's shunt conductance as load, as
-    /// MATPOWER's DC model does (`rundcpf`); set by `from_matpower` only.
-    dc_shunt_conductance_as_load: bool,
-    /// The DC solve's topology-dependent half (islands, factorizations),
-    /// built on the first DC solve and dropped with `sensitivity`, which
-    /// depends on the same topology.
-    dc_solver: Option<crate::linear::DcSolver>,
-}
-
-/// What `from_cgmes` was given beyond its files, for building again from the decoded
-/// profiles (`with_out_of_service`).
-#[cfg(feature = "cgmes")]
-struct CgmesOptions {
-    backend: String,
-    tol: f64,
-    max_iter: usize,
-    s_base_va: f64,
-    method: String,
-    dc_approximation: String,
-    topology: String,
-    retain: String,
-}
-
-#[cfg(feature = "cgmes")]
-impl PowerFlowModel {
-    fn from_dataset(ds: &crate::cgmes::CimDataset, options: &CgmesOptions) -> PyResult<Self> {
-        let (backend, tol, max_iter, s_base_va, method, dc_approximation, topology, retain) = (
-            options.backend.as_str(),
-            options.tol,
-            options.max_iter,
-            options.s_base_va,
-            options.method.as_str(),
-            options.dc_approximation.as_str(),
-            options.topology.as_str(),
-            options.retain.as_str(),
-        );
-        // Populated by the bus-branch path only. The node-breaker view appends
-        // a branch per retained switch after the model's own transformers, so
-        // the tables — parallel to those transformers alone — would be
-        // misaligned there; `cgmes_node_breaker_to_buses_and_branches` drops
-        // them for the same reason.
-        let mut taps: (
-            Vec<Option<crate::types::TapChanger>>,
-            Vec<crate::outerloop::TapRegulation>,
-        ) = (Vec::new(), Vec::new());
-        // Same reasoning as `taps`: the node-breaker view numbers buses its own
-        // way, so machine-to-bus indices from the bus-branch view would point at
-        // the wrong buses there. Left empty rather than mismapped.
-        let mut dispatch_data: (Vec<crate::types::RegulatingMachine>, Vec<f64>) =
-            (Vec::new(), Vec::new());
-        let mut terminals = None;
-        let (buses_template, lines, transformers, shunts, tn_bus_index, node_breaker) =
-            match topology {
-                "bus_branch" => {
-                    if retain != "none" {
-                        return Err(PyValueError::new_err(
-                            "retain= only applies to topology=\"node_breaker\"; the bus-branch \
-                             view has already merged every switch away",
-                        ));
-                    }
-                    let net = crate::cgmes::cgmes_to_network(&ds, s_base_va).map_err(|e| {
-                        PyRuntimeError::new_err(format!("converting CGMES model: {e}"))
-                    })?;
-                    terminals = Some((net.terminal_branch, s_base_va));
-                    let (mut buses, lines, transformers, shunts) =
-                        (net.buses, net.lines, net.transformers, net.shunts);
-                    taps = (net.tap_changers, net.regulation);
-                    dispatch_data = (
-                        net.voltage_control.machines,
-                        net.voltage_control.nonregulating_q,
-                    );
-                    cgmes_resolve_dc_converters(&ds, &mut buses, s_base_va).map_err(|e| {
-                        PyRuntimeError::new_err(format!("resolving CGMES HVDC converters: {e}"))
-                    })?;
-                    let tn = cgmes_topological_node_bus_index(&ds).map_err(|e| {
-                        PyRuntimeError::new_err(format!("resolving CGMES bus index: {e}"))
-                    })?;
-                    (buses, lines, transformers, shunts, tn, None)
-                }
-                "node_breaker" => {
-                    let policy = parse_retention(retain)?;
-                    let net = crate::cgmes::cgmes_node_breaker_to_buses_and_branches(
-                        &ds,
-                        s_base_va,
-                        &policy,
-                        crate::switches::SwitchTreatment::Regularize,
-                    )
-                    .map_err(|e| PyRuntimeError::new_err(format!("converting CGMES model: {e}")))?;
-                    // HVDC converters resolve by `TopologicalNode`, which the
-                    // node-breaker path indexes too — but its bus numbering is
-                    // its own, so the mapping is left empty rather than handing
-                    // back indices from the other view.
-                    (
-                        net.buses.clone(),
-                        net.lines.clone(),
-                        net.transformers.clone(),
-                        net.shunts.clone(),
-                        std::collections::HashMap::new(),
-                        Some(net),
-                    )
-                }
-                other => {
-                    return Err(PyValueError::new_err(format!(
-                        "unknown topology '{other}', expected 'bus_branch' or 'node_breaker'"
-                    )));
-                }
-            };
-
-        let mut ybus = build_ybus(buses_template.len(), &lines, &transformers);
-        stamp_shunts(&mut ybus, &shunts);
-        let ybus = ybus.finish();
-        let backend = parse_backend(backend)?;
-        Ok(Self {
-            buses: buses_template.clone(),
-            buses_template,
-            ybus,
-            lines,
-            transformers,
-            shunts,
-            machines: dispatch_data.0,
-            nonregulating_q: dispatch_data.1,
-            solver: PersistentSolver::new(backend),
-            backend,
-            method: parse_method(method)?,
-            dc_opts: DcOptions {
-                approximation: parse_dc_approximation(dc_approximation)?,
-                ..DcOptions::default()
-            },
-            dc_solution: None,
-            sensitivity: None,
-            dc_pool: None,
-            node_breaker,
-            cgmes_source: None,
-            #[cfg(feature = "cgmes")]
-            terminals,
-            tap_moved: false,
-            batch: None,
-            stored_scenarios: Vec::new(),
-            tap_changers: taps.0,
-            regulation: taps.1,
-            outer: None,
-            tol,
-            max_iter,
-            tn_bus_index,
-            bus_numbers: Vec::new(),
-            branch_rows: Vec::new(),
-            dc_shunt_conductance_as_load: false,
-            dc_solver: None,
-            islands: Vec::new(),
-        })
-    }
-}
-
-#[pymethods]
-impl PowerFlowModel {
-    /// Loads a PGM-format JSON file (the same format `examples/bench_network.rs`
-    /// and `matpower_to_pgm.py`/`convert_pandapower_case.py` produce).
-    ///
-    /// `backend` is `"klu_native"` (default), `"scalar"`, `"block"`, `"klu"`
-    /// (needs the crate's `klu` feature built in too), or `"pardiso"`
-    /// (needs the crate's `pardiso` feature built in too, plus `MKLROOT`
-    /// set at build time).
-    /// `s_base_va`/`freq_hz` match
-    /// `pgm::pgm_to_buses_and_branches`'s own defaults used elsewhere in
-    /// this project (1e6 VA, 50 Hz) unless overridden.
-    ///
-    /// `method` is `"newton_raphson"` (default), `"dc"` (real Bθ) or
-    /// `"linear_impedance"` (the complex constant-admittance linearization,
-    /// power-grid-model's `CalculationMethod.linear`). `tol`/`max_iter`/
-    /// `backend` apply to Newton only — the other two are direct solves.
-    /// `dc_approximation` is `"ignore_r"` (default, `b = 1/x`) or
-    /// `"ignore_g"` (`b = x/(r²+x²)`); it also governs the sensitivity
-    /// factors, which are available whatever `method` is set to.
-    ///
-    /// `ideal_sources=True` makes each `source`'s node the slack bus at its
-    /// `u_ref`, with no impedance behind it (`sk` and `rx_ratio` are not read).
-    /// The default is power-grid-model's source: a virtual slack bus behind
-    /// the source impedance, which `voltage_mag()` lists after the nodes.
-    #[staticmethod]
-    #[pyo3(signature = (
-        path,
-        backend="klu_native",
-        tol=1e-6,
-        max_iter=20,
-        s_base_va=1e6,
-        freq_hz=50.0,
-        method="newton_raphson",
-        dc_approximation="ignore_r",
-        ideal_sources=false,
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn from_pgm_json(
-        path: &str,
-        backend: &str,
-        tol: f64,
-        max_iter: usize,
-        s_base_va: f64,
-        freq_hz: f64,
-        method: &str,
-        dc_approximation: &str,
-        ideal_sources: bool,
-    ) -> PyResult<Self> {
-        let raw = std::fs::read_to_string(path)
-            .map_err(|e| PyRuntimeError::new_err(format!("reading {path}: {e}")))?;
-        let input: PgmInput = serde_json::from_str(&raw)
-            .map_err(|e| PyValueError::new_err(format!("parsing {path} as PGM JSON: {e}")))?;
-        // `shunt` entries have to be converted before `pgm_to_buses_and_branches`
-        // consumes `input`, then stamped onto the Y-bus diagonal — a PGM `shunt`
-        // is a self-admittance, not a branch, so `build_ybus` never sees it.
-        let id_to_idx = crate::pgm::node_id_to_idx(&input);
-        let shunts = crate::pgm::pgm_shunts_1ph(&input, &id_to_idx, s_base_va);
-        let crate::pgm::PgmNetwork {
-            buses: buses_template,
-            lines,
-            transformers,
-            ..
-        } = crate::pgm::pgm_to_network_with(input, s_base_va, freq_hz, source_model(ideal_sources));
-        let mut ybus = build_ybus(buses_template.len(), &lines, &transformers);
-        stamp_shunts(&mut ybus, &shunts);
-        let ybus = ybus.finish();
-        let backend = parse_backend(backend)?;
-        Ok(Self {
-            buses: buses_template.clone(),
-            buses_template,
-            ybus,
-            lines,
-            transformers,
-            shunts,
-            solver: PersistentSolver::new(backend),
-            backend,
-            machines: Vec::new(),
-            nonregulating_q: Vec::new(),
-            method: parse_method(method)?,
-            dc_opts: DcOptions {
-                approximation: parse_dc_approximation(dc_approximation)?,
-                ..DcOptions::default()
-            },
-            dc_solution: None,
-            sensitivity: None,
-            dc_pool: None,
-            #[cfg(feature = "cgmes")]
-            node_breaker: None,
-            #[cfg(feature = "cgmes")]
-            cgmes_source: None,
-            #[cfg(feature = "cgmes")]
-            terminals: None,
-            tap_moved: false,
-            batch: None,
-            stored_scenarios: Vec::new(),
-            tap_changers: Vec::new(),
-            regulation: Vec::new(),
-            outer: None,
-            tol,
-            max_iter,
-            tn_bus_index: std::collections::HashMap::new(),
-            bus_numbers: Vec::new(),
-            branch_rows: Vec::new(),
-            dc_shunt_conductance_as_load: false,
-            dc_solver: None,
-            islands: Vec::new(),
-        })
-    }
-
-    /// Loads a MATPOWER case (`.m`) by gridoxide's own reader
-    /// (`src/matpower.rs`), solving the problem MATPOWER's `runpf` solves:
-    /// the case's reference bus as the slack, PV buses at their generators'
-    /// `Vg`, isolated buses and out-of-service equipment left out.
-    ///
-    /// Per unit on the case's own `baseMVA`, so `tol` is the largest power
-    /// mismatch in the same units MATPOWER measures it in. Buses keep the
-    /// order of `mpc.bus`; `bus_numbers()` gives each one's `BUS_I`.
-    /// Branches are lines first, then transformers (every branch with a ratio
-    /// or a phase shift), in file order within each.
-    #[staticmethod]
-    #[pyo3(signature = (
-        path,
-        backend="klu_native",
-        tol=1e-6,
-        max_iter=20,
-        method="newton_raphson",
-        dc_approximation="ignore_r",
-    ))]
-    fn from_matpower(
-        path: &str,
-        backend: &str,
-        tol: f64,
-        max_iter: usize,
-        method: &str,
-        dc_approximation: &str,
-    ) -> PyResult<Self> {
-        let net = crate::matpower::read(path).map_err(|e| match e {
-            crate::matpower::MatpowerError::Io(e) => {
-                PyRuntimeError::new_err(format!("reading {path}: {e}"))
-            }
-            e => PyValueError::new_err(format!("{path}: {e}")),
-        })?;
-        let mut ybus = build_ybus(net.buses.len(), &net.lines, &net.transformers);
-        stamp_shunts(&mut ybus, &net.shunts);
-        let ybus = ybus.finish();
-        let backend = parse_backend(backend)?;
-        Ok(Self {
-            buses: net.buses.clone(),
-            buses_template: net.buses,
-            ybus,
-            lines: net.lines,
-            transformers: net.transformers,
-            shunts: net.shunts,
-            solver: PersistentSolver::new(backend),
-            backend,
-            machines: Vec::new(),
-            nonregulating_q: Vec::new(),
-            method: parse_method(method)?,
-            dc_opts: DcOptions {
-                approximation: parse_dc_approximation(dc_approximation)?,
-                ..DcOptions::default()
-            },
-            dc_solution: None,
-            sensitivity: None,
-            dc_pool: None,
-            #[cfg(feature = "cgmes")]
-            node_breaker: None,
-            #[cfg(feature = "cgmes")]
-            cgmes_source: None,
-            #[cfg(feature = "cgmes")]
-            terminals: None,
-            tap_moved: false,
-            batch: None,
-            stored_scenarios: Vec::new(),
-            tap_changers: Vec::new(),
-            regulation: Vec::new(),
-            outer: None,
-            tol,
-            max_iter,
-            tn_bus_index: std::collections::HashMap::new(),
-            bus_numbers: net.bus_numbers,
-            branch_rows: net.branch_rows,
-            dc_shunt_conductance_as_load: true,
-            dc_solver: None,
-            islands: Vec::new(),
-        })
-    }
-
-    /// Each bus's MATPOWER bus number (`BUS_I`), in bus order. Empty unless
-    /// the model was built by `from_matpower`.
-    fn bus_numbers(&self) -> Vec<u64> {
-        self.bus_numbers.clone()
-    }
-
-    /// Each branch's 0-based row in `mpc.branch`, in the flat branch order
-    /// (lines, then transformers) that `solve_contingencies` and the
-    /// branch-indexed results use. Out-of-service branches have no flat
-    /// index and are absent. Empty unless the model was built by
-    /// `from_matpower`.
-    fn branch_rows(&self) -> Vec<usize> {
-        self.branch_rows.clone()
-    }
-
-    /// Loads a CGMES profile bundle (any number of EQ/EQBD/SSH/TP/SV files,
-    /// in any order — `cgmes::load_profiles` merges them by mRID regardless
-    /// of which file each element came from, the same way `references/`'s
-    /// own CGMES-capable tool, powsybl, merges a profile set). Resolves any
-    /// HVDC converters found (`cgmes_resolve_dc_converters`) into fixed AC
-    /// bus injections before the model is built, exactly like every native
-    /// CGMES test in `tests/cgmes_*_test.rs` already does — this binding is
-    /// a thin wrapper around that same conversion pipeline, not a separate
-    /// code path, so results match the Rust-side tests bus-for-bus.
-    ///
-    /// Only built when the crate's `cgmes` feature is enabled too
-    /// (`maturin develop --features python,cgmes`) — see
-    /// `docs/src/reference/provenance.md` for why that dependency is opt-in.
-    #[cfg(feature = "cgmes")]
-    #[staticmethod]
-    #[pyo3(signature = (
-        paths,
-        backend="klu_native",
-        tol=1e-6,
-        max_iter=20,
-        s_base_va=100e6,
-        method="newton_raphson",
-        dc_approximation="ignore_r",
-        topology="bus_branch",
-        retain="none",
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn from_cgmes(
-        paths: Vec<String>,
-        backend: &str,
-        tol: f64,
-        max_iter: usize,
-        s_base_va: f64,
-        method: &str,
-        dc_approximation: &str,
-        topology: &str,
-        retain: &str,
-    ) -> PyResult<Self> {
-        let path_refs: Vec<&std::path::Path> = paths.iter().map(std::path::Path::new).collect();
-        let ds = load_profiles(&path_refs)
-            .map_err(|e| PyRuntimeError::new_err(format!("decoding CGMES profiles: {e}")))?;
-
-        let options = CgmesOptions {
-            backend: backend.to_string(),
-            tol,
-            max_iter,
-            s_base_va,
-            method: method.to_string(),
-            dc_approximation: dc_approximation.to_string(),
-            topology: topology.to_string(),
-            retain: retain.to_string(),
-        };
-        let mut model = Self::from_dataset(&ds, &options)?;
-        model.cgmes_source = Some((ds, options));
-        Ok(model)
-    }
-
-    /// This model with `equipment` (mRIDs, as a contingency's
-    /// `ContingencyEquipment.Equipment` names them, of any class) out of service,
-    /// converted afresh from the decoded profiles. This model is left as it is, so a
-    /// sweep of contingencies does not read the files again. Raises `ValueError` for
-    /// an mRID the profiles lack, and `RuntimeError` on a model not from `from_cgmes`.
-    #[cfg(feature = "cgmes")]
-    fn with_out_of_service(&mut self, equipment: Vec<String>) -> PyResult<Self> {
-        let Some((ds, options)) = self.cgmes_source.as_mut() else {
-            return Err(PyRuntimeError::new_err(
-                "with_out_of_service needs a model from from_cgmes",
-            ));
-        };
-        let mut originals = Vec::with_capacity(equipment.len());
-        for mrid in &equipment {
-            let key = if ds.entries.contains_key(mrid) {
-                mrid.clone()
-            } else {
-                format!("_{mrid}")
-            };
-            let Some(element) = ds.entries.get_mut(&key) else {
-                for (key, original) in originals {
-                    ds.entries.insert(key, original);
-                }
-                return Err(PyValueError::new_err(format!(
-                    "no equipment {mrid} in the profiles"
-                )));
-            };
-            let out = crate::cgmes::out_of_service(element);
-            originals.push((key, std::mem::replace(element, out)));
-        }
-        let model = Self::from_dataset(ds, options);
-        for (key, original) in originals.into_iter().rev() {
-            ds.entries.insert(key, original);
-        }
-        model
-    }
-
-    /// Number of buses (nodes), including the virtual slack bus each active
-    /// `source` adds — matches `bench_network.rs`'s printed `nodes=`.
-    #[getter]
-    fn n_nodes(&self) -> usize {
-        self.buses.len()
-    }
-
-    /// The bus index for a given `TopologicalNode` mrid, or `None` if this
-    /// model wasn't built via `from_cgmes` or the mrid isn't a bus in it.
-    /// Lets a Python caller compare `voltage_mag()[idx]` against a
-    /// fixture's own published `SvVoltage` for a specific mrid.
-    ///
-    /// `mrid` must include the leading `_` CGMES's own `rdf:ID`/`rdf:about`
-    /// values always carry (e.g. `"_1234abcd-..."`, not `"1234abcd-..."`) —
-    /// `CimElement::mrid()` (what `cgmes_topological_node_bus_index` keys
-    /// this map by) returns that raw XML attribute value unmodified, so a
-    /// stripped-underscore mrid would silently never match here. A
-    /// `TopologicalNode`'s `SvVoltage.TopologicalNode` reference in the SV
-    /// profile already carries this same underscore-prefixed form, so a
-    /// caller comparing against published values doesn't need to strip or
-    /// add one either way.
-    fn bus_index_for_mrid(&self, mrid: &str) -> Option<usize> {
-        self.tn_bus_index.get(mrid).copied()
-    }
-
-    /// Solves from a fresh start (`init`, below), reusing this
-    /// model's `PersistentSolver` cached factorization from any previous
-    /// `solve()` call. Every disconnected component of the network is
-    /// solved in this same call, not just the largest one (see
-    /// `solver::PersistentSolver::solve`'s own doc comment); a sourceless
-    /// component gets a fixed zero-voltage placeholder rather than raising
-    /// an error, the same non-error treatment de-energized PGM nodes
-    /// already got before this method had any island-level detail at all.
-    /// Raises `RuntimeError` only if some component's own Newton-Raphson
-    /// genuinely failed — didn't converge within `max_iter` iterations, or
-    /// hit a singular Jacobian.
-    ///
-    /// # Outer loops
-    ///
-    /// The three keyword arguments turn on controls that decide one of the
-    /// solve's own inputs from its result: `control_taps` moves on-load tap
-    /// changers until their controlled bus or branch is inside its deadband,
-    /// `enforce_q_limits` takes a generator off voltage control when it
-    /// saturates its reactive limit, and `distribute_slack` shares the system
-    /// imbalance across generators instead of leaving it on one bus. They
-    /// compose — before the outer-loop layer existed a caller could have at
-    /// most one — and with none of them this is an ordinary Newton solve, which
-    /// is the default.
-    ///
-    /// `control_taps` needs an importer that retained tap tables and
-    /// regulating controls, which today means `from_cgmes(topology=
-    /// "bus_branch")`. With none present it is a no-op rather than an error.
-    ///
-    /// `slack_weights` shares it by a weight per bus instead of equally (`n_nodes`
-    /// entries; a component whose weights are all zero stays on its reference).
-    /// Generator limits are not enforced: a share can push a machine past its maximum.
-    ///
-    /// Read what they did with `tap_positions()`, `tap_controllers()`,
-    /// `q_limit_switches()` and `slack_shift()`.
-    ///
-    /// # Starting point
-    ///
-    /// `init` is where Newton starts: `"linear_impedance"` (default) solves
-    /// once with every load and generator as a constant admittance, `"flat"`
-    /// starts from |V| = 1 p.u. and the setpoints the buses carry, and `"dc"`
-    /// seeds angles from a DC solve. Every call starts afresh from it; nothing
-    /// is carried over from the previous solve. Newton only.
-    #[pyo3(signature = (
-        control_taps = false,
-        enforce_q_limits = false,
-        control_remote_voltage = false,
-        distribute_slack = false,
-        max_outer = 40,
-        max_tap_shift = 3,
-        init = "linear_impedance",
-        slack_weights = None,
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn solve(
-        &mut self,
-        control_taps: bool,
-        enforce_q_limits: bool,
-        control_remote_voltage: bool,
-        distribute_slack: bool,
-        max_outer: usize,
-        max_tap_shift: i32,
-        init: &str,
-        slack_weights: Option<Vec<f64>>,
-    ) -> PyResult<()> {
-        let init = parse_init(init)?;
-        if let Some(weights) = &slack_weights {
-            if distribute_slack {
-                return Err(PyValueError::new_err(
-                    "distribute_slack shares equally and slack_weights by weight: give one",
-                ));
-            }
-            if weights.len() != self.buses_template.len() {
-                return Err(PyValueError::new_err(format!(
-                    "slack_weights has {} entries, expected one per bus ({})",
-                    weights.len(),
-                    self.buses_template.len()
-                )));
-            }
-        }
-        self.islands.clear();
-        match self.method {
-            PowerFlowMethod::Dc => return self.solve_dc(),
-            PowerFlowMethod::LinearImpedance => return self.solve_linear_impedance(),
-            PowerFlowMethod::NewtonRaphson => {}
-        }
-        self.dc_solution = None;
-        self.outer = None;
-        self.buses = self.buses_template.clone();
-        crate::initialize_newton(
-            &mut self.buses,
-            &self.lines,
-            &self.transformers,
-            &self.ybus,
-            init,
-            self.dc_opts,
-        );
-
-        let wants_taps = control_taps && !self.regulation.is_empty();
-        // A machine regulating a bus other than its own. Without this the
-        // reactive power appears at the bus being held rather than at the
-        // machine; opt-in because turning it on changes answers.
-        let wants_remote =
-            control_remote_voltage && self.machines.iter().any(|m| m.at_bus != m.controls_bus);
-        self.tap_moved = wants_taps;
-        let distribution = match slack_weights {
-            Some(weights) => Some(crate::outerloop::SlackDistribution::from_weights(weights)),
-            None => {
-                distribute_slack.then(|| crate::outerloop::SlackDistribution::uniform(&self.buses))
-            }
-        };
-        let islands = if enforce_q_limits || distribution.is_some() || wants_taps || wants_remote {
-            let report = crate::run_power_flow_with_remote(
-                std::mem::take(&mut self.buses),
-                &self.lines,
-                &self.transformers,
-                &self.shunts,
-                crate::TapData {
-                    changers: &self.tap_changers,
-                    regulation: &self.regulation,
-                },
-                crate::RemoteControlData {
-                    machines: &self.machines,
-                },
-                crate::PowerFlowOptions {
-                    control_taps,
-                    control_remote_voltage,
-                    tap_max_shift: max_tap_shift,
-                    enforce_q_limits,
-                    distribute_slack: distribution,
-                    max_outer_iter: max_outer,
-                    // Already applied above, to the buses handed over here.
-                    init: PowerFlowInit::Flat,
-                    tol: self.tol,
-                    max_iter: self.max_iter,
-                    backend: self.backend,
-                    ..Default::default()
-                },
-            );
-            self.buses = report.buses;
-            self.outer = report.outer;
-            // The loops ran their own `PersistentSolver`, so this model's
-            // cached factorization describes a network that may no longer
-            // exist — a `PV → PQ` switch changes the pattern outright.
-            self.solver.reset();
-            self.sensitivity = None;
-            self.dc_solver = None;
-            report.islands
-        } else {
-            self.solver
-                .solve(&mut self.buses, &self.ybus, self.tol, self.max_iter)
-        };
-        self.islands = islands.clone();
-        for island in &islands {
-            match island.status {
-                IslandStatus::Converged
-                | IslandStatus::NoReferenceBus
-                | IslandStatus::AmbiguousReferenceBus => {}
-                IslandStatus::MaxIterationsReached => {
-                    return Err(PyRuntimeError::new_err(format!(
-                        "power flow did not converge within {} iterations (component with buses {:?})",
-                        self.max_iter, island.bus_indices
-                    )));
-                }
-                IslandStatus::Singular => {
-                    return Err(PyRuntimeError::new_err(format!(
-                        "Jacobian is singular (component with buses {:?})",
-                        island.bus_indices
-                    )));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// The flow at each terminal of a branch after the last `solve()`, by terminal
-    /// mRID: `(p, q, i)` in MW, Mvar and A, with `p` and `q` positive into the
-    /// branch, which is CIM's load sign. A dead bus's terminal has zero. Equipment
-    /// out of service has no entry, nor does a branch open at one end. Needs a
-    /// `from_cgmes(topology="bus_branch")` model not solved with `control_taps`,
-    /// which moves tap changers these flows would not see.
-    #[cfg(feature = "cgmes")]
-    fn terminal_flows(&self) -> PyResult<std::collections::HashMap<String, (f64, f64, f64)>> {
-        let Some((terminals, s_base_va)) = self.terminals.as_ref() else {
-            return Err(PyRuntimeError::new_err(
-                "terminal_flows needs a model from from_cgmes(topology=\"bus_branch\")",
-            ));
-        };
-        if self.islands.is_empty() {
-            return Err(PyRuntimeError::new_err("terminal_flows needs a solve()"));
-        }
-        if self.tap_moved {
-            return Err(PyRuntimeError::new_err(
-                "terminal_flows cannot follow solve(control_taps=True)",
-            ));
-        }
-        Ok(crate::security_analysis::terminal_flows(
-            terminals,
-            &self.buses,
-            &self.lines,
-            &self.transformers,
-            *s_base_va,
-        )
-        .into_iter()
-        .map(|(mrid, flow)| (mrid, (flow.p_mw, flow.q_mvar, flow.amps)))
-        .collect())
-    }
-
-    /// Each connected component's outcome in the last Newton `solve()`, as a
-    /// dict: `status` (`"converged"`, `"max_iterations"`, `"singular"`,
-    /// `"no_reference"`, `"ambiguous_reference"`), `buses`, `references` (its
-    /// slack buses) and `max_mismatch` (per-unit, `None` where nothing was
-    /// solved). `solve()` raises only for the two that did not converge; a
-    /// component with no reference or several is reported only here.
-    fn islands(&self, py: Python<'_>) -> PyResult<Vec<Py<pyo3::types::PyDict>>> {
-        self.islands
-            .iter()
-            .map(|island| {
-                let d = pyo3::types::PyDict::new(py);
-                d.set_item(
-                    "status",
-                    match island.status {
-                        IslandStatus::Converged => "converged",
-                        IslandStatus::MaxIterationsReached => "max_iterations",
-                        IslandStatus::Singular => "singular",
-                        IslandStatus::NoReferenceBus => "no_reference",
-                        IslandStatus::AmbiguousReferenceBus => "ambiguous_reference",
-                    },
-                )?;
-                d.set_item("buses", &island.bus_indices)?;
-                d.set_item("references", &island.slack_indices)?;
-                d.set_item("max_mismatch", island.max_mismatch)?;
-                Ok(d.unbind())
-            })
-            .collect()
-    }
-
-    /// Every transformer's tap position after the last solve, `None` where it
-    /// has no tap changer. Parallel to the branch order transformers appear in
-    /// — lines first, then transformers, so transformer `i` is flat branch
-    /// `n_lines + i`.
-    fn tap_positions(&self) -> Vec<Option<i32>> {
-        let moved = self
-            .outer
-            .as_ref()
-            .map(|o| &o.changers)
-            .filter(|c| !c.is_empty());
-        moved
-            .unwrap_or(&self.tap_changers)
-            .iter()
-            .map(|c| c.as_ref().map(|c| c.position))
-            .collect()
-    }
-
-    /// One entry per tap controller the last solve ran: the element id, the
-    /// transformer it acts on, the bus it holds, where it started, where it
-    /// finished, and how it finished.
-    ///
-    /// The outcome is a string: `"in_deadband"`, `"closest"` (the best position
-    /// the table offers, with the target still out of reach — common, since a
-    /// tap moves in finite steps), `"at_limit"` (it asked for a ratio or angle
-    /// the changer cannot produce), `"insensitive"` (it cannot move its own
-    /// controlled quantity), `"hunting"` (it reversed direction too often to be
-    /// converging), or `"unfinished"`.
-    fn tap_controllers<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> PyResult<Vec<pyo3::Bound<'py, pyo3::types::PyDict>>> {
-        use crate::outerloop::ControllerOutcome;
-        let Some(outer) = self.outer.as_ref() else {
-            return Ok(Vec::new());
-        };
-        outer
-            .taps
-            .iter()
-            .map(|c| {
-                let d = pyo3::types::PyDict::new(py);
-                d.set_item("id", c.id.clone())?;
-                d.set_item("transformer", c.transformer)?;
-                d.set_item("controlled_bus", c.controlled_bus)?;
-                d.set_item("initial_position", c.initial_position)?;
-                d.set_item("final_position", c.final_position)?;
-                d.set_item("steps_moved", c.steps_moved)?;
-                d.set_item("direction_changes", c.direction_changes)?;
-                d.set_item(
-                    "outcome",
-                    match c.outcome {
-                        ControllerOutcome::InDeadband => "in_deadband",
-                        ControllerOutcome::Closest => "closest",
-                        ControllerOutcome::AtLimit => "at_limit",
-                        ControllerOutcome::Insensitive => "insensitive",
-                        ControllerOutcome::Hunting => "hunting",
-                        ControllerOutcome::Unfinished => "unfinished",
-                    },
-                )?;
-                Ok(d)
-            })
-            .collect()
-    }
-
-    /// What each remotely-regulating machine reached, after a
-    /// `solve(control_remote_voltage=True)`.
-    ///
-    /// One dict per machine: `{machine, controller_bus, controlled_bus, target,
-    /// reached, setpoint, moves, outcome}`, where `outcome` is `"held"`,
-    /// `"insensitive"`, `"unfinished"` or `"at_reactive_limit"`. Empty unless
-    /// that option was set and the network has such a machine.
-    fn remote_voltage_control(&self, py: Python<'_>) -> PyResult<Vec<Py<pyo3::types::PyDict>>> {
-        let Some(outer) = self.outer.as_ref() else {
-            return Ok(Vec::new());
-        };
-        outer
-            .remote
-            .iter()
-            .map(|r| {
-                let d = pyo3::types::PyDict::new(py);
-                d.set_item("machine", r.machine.clone())?;
-                d.set_item("controller_bus", r.controller_bus)?;
-                d.set_item("controlled_bus", r.controlled_bus)?;
-                d.set_item("target", r.target)?;
-                d.set_item("reached", r.reached)?;
-                d.set_item("setpoint", r.setpoint)?;
-                d.set_item("moves", r.moves)?;
-                d.set_item(
-                    "outcome",
-                    match r.outcome {
-                        crate::outerloop::RemoteOutcome::Held => "held",
-                        crate::outerloop::RemoteOutcome::Insensitive => "insensitive",
-                        crate::outerloop::RemoteOutcome::Unfinished => "unfinished",
-                        crate::outerloop::RemoteOutcome::AtReactiveLimit => "at_reactive_limit",
-                    },
-                )?;
-                Ok(d.unbind())
-            })
-            .collect()
-    }
-
-    /// Traces one bus's Q-V curve: how much reactive support holding it at a
-    /// given voltage would take, and how much margin there is before no
-    /// setpoint is reachable.
-    ///
-    /// The minimum of the curve is the reactive margin. Returns
-    /// `{bus, base_voltage, already_controlled, status, points: [...], nose,
-    /// failed}`, where each point is `{voltage, q, iterations}` and `nose` is
-    /// `{voltage, q, margin_pu, refined}` or `None`.
-    ///
-    /// `status` is `"nose_found"`, `"nose_not_reached"` — the sweep stopped
-    /// while the curve was still falling, so the margin is a *lower bound* —
-    /// `"failed"`, or `"rejected"`.
-    ///
-    /// Complements `continuation`, which asks how much further the whole system
-    /// can be loaded. The two measure related but different things and are known
-    /// not to agree on which bus is weakest; the physics is gated in
-    /// `tests/qv_test.rs`, against a closed-form two-bus curve.
-    #[pyo3(signature = (bus, v_max = 1.10, v_min = 0.40, step = 0.01, refine = true,
-                        enforce_q_limits = false))]
-    #[allow(clippy::too_many_arguments)]
-    fn qv_curve(
-        &self,
-        py: Python<'_>,
-        bus: usize,
-        v_max: f64,
-        v_min: f64,
-        step: f64,
-        refine: bool,
-        enforce_q_limits: bool,
-    ) -> PyResult<Py<pyo3::types::PyDict>> {
-        use crate::qv::{QvOptions, QvStatus, qv_curve};
-
-        let curve = qv_curve(
-            &self.buses_template,
-            &self.lines,
-            &self.transformers,
-            &self.shunts,
-            bus,
-            QvOptions {
-                pf: crate::PowerFlowOptions {
-                    enforce_q_limits,
-                    tol: self.tol,
-                    max_iter: self.max_iter.max(60),
-                    backend: self.backend,
-                    ..Default::default()
-                },
-                v_max,
-                v_min,
-                step,
-                refine,
-            },
-        );
-        if let QvStatus::Rejected(why) = &curve.status {
-            return Err(PyValueError::new_err(format!("bus {bus}: {why:?}")));
-        }
-
-        let d = pyo3::types::PyDict::new(py);
-        d.set_item("bus", curve.bus)?;
-        d.set_item("base_voltage", curve.base_voltage)?;
-        d.set_item("already_controlled", curve.already_controlled)?;
-        d.set_item(
-            "status",
-            match curve.status {
-                QvStatus::NoseFound => "nose_found",
-                QvStatus::NoseNotReached => "nose_not_reached",
-                QvStatus::Failed => "failed",
-                QvStatus::Rejected(_) => "rejected",
-            },
-        )?;
-        let points: Vec<Py<pyo3::types::PyDict>> = curve
-            .points
-            .iter()
-            .map(|p| {
-                let e = pyo3::types::PyDict::new(py);
-                e.set_item("voltage", p.voltage)?;
-                e.set_item("q", p.q)?;
-                e.set_item("iterations", p.iterations)?;
-                Ok(e.unbind())
-            })
-            .collect::<PyResult<_>>()?;
-        d.set_item("points", points)?;
-        d.set_item("failed", curve.failed.clone())?;
-        match &curve.nose {
-            None => d.set_item("nose", py.None())?,
-            Some(n) => {
-                let e = pyo3::types::PyDict::new(py);
-                e.set_item("voltage", n.voltage)?;
-                e.set_item("q", n.q)?;
-                e.set_item("margin_pu", n.margin_pu)?;
-                e.set_item("refined", n.refined)?;
-                d.set_item("nose", e)?;
-            }
-        }
-        Ok(d.unbind())
-    }
-
-    /// Attributes each voltage-controlled bus's reactive power to the
-    /// individual machines holding it, at the last solved state.
-    ///
-    /// A `PV` bus has one reactive injection and the solver decides it; when
-    /// several machines hold that bus, nothing in the power flow says which one
-    /// is carrying it. This splits it — by explicit key where the document
-    /// states one, else in proportion to each machine's own reactive range,
-    /// else evenly — respecting each machine's own limits.
-    ///
-    /// **This changes no answer.** It is attribution after the fact. What it
-    /// adds is visibility: a bus can sit comfortably inside its *summed*
-    /// reactive limit while a machine at it is saturated and the others carry
-    /// it, which the bus-level clamp cannot show.
-    ///
-    /// Returns one dict per bus:
-    /// `{bus, required, attributed, unattributed, basis, machines: [...]}`,
-    /// each machine `{id, at_bus, q, q_min, q_max, at_limit, share}`, all
-    /// per-unit. `unattributed` is worth reading — see
-    /// `dispatch::BusDispatch::unattributed`.
-    ///
-    /// Empty for any model not loaded from CGMES's bus-branch view; no other
-    /// format states per-machine reactive capability.
-    fn machine_dispatch(&self, py: Python<'_>) -> PyResult<Vec<Py<pyo3::types::PyDict>>> {
-        let split = crate::dispatch::allocate(
-            &self.machines,
-            &self.nonregulating_q,
-            &self.buses,
-            &self.ybus,
-        );
-        split
-            .into_iter()
-            .map(|bd| {
-                let d = pyo3::types::PyDict::new(py);
-                d.set_item("bus", bd.bus)?;
-                d.set_item("required", bd.required)?;
-                d.set_item("attributed", bd.attributed)?;
-                d.set_item("unattributed", bd.unattributed)?;
-                d.set_item(
-                    "basis",
-                    match bd.basis {
-                        crate::dispatch::KeyBasis::Explicit => "explicit",
-                        crate::dispatch::KeyBasis::Capability => "capability",
-                        crate::dispatch::KeyBasis::Uniform => "uniform",
-                    },
-                )?;
-                let machines: Vec<Py<pyo3::types::PyDict>> = bd
-                    .machines
-                    .into_iter()
-                    .map(|m| {
-                        let e = pyo3::types::PyDict::new(py);
-                        e.set_item("id", m.id)?;
-                        e.set_item("at_bus", m.at_bus)?;
-                        e.set_item("q", m.q)?;
-                        e.set_item("q_min", m.q_min)?;
-                        e.set_item("q_max", m.q_max)?;
-                        e.set_item("at_limit", m.at_limit)?;
-                        e.set_item("share", m.share)?;
-                        Ok(e.unbind())
-                    })
-                    .collect::<PyResult<_>>()?;
-                d.set_item("machines", machines)?;
-                Ok(d.unbind())
-            })
-            .collect()
-    }
-
-    /// Buses switched `PV → PQ` on their reactive limit by the last solve, in
-    /// switch order. Empty unless `solve(enforce_q_limits=True)`.
-    fn q_limit_switches(&self) -> Vec<usize> {
-        self.outer
-            .as_ref()
-            .map(|o| o.q_limit_switches.clone())
-            .unwrap_or_default()
-    }
-
-    /// Per bus, how much its active schedule moved, per-unit. Empty unless
-    /// `solve(distribute_slack=True)` or `solve(slack_weights=...)`.
-    fn slack_shift(&self) -> Vec<f64> {
-        self.outer
-            .as_ref()
-            .and_then(|o| o.slack.as_ref())
-            .map(|s| s.shift.clone())
-            .unwrap_or_default()
-    }
-
-    /// Per outer loop, `(name, iterations, converged)` for the last solve.
-    /// Empty when no loop was configured.
-    fn outer_loops(&self) -> Vec<(String, usize, bool)> {
-        self.outer
-            .as_ref()
-            .and_then(|o| o.report.as_ref())
-            .map(|r| {
-                r.loops
-                    .iter()
-                    .map(|l| {
-                        (
-                            l.name.to_string(),
-                            l.iterations,
-                            l.status == crate::outerloop::OuterLoopStatus::Stable,
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    /// How many regulating tap controls the importer resolved. Zero for every
-    /// format but CGMES's bus-branch view.
-    #[getter]
-    fn tap_control_count(&self) -> usize {
-        self.regulation.len()
-    }
-
-    /// Discards cached symbolic factorization — call before the next
-    /// `solve()` if the topology (not just bus values) has changed since
-    /// this model was constructed or last reset. See
-    /// `solver::PersistentSolver::reset`'s doc comment.
-    ///
-    /// Also drops the cached DC sensitivity factorization, for the same
-    /// reason: it is built from the topology and would otherwise answer for
-    /// a network that no longer exists.
-    fn reset(&mut self) {
-        self.solver.reset();
-        self.sensitivity = None;
-        self.dc_solver = None;
-    }
-
-    /// Runs the DC (Bθ) solve. Reached through `solve()` when the model was
-    /// built with `method="dc"`; exposed directly so a model built for
-    /// Newton can take a DC reading without being rebuilt.
-    ///
-    /// Raises `RuntimeError` only if some island's reduced susceptance matrix
-    /// was singular. An island with no reference bus is *not* an error — its
-    /// buses are pinned to zero, the same non-error treatment `solve()` gives
-    /// a sourceless component.
-    ///
-    /// A model read by `from_matpower` solves MATPOWER's DC model: each bus's
-    /// shunt conductance is a constant load at 1 p.u. (`Gs` in `mpc.bus`), as
-    /// in `rundcpf`. Other models leave shunts out of DC entirely.
-    fn solve_dc(&mut self) -> PyResult<()> {
-        self.buses = self.buses_template.clone();
-        if self.dc_shunt_conductance_as_load {
-            for s in &self.shunts {
-                self.buses[s.at].p_spec -= s.y.re;
-            }
-        }
-        // Built from the template, whose reference buses every DC solve
-        // starts from.
-        let solver = self.dc_solver.get_or_insert_with(|| {
-            crate::linear::DcSolver::new(
-                &self.buses_template,
-                &self.lines,
-                &self.transformers,
-                self.dc_opts,
-            )
-        });
-        let solution = solver.solve(&mut self.buses);
-        let singular: Vec<&[usize]> = solution
-            .islands
-            .iter()
-            .filter(|i| i.status == DcIslandStatus::Singular)
-            .map(|i| i.bus_indices.as_slice())
-            .collect();
-        if !singular.is_empty() {
-            return Err(PyRuntimeError::new_err(format!(
-                "DC susceptance matrix is singular (component(s) with buses {singular:?})"
-            )));
-        }
-        self.dc_solution = Some(solution);
-        Ok(())
-    }
-
-    /// Runs the constant-admittance linearization (power-grid-model's
-    /// `CalculationMethod.linear`). Reached through `solve()` when the model
-    /// was built with `method="linear_impedance"`.
-    fn solve_linear_impedance(&mut self) -> PyResult<()> {
-        self.dc_solution = None;
-        self.buses = self.buses_template.clone();
-        let report = linear_power_flow(&mut self.buses, &self.ybus);
-        let singular: Vec<&[usize]> = report
-            .islands
-            .iter()
-            .filter(|i| i.status == LinearIslandStatus::Singular)
-            .map(|i| i.bus_indices.as_slice())
-            .collect();
-        if !singular.is_empty() {
-            return Err(PyRuntimeError::new_err(format!(
-                "linearized system is singular (component(s) with buses {singular:?})"
-            )));
-        }
-        Ok(())
-    }
-
-    /// Active power entering each branch at its `from` terminal, per-unit,
-    /// indexed by the flat branch index (lines first, then transformers).
-    ///
-    /// Only available after a DC solve — the other methods produce complex
-    /// flows, which `branch_flow::terminal_flow` computes from the solved
-    /// voltages rather than returning here.
-    fn branch_flow_p(&self) -> PyResult<Vec<f64>> {
-        Ok(self.require_dc()?.branch_p.clone())
-    }
-
-    /// Per-island `(bus_indices, slack_pickup)` from the last DC solve, with
-    /// pickup in per-unit. DC is lossless, so an island's pickup is exactly
-    /// the negation of everything else it contains.
-    fn dc_slack_pickup(&self) -> PyResult<Vec<(Vec<usize>, f64)>> {
-        Ok(self
-            .require_dc()?
-            .islands
-            .iter()
-            .map(|i| (i.bus_indices.clone(), i.slack_pickup))
-            .collect())
-    }
-
-    /// `max |Σ(flows out of bus) − P_bus|` over the last DC solve. Round-off
-    /// (~1e-15) on a healthy network; a large value means `B` was
-    /// ill-conditioned, most often from clamped zero-impedance branches.
-    fn dc_max_residual(&self) -> PyResult<f64> {
-        Ok(self.require_dc()?.max_residual)
-    }
-
-    /// `∂P_branch/∂P_bus` over every branch, for injection at `bus` with this
-    /// island's reference absorbing it. `None` if `bus` sits in an island
-    /// with no reference bus.
-    ///
-    /// Independent of `method`: the factors come from the topology, not from
-    /// any particular solve. The factorization behind them is built on first
-    /// use and reused until `reset()`.
-    fn ptdf_column(&mut self, bus: usize) -> PyResult<Option<Vec<f64>>> {
-        if bus >= self.buses.len() {
-            return Err(PyValueError::new_err(format!(
-                "bus {bus} is out of range (0..{})",
-                self.buses.len()
-            )));
-        }
-        Ok(self.require_sensitivity()?.ptdf_column(bus))
-    }
-
-    /// `∂P_branch/∂P_bus` over every bus, for one branch — one solve rather
-    /// than one per bus, since the reduced susceptance matrix is symmetric.
-    fn ptdf_row(&mut self, branch: usize) -> PyResult<Option<Vec<f64>>> {
-        self.check_branch(branch)?;
-        Ok(self.require_sensitivity()?.ptdf_row(branch))
-    }
-
-    /// The fraction of `branch`'s pre-outage flow that lands on each other
-    /// branch when it trips. `None` if the branch is radial — removing it
-    /// islands the network, so no redistribution factors exist.
-    fn lodf_column(&mut self, branch: usize) -> PyResult<Option<Vec<f64>>> {
-        self.check_branch(branch)?;
-        Ok(self.require_sensitivity()?.lodf_column(branch))
-    }
-
-    /// Whether removing `branch` would disconnect the network.
-    fn is_radial(&mut self, branch: usize) -> PyResult<bool> {
-        self.check_branch(branch)?;
-        Ok(self.require_sensitivity()?.is_radial(branch))
-    }
-
-    /// Branch flows after `branch` trips, given the flows before it did — the
-    /// N-1 screening primitive, one solve and no re-solve of the network.
-    ///
-    /// `base_flows` defaults to the last DC solve's own flows, so the common
-    /// case is `model.solve(); model.outage_flows(7)`. Pass an explicit vector
-    /// to screen a contingency against some other operating point.
-    ///
-    /// `None` if the branch is radial: removing it islands the network, so its
-    /// power has nowhere to redistribute to.
-    #[pyo3(signature = (branch, base_flows=None))]
-    fn outage_flows(
-        &mut self,
-        branch: usize,
-        base_flows: Option<Vec<f64>>,
-    ) -> PyResult<Option<Vec<f64>>> {
-        self.check_branch(branch)?;
-        let base = match base_flows {
-            Some(f) => f,
-            None => self.require_dc()?.branch_p.clone(),
-        };
-        let n = self.lines.len() + self.transformers.len();
-        if base.len() != n {
-            return Err(PyValueError::new_err(format!(
-                "base_flows has {} entries, expected one per branch ({n})",
-                base.len()
-            )));
-        }
-        Ok(self.require_sensitivity()?.outage_flows(&base, branch))
-    }
-
-    /// Every single-branch outage of `branches` at once, each on its own:
-    /// `(angles, flows, solved)`, the bus angles (radians) and the from-end
-    /// branch flows (per unit) after each outage, as read-only float64
-    /// buffers (`Float64Buffer`), one outage after another — `numpy.frombuffer(angles).reshape(
-    /// len(branches), -1)` reads them without a copy — and per outage whether
-    /// it has a post-outage state (a radial branch has none; its rows are
-    /// NaN). From the last DC solve, which must exist.
-    ///
-    /// `outage_flows` gives the same flows one outage at a time; this adds the
-    /// angles, from the same solve, and runs the outages in parallel on
-    /// `threads` workers (default: rayon's global thread count), one
-    /// triangular solve each against one factorization.
-    #[pyo3(signature = (branches, threads=None))]
-    fn dc_contingencies(
-        &mut self,
-        branches: Vec<usize>,
-        threads: Option<usize>,
-    ) -> PyResult<(Float64Buffer, Float64Buffer, Vec<bool>)> {
-        for &b in &branches {
-            self.check_branch(b)?;
-        }
-        let flows = self.require_dc()?.branch_p.clone();
-        let angles: Vec<f64> = self.buses.iter().map(|b| b.voltage_ang).collect();
-        if let Some(t) = threads
-            && self.dc_pool.as_ref().map(|(n, _)| *n) != Some(t.max(1))
-        {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(t.max(1))
-                .build()
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-            self.dc_pool = Some((t.max(1), pool));
-        }
-        self.require_sensitivity()?;
-        let sensitivity = self.sensitivity.as_ref().expect("just populated");
-        let run = || sensitivity.contingencies(&angles, &flows, &branches);
-        let out = match (threads, &self.dc_pool) {
-            (Some(_), Some((_, pool))) => pool.install(run),
-            _ => run(),
-        }
-        .expect("base vectors sized from this model");
-        Ok((
-            Float64Buffer::new(out.angles),
-            Float64Buffer::new(out.flows),
-            out.solved,
-        ))
-    }
-
-    /// Branch flows after **every** branch in `branches` trips at once — the
-    /// N-2/N-k generalization of `outage_flows`.
-    ///
-    /// Not obtainable by applying `outage_flows` repeatedly: each single-branch
-    /// factor was computed on the intact network, so chaining them ignores how
-    /// the outages interact. One `k × k` solve on top of `k` triangular solves
-    /// gives the exact answer.
-    ///
-    /// `None` if removing the whole set would disconnect the network (see
-    /// `is_breaking_set`), or if an index is repeated or out of range. An empty
-    /// set returns the base flows unchanged.
-    #[pyo3(signature = (branches, base_flows=None))]
-    fn multi_outage_flows(
-        &mut self,
-        branches: Vec<usize>,
-        base_flows: Option<Vec<f64>>,
-    ) -> PyResult<Option<Vec<f64>>> {
-        for &b in &branches {
-            self.check_branch(b)?;
-        }
-        let base = match base_flows {
-            Some(f) => f,
-            None => self.require_dc()?.branch_p.clone(),
-        };
-        let n = self.lines.len() + self.transformers.len();
-        if base.len() != n {
-            return Err(PyValueError::new_err(format!(
-                "base_flows has {} entries, expected one per branch ({n})",
-                base.len()
-            )));
-        }
-        Ok(self
-            .require_sensitivity()?
-            .multi_outage_flows(&base, &branches))
-    }
-
-    /// Runs an AC N-1/N-k contingency sweep: one entry in `contingencies` per
-    /// scenario, each a list of flat branch indices to take out of service.
-    ///
-    /// Returns a `ContingencyResult` per scenario, in order, which unpacks as
-    /// `(status, voltage_mag, voltage_ang)`. `status` is `"converged"`,
-    /// `"max_iterations"` or `"singular"` — a contingency that leaves an
-    /// unsolvable network is a screening result, not an error, so it does not
-    /// raise.
-    ///
-    /// The symbolic factorization is shared across every contingency that
-    /// leaves the network connected; those that sever it fall back to a full
-    /// rebuild, and their orphaned buses come back pinned to zero rather than
-    /// as a spurious singular solve.
-    ///
-    /// `start` as for `solve_batch`.
-    #[pyo3(signature = (contingencies, threads=None, start="linear"))]
-    fn solve_contingencies(
-        &mut self,
-        contingencies: Vec<Vec<usize>>,
-        threads: Option<usize>,
-        start: &str,
-    ) -> PyResult<Vec<ContingencyResult>> {
-        let (template, start) = self.batch_start(start)?;
-        let scenarios: Vec<Scenario> = contingencies
-            .into_iter()
-            .map(|branch_outages| Scenario {
-                bus_overrides: Vec::new(),
-                branch_outages,
-            })
-            .collect();
-        // The pool `solve_batch` keeps per thread count, so repeated sweeps
-        // never respawn workers.
-        let want = threads.unwrap_or_else(rayon::current_num_threads).max(1);
-        if self.batch.as_ref().map(|(n, _)| *n) != Some(want) {
-            let solver = BatchSolver::with_threads(self.backend, want)
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-            self.batch = Some((want, solver));
-        }
-        let (_, batch) = self.batch.as_mut().expect("just populated above");
-        batch.set_start(start);
-        let reports = batch
-            .solve_contingency_voltages(
-                &template,
-                &self.lines,
-                &self.transformers,
-                &self.shunts,
-                &scenarios,
-                self.tol,
-                self.max_iter,
-            )
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(reports
-            .into_iter()
-            .map(|r| ContingencyResult {
-                status: match r.stats.status {
-                    SolveStatus::Converged => "converged",
-                    SolveStatus::MaxIterationsReached => "max_iterations",
-                    SolveStatus::Singular => "singular",
-                },
-                iterations: r.stats.iterations(),
-                voltage_mag: r.voltage_mag,
-                voltage_ang: r.voltage_ang,
-            })
-            .collect())
-    }
-
-    /// Whether removing every branch in `branches` at once would disconnect the
-    /// network — the multi-branch analogue of `is_radial`.
-    fn is_breaking_set(&mut self, branches: Vec<usize>) -> PyResult<bool> {
-        for &b in &branches {
-            self.check_branch(b)?;
-        }
-        Ok(self.require_sensitivity()?.is_breaking_set(&branches))
-    }
-
-    /// Branch-flow response to an arbitrary per-bus injection pattern, in
-    /// per-unit. The primitive `ptdf_column` is a special case of; within
-    /// each island whatever does not sum to zero is absorbed at its
-    /// reference.
-    fn transfer_factors(&mut self, injections: Vec<f64>) -> PyResult<Vec<f64>> {
-        if injections.len() != self.buses.len() {
-            return Err(PyValueError::new_err(format!(
-                "injections has {} entries, expected one per bus ({})",
-                injections.len(),
-                self.buses.len()
-            )));
-        }
-        self.require_sensitivity()?
-            .transfer_factors(&injections)
-            .ok_or_else(|| PyRuntimeError::new_err("the reduced susceptance matrix is singular"))
-    }
-
-    /// Every retained switch: `(switch_id, label, kind, bus_from, bus_to,
-    /// open, branch_index)`.
-    ///
-    /// `switch_id` indexes the source topology's own switch list, so it is
-    /// stable across retention policies and is what `set_switch` takes.
-    /// `branch_index` is the flat branch index the switch occupies, which is
-    /// what `lodf_column`, `outage_flows` and a contingency scenario all want —
-    /// a switch is an ordinary branch to everything downstream.
-    ///
-    /// Empty unless the model was built with `topology="node_breaker"`.
-    #[cfg(feature = "cgmes")]
-    fn switches(&self) -> Vec<(usize, String, String, usize, usize, bool, usize)> {
-        let Some(net) = self.node_breaker.as_ref() else {
-            return Vec::new();
-        };
-        net.view
-            .retained()
-            .iter()
-            .enumerate()
-            .filter_map(|(n, r)| {
-                let branch = net.branch_of_retained(n)?;
-                let kind = net
-                    .switch_kind(r.switch)
-                    .map(|k| format!("{k:?}"))
-                    .unwrap_or_else(|| "Unknown".to_string());
-                Some((
-                    r.switch.0,
-                    net.switch_label(r.switch),
-                    kind,
-                    r.buses[0].0,
-                    r.buses[1].0,
-                    // The *current* position, read from the stamped branch —
-                    // `RetainedSwitch::open` is the state the view was built
-                    // with and does not follow `set_switch`.
-                    net.is_switch_open(r.switch).unwrap_or(r.open),
-                    branch,
-                ))
-            })
-            .collect()
-    }
-
-    /// Opens or closes a retained switch, rebuilding the admittance matrix.
-    ///
-    /// The Y-bus *values* change; its sparsity pattern does not, because an
-    /// open switch keeps its structural entries at zero. So the symbolic
-    /// factorization survives and only the Jacobian's cached admittances are
-    /// dropped — which is why this calls `invalidate_admittances` rather than
-    /// `reset`, and why a switching campaign costs one symbolic factorization
-    /// rather than one per state.
-    ///
-    /// Raises if the model is not node-breaker, or the switch was not retained
-    /// (or was degenerate — both ends already on one bus, so its position
-    /// cannot affect connectivity).
-    #[cfg(feature = "cgmes")]
-    fn set_switch(&mut self, switch: usize, open: bool) -> PyResult<()> {
-        let Some(net) = self.node_breaker.as_mut() else {
-            return Err(PyRuntimeError::new_err(
-                "this model is not node-breaker; build it with topology=\"node_breaker\"",
-            ));
-        };
-        if !net.set_switch_open(crate::topology::SwitchIdx(switch), open) {
-            return Err(PyValueError::new_err(format!(
-                "switch {switch} is not retained in this view, or is degenerate"
-            )));
-        }
-        self.transformers = net.transformers.clone();
-
-        let mut ybus = build_ybus(self.buses_template.len(), &self.lines, &self.transformers);
-        stamp_shunts(&mut ybus, &self.shunts);
-        self.ybus = ybus.finish();
-
-        // A full reset, not `invalidate_admittances`, and the distinction is
-        // subtle enough to be worth stating: the *Y-bus* pattern really is
-        // unchanged — an open switch keeps its structural entries at zero — but
-        // the *Jacobian* pattern need not be. Opening a switch can sever part
-        // of the network, `mark_unreferenced_islands` then pins those buses to
-        // `Slack`, and the unknown count changes with them. A caller that knows
-        // its switch cannot island anything may keep the factorization with
-        // `invalidate_admittances`; this binding cannot know that.
-        self.solver.reset();
-        self.sensitivity = None;
-        self.dc_solver = None;
-        self.dc_solution = None;
-        Ok(())
-    }
-
-    /// Active power entering each retained switch at its `from` terminal, in
-    /// per-unit, in `switches()` order.
-    ///
-    /// Uses the voltages from the last `solve()`.
-    #[cfg(feature = "cgmes")]
-    fn switch_flow_p(&self) -> PyResult<Vec<f64>> {
-        let Some(net) = self.node_breaker.as_ref() else {
-            return Err(PyRuntimeError::new_err(
-                "this model is not node-breaker; build it with topology=\"node_breaker\"",
-            ));
-        };
-        let v = crate::branch_flow::bus_voltages(&self.buses);
-        Ok(net
-            .switch_branches()
-            .into_iter()
-            .map(|(switch, _)| net.switch_flow(switch, &v).map(|(p, _)| p).unwrap_or(0.0))
-            .collect())
-    }
-
-    /// Total branch count (lines plus transformers) — the length of every
-    /// branch-indexed vector this class returns.
-    #[getter]
-    fn n_branches(&self) -> usize {
-        self.lines.len() + self.transformers.len()
-    }
-
-    /// Solves many injection scenarios over this model's topology in
-    /// parallel, returning one `BatchResult` per scenario **in scenario
-    /// order**. See `batch::BatchSolver`.
-    ///
-    /// `scenarios` is a list of per-scenario override lists, each entry a
-    /// `(bus_index, p_spec, q_spec)` triple in per-unit. Buses not mentioned
-    /// keep the model's own loaded values. `None` solves the scenarios
-    /// `set_scenarios` stored, which keeps their conversion out of the call.
-    ///
-    /// `start` is where every scenario starts: `"linear"` (default), a
-    /// linear solve of the scenario itself; or `"last"`, the voltages of the
-    /// last `solve()`, the solved base case of a sweep run from one operating
-    /// point.
-    ///
-    /// `threads` defaults to rayon's global thread count. The underlying
-    /// pool is cached per thread count, so repeated calls at one setting
-    /// never respawn workers.
-    ///
-    /// A scenario that fails to converge is reported via
-    /// `BatchResult.converged`, not raised — unlike `solve()`, which raises.
-    /// Divergent scenarios are expected in contingency and Monte Carlo
-    /// sweeps and must not abort the batch.
-    ///
-    /// **GIL:** this holds the GIL for the whole batch. `PowerFlowModel` is
-    /// `unsendable`, so `Python::allow_threads` (whose closure must be
-    /// `Send`) is unavailable. The rayon workers never touch Python, so this
-    /// is correct — it only blocks *other* Python threads meanwhile, which
-    /// is acceptable for the benchmark/analysis use this binding exists for.
-    #[pyo3(signature = (scenarios=None, threads=None, start="linear"))]
-    fn solve_batch(
-        &mut self,
-        scenarios: Option<Vec<Vec<(usize, f64, f64)>>>,
-        threads: Option<usize>,
-        start: &str,
-    ) -> PyResult<Vec<BatchResult>> {
-        match scenarios {
-            Some(scenarios) => {
-                let scenarios = overrides_to_scenarios(scenarios);
-                self.run_batch(&scenarios, threads, start)
-            }
-            None => {
-                let scenarios = std::mem::take(&mut self.stored_scenarios);
-                let result = self.run_batch(&scenarios, threads, start);
-                self.stored_scenarios = scenarios;
-                result
-            }
-        }
-    }
-
-    /// Stores scenarios, in `solve_batch`'s format, for later
-    /// `solve_batch()` calls without them.
-    fn set_scenarios(&mut self, scenarios: Vec<Vec<(usize, f64, f64)>>) {
-        self.stored_scenarios = overrides_to_scenarios(scenarios);
-    }
-
-    /// `solve_batch` for the common time-series/QSTS shape: each entry of
-    /// `scales` becomes one scenario with every bus's `p_spec`/`q_spec`
-    /// multiplied by that factor. Drives `scripts/bench/bench_batch.py`.
-    #[pyo3(signature = (scales, threads=None))]
-    fn solve_batch_scaled(
-        &mut self,
-        scales: Vec<f64>,
-        threads: Option<usize>,
-    ) -> PyResult<Vec<BatchResult>> {
-        let scenarios: Vec<Scenario> = scales
-            .into_iter()
-            .map(|f| uniform_load_scaling(&self.buses_template, f))
-            .collect();
-        self.run_batch(&scenarios, threads, "linear")
-    }
-
-    /// Workers the next `solve_batch` call would use with `threads=None`.
-    #[staticmethod]
-    fn default_threads() -> usize {
-        rayon::current_num_threads()
-    }
-
-    /// The Y-bus as `(rows, cols, g, b)` triplets, one entry per stored
-    /// nonzero, row-major with columns ascending within a row.
-    ///
-    /// Exists so an external reimplementation — `scripts/bench/jax_oracle.py`
-    /// — can consume the *exact* admittance matrix this solver uses rather
-    /// than rebuilding one from the same input file. Without that, a
-    /// disagreement between the two could equally be a model-conversion
-    /// difference (tap ratios, shunt stamping, switch merging) as a solver
-    /// difference, and the comparison would prove nothing.
-    fn ybus_triplets(&self) -> (Vec<usize>, Vec<usize>, Vec<f64>, Vec<f64>) {
-        let n = self.ybus.n();
-        let mut rows = Vec::new();
-        let mut cols = Vec::new();
-        let mut g = Vec::new();
-        let mut b = Vec::new();
-        for i in 0..n {
-            for &(j, y) in self.ybus.row(i) {
-                rows.push(i);
-                cols.push(j);
-                g.push(y.re);
-                b.push(y.im);
-            }
-        }
-        (rows, cols, g, b)
-    }
-
-    /// Per-bus `(bus_type, p_spec, q_spec)` in node order, where `bus_type`
-    /// is 0 = Slack, 1 = PV, 2 = PQ. Injections are net (generation minus
-    /// load) in per-unit, matching `types::Bus`.
-    ///
-    /// `u32` rather than `u8` deliberately: PyO3 maps `Vec<u8>` to Python
-    /// `bytes`, not a list of ints, which silently turns `np.asarray(kinds)`
-    /// into a 0-d array and makes every downstream mask wrong instead of
-    /// raising.
-    fn bus_spec(&self) -> (Vec<u32>, Vec<f64>, Vec<f64>) {
-        let mut kinds = Vec::with_capacity(self.buses_template.len());
-        let mut p = Vec::with_capacity(self.buses_template.len());
-        let mut q = Vec::with_capacity(self.buses_template.len());
-        for bus in &self.buses_template {
-            kinds.push(match bus.bus_type {
-                crate::types::BusType::Slack => 0u32,
-                crate::types::BusType::PV => 1,
-                crate::types::BusType::PQ => 2,
-            });
-            p.push(bus.p_spec);
-            q.push(bus.q_spec);
-        }
-        (kinds, p, q)
-    }
-
-    /// `(voltage_mag, voltage_ang)` after `network::linear_initial_guess`,
-    /// i.e. the exact state this model's Newton loop starts its first
-    /// iteration from. Lets the oracle begin from the same point rather than
-    /// a flat start, so a mismatch cannot be blamed on landing in a different
-    /// basin.
-    fn initial_guess(&self) -> (Vec<f64>, Vec<f64>) {
-        let mut buses = self.buses_template.clone();
-        linear_initial_guess(&mut buses, &self.ybus);
-        (
-            buses.iter().map(|b| b.voltage_mag).collect(),
-            buses.iter().map(|b| b.voltage_ang).collect(),
-        )
-    }
-
-    /// Number of voltage-dependent ZIP terms on each bus.
-    ///
-    /// The oracle models constant-power injections only. It calls this to
-    /// *assert* every bus is pure constant-power rather than silently
-    /// producing a wrong answer on a network where `effective_injection`
-    /// contributes voltage-dependent terms the oracle does not implement.
-    fn zip_term_counts(&self) -> Vec<usize> {
-        self.buses_template
-            .iter()
-            .map(|b| b.zip_terms.len())
-            .collect()
-    }
-
-    /// Per-bus voltage magnitude in per-unit, in node order — `None` before
-    /// the first `solve()` call.
-    fn voltage_mag(&self) -> Vec<f64> {
-        self.buses.iter().map(|b| b.voltage_mag).collect()
-    }
-
-    /// Per-bus voltage angle in radians, in node order.
-    fn voltage_ang(&self) -> Vec<f64> {
-        self.buses.iter().map(|b| b.voltage_ang).collect()
-    }
-
-    /// Per-bus voltage magnitude in kV (line-to-line), in node order —
-    /// `voltage_mag() * u_rated`, converted to the same unit CGMES's own
-    /// `SvVoltage.v` uses, so a caller comparing against a fixture's
-    /// published values doesn't need `u_rated` (not itself exposed) at all.
-    fn voltage_kv(&self) -> Vec<f64> {
-        self.buses
-            .iter()
-            .map(|b| b.voltage_mag * b.u_rated / 1e3)
-            .collect()
-    }
-}
-
-/// Not `#[pymethods]` — internal helpers, deliberately not exposed to Python.
-impl PowerFlowModel {
-    /// The last DC solve's result, or a `RuntimeError` naming what to call.
-    fn require_dc(&self) -> PyResult<&DcSolution> {
-        self.dc_solution.as_ref().ok_or_else(|| {
-            PyRuntimeError::new_err(
-                "no DC result available — build the model with method=\"dc\" and call solve(), \
-                 or call solve_dc() directly",
-            )
-        })
-    }
-
-    /// The sensitivity factors, building and caching them on first use.
-    ///
-    /// Deliberately independent of any solve: PTDF and LODF are properties of
-    /// the topology, so a model built for Newton can be asked for them
-    /// without running a DC solve first.
-    fn require_sensitivity(&mut self) -> PyResult<&DcSensitivity> {
-        if self.sensitivity.is_none() {
-            let branches = dc_branches(&self.lines, &self.transformers, self.dc_opts);
-            let n_branches = self.lines.len() + self.transformers.len();
-            self.sensitivity = Some(
-                DcSensitivity::new(&self.buses_template, &branches, n_branches).ok_or_else(
-                    || {
-                        PyRuntimeError::new_err(
-                            "the reduced susceptance matrix is singular, so no sensitivity \
-                             factors exist for this network",
-                        )
-                    },
-                )?,
-            );
-        }
-        Ok(self.sensitivity.as_ref().expect("just populated"))
-    }
-
-    fn check_branch(&self, branch: usize) -> PyResult<()> {
-        let n = self.lines.len() + self.transformers.len();
-        if branch >= n {
-            return Err(PyValueError::new_err(format!(
-                "branch {branch} is out of range (0..{n})"
-            )));
-        }
-        Ok(())
-    }
-
-    /// The template a batch starts from, and how, for `start`.
-    fn batch_start(&self, start: &str) -> PyResult<(Vec<Bus>, BatchStart)> {
-        match start {
-            "linear" => Ok((self.buses_template.clone(), BatchStart::Linear)),
-            "last" => {
-                let mut template = self.buses_template.clone();
-                for (t, b) in template.iter_mut().zip(&self.buses) {
-                    t.voltage_mag = b.voltage_mag;
-                    t.voltage_ang = b.voltage_ang;
-                }
-                Ok((template, BatchStart::Template))
-            }
-            other => Err(PyValueError::new_err(format!(
-                "unknown start {other:?}, expected 'linear' or 'last'"
-            ))),
-        }
-    }
-
-    fn run_batch(
-        &mut self,
-        scenarios: &[Scenario],
-        threads: Option<usize>,
-        start: &str,
-    ) -> PyResult<Vec<BatchResult>> {
-        let (template, start) = self.batch_start(start)?;
-        let want = threads.unwrap_or_else(rayon::current_num_threads).max(1);
-        if self.batch.as_ref().map(|(n, _)| *n) != Some(want) {
-            let solver = BatchSolver::with_threads(self.backend, want)
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-            self.batch = Some((want, solver));
-        }
-
-        // Disjoint field borrows: `batch` immutably, `buses_template`/`ybus`
-        // immutably. Nothing here needs `&mut self`.
-        let (_, batch) = self.batch.as_mut().expect("just populated above");
-        batch.set_start(start);
-        let reports = batch
-            .solve_voltages(&template, &self.ybus, scenarios, self.tol, self.max_iter)
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-
-        Ok(reports
-            .into_iter()
-            .map(|r| BatchResult {
-                voltage_mag: r.voltage_mag,
-                voltage_ang: r.voltage_ang,
-                iterations: r.stats.iterations(),
-                converged: r.stats.status == SolveStatus::Converged,
-                max_mismatch: r.stats.final_mismatch(),
-            })
-            .collect())
-    }
-}
-
 /// The extension module's Rust function name must match `pyproject.toml`'s
 /// `module-name = "gridoxide._gridoxide"` (its last dotted segment) — maturin
 /// links this as `PyInit__gridoxide`, loaded by `python/gridoxide/__init__.py`
-/// via `from ._gridoxide import PowerFlowModel`, not imported directly by
+/// via `from ._gridoxide import CompiledModel`, not imported directly by
 /// end users.
 /// State estimation over a PGM network and its sensors.
 ///
-/// Deliberately a separate class from `PowerFlowModel` rather than a method on
+/// Deliberately a separate class from `CompiledModel` rather than a method on
 /// it. The two solve different problems from different inputs: power flow is
 /// given injections and computes voltages, while state estimation is given
 /// noisy measurements and computes the most likely voltages. They do not even
 /// share an unknown count — state estimation has no PV buses, so every bus
 /// carries a magnitude.
 ///
-/// `unsendable` for the reason `PowerFlowModel` is: with `klu` or `pardiso`
+/// `unsendable` for the reason `CompiledModel` is: with `klu` or `pardiso`
 /// its persistent estimator holds a factorization through raw pointers, which
 /// are not `Send`, so without it the bindings do not compile with either
 /// backend.
@@ -2116,7 +218,7 @@ struct StateEstimationModel {
     options: crate::se::nr::SeOptions,
     report: Option<crate::se::nr::SeReport>,
     /// Keeps the symbolic factorization between `solve()` calls, the way
-    /// `PowerFlowModel` keeps `PersistentSolver`'s. The measurement set on a
+    /// `CompiledModel` keeps `PersistentSolver`'s. The measurement set on a
     /// model never changes structure — it is fixed at load — so the cache is
     /// valid for the model's whole life.
     estimator: crate::se::nr::PersistentEstimator,
@@ -2257,8 +359,8 @@ impl StateEstimationModel {
         )
     }
 
-    /// Loads a MATPOWER case (`.m`) by gridoxide's own reader, the one
-    /// `PowerFlowModel.from_matpower` uses, and places `measurements` on it.
+    /// Loads a MATPOWER case (`.m`) by gridoxide's own reader, and places
+    /// `measurements` on it.
     ///
     /// The network is the one MATPOWER's `runpf` solves, read directly: the
     /// reference bus is the angle reference, with its magnitude estimated, and
@@ -3522,7 +1624,7 @@ fn continuation(
 
 /// Runs an IEC 60909 short-circuit calculation over a PGM-format JSON file.
 ///
-/// Unlike `PowerFlowModel`, this is a plain function rather than a
+/// Unlike `CompiledModel`, this is a plain function rather than a
 /// construct-then-solve class: a short-circuit calculation is a single direct
 /// solve with nothing worth caching between calls — no factorization is reused,
 /// because the fault boundary conditions change the matrix itself.
@@ -4008,7 +2110,7 @@ struct DcOpfResult {
 ///
 /// `dc_approximation` is `"ignore_g"` (default here, `b = x/(r²+x²)`) or
 /// `"ignore_r"` (`b = 1/x`). Note the default is the opposite of
-/// `PowerFlowModel.from_pgm_json`'s, and deliberately so: each matches what
+/// `Model.compile`'s, and deliberately so: each matches what
 /// its own domain's reference implementations compute. `"ignore_g"` is what
 /// PowerModels builds its DC model from, and what pglib-opf's published
 /// objectives were produced with, while `b = 1/x` is what MATPOWER's
@@ -4523,11 +2625,11 @@ impl OptimalPowerFlowModel {
 }
 
 /// Batched power flows on an NVIDIA GPU: a session for one
-/// `PowerFlowModel`'s network. See `gridoxide::gpu::GpuBatchSolver`.
+/// `CompiledModel`'s network. See `gridoxide::gpu::GpuBatchSolver`.
 ///
 /// `GpuBatchSolver(model, capacity=1024, reuse_below=None, cpu_handoff=None,
-/// chord_steps=0, chord_below=0.5)`
-/// takes what it needs from `model` once: its network, `tol` and `max_iter`,
+/// chord_steps=0, chord_below=0.5, tol=1e-6, max_iter=20)`
+/// takes what it needs from `model` once: its network,
 /// and the voltages of its last `solve()`, which every scenario starts from
 /// (`solve_batch`'s `start="last"`; the CPU's `"linear"`, a linear solve per
 /// scenario, has no device counterpart). Later changes to the model do not
@@ -4663,27 +2765,30 @@ impl GpuBatchSolver {
 #[pymethods]
 impl GpuBatchSolver {
     #[new]
-    #[pyo3(signature = (model, capacity=1024, reuse_below=None, cpu_handoff=None, chord_steps=0, chord_below=0.5))]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (model, capacity=1024, reuse_below=None, cpu_handoff=None, chord_steps=0, chord_below=0.5, tol=1e-6, max_iter=20))]
     fn new(
-        model: PyRef<'_, PowerFlowModel>,
+        model: PyRef<'_, compiled::CompiledModel>,
         capacity: usize,
         reuse_below: Option<f64>,
         cpu_handoff: Option<usize>,
         chord_steps: usize,
         chord_below: f64,
+        tol: f64,
+        max_iter: usize,
     ) -> PyResult<Self> {
         let (template, _) = model.batch_start("last")?;
         let session = crate::gpu::GpuBatchSolver::with_branches(
             &template,
-            &model.lines,
-            &model.transformers,
-            &model.shunts,
+            &model.network.lines,
+            &model.network.transformers,
+            &model.network.shunts,
             capacity,
         )
         .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         let opts = crate::gpu::BatchOptions {
-            tol: model.tol,
-            max_iter: model.max_iter,
+            tol,
+            max_iter,
             reuse_below,
             cpu_handoff,
             chord_steps,
@@ -4696,9 +2801,9 @@ impl GpuBatchSolver {
             session,
             opts,
             template,
-            lines: model.lines.clone(),
-            transformers: model.transformers.clone(),
-            shunts: model.shunts.clone(),
+            lines: model.network.lines.clone(),
+            transformers: model.network.transformers.clone(),
+            shunts: model.network.shunts.clone(),
             cpu,
             stored_scenarios: Vec::new(),
             last_vm: Vec::new(),
@@ -4712,7 +2817,7 @@ impl GpuBatchSolver {
         self.session.capacity()
     }
 
-    /// As `PowerFlowModel.solve_batch`, on the device: `scenarios` in its
+    /// As `CompiledModel.solve_batch`, on the device: `scenarios` in its
     /// format, one `BatchResult` per scenario in order. `None` solves the
     /// scenarios `set_scenarios` stored, which keeps their conversion out of
     /// the call. A scenario that does not converge is reported, not raised.
@@ -4779,11 +2884,11 @@ impl GpuBatchSolver {
     #[pyo3(signature = (model, start="last"))]
     fn solve_single(
         &mut self,
-        model: PyRef<'_, PowerFlowModel>,
+        model: PyRef<'_, compiled::CompiledModel>,
         start: &str,
     ) -> PyResult<BatchResult> {
         let (mut buses, how) = if start == "flat" {
-            (model.buses_template.clone(), BatchStart::Template)
+            (model.start.clone(), BatchStart::Template)
         } else {
             model.batch_start(start)?
         };
@@ -4803,12 +2908,12 @@ impl GpuBatchSolver {
         })
     }
 
-    /// As `PowerFlowModel.solve_contingencies`, on the device: one list of
+    /// As `CompiledModel.solve_contingencies`, on the device: one list of
     /// flat branch indices per contingency, one `ContingencyResult` per
     /// contingency in order. `status` is `"converged"`, `"max_iterations"` or
     /// `"diverged"` (a non-finite or exploding mismatch). A contingency that
     /// splits the network has another sparsity pattern than the batch's and
-    /// is solved on the CPU, as `PowerFlowModel.solve_contingencies` solves
+    /// is solved on the CPU, as `CompiledModel.solve_contingencies` solves
     /// it, with the CPU's statuses.
     fn solve_contingencies(
         &mut self,
@@ -4882,11 +2987,11 @@ impl GpuBatchSolver {
 }
 
 /// DC N-1 and DC sweeps on an NVIDIA GPU: a session for one
-/// `PowerFlowModel`'s DC network. See `gridoxide::gpu::GpuDcSolver`.
+/// `CompiledModel`'s DC network. See `gridoxide::gpu::GpuDcSolver`.
 ///
 /// `GpuDcSolver(model, capacity=1024)` takes the model's DC network once:
 /// its branches, DC options, reference buses and injections (shunt
-/// conductance as load where the model's DC solve takes it so). Later
+/// conductance as load, as in the model's DC solve). Later
 /// changes to the model do not reach it. The session keeps cuDSS's
 /// factorization of the reduced susceptance matrix and the device buffers
 /// for `capacity` outages at a time.
@@ -4895,8 +3000,7 @@ impl GpuBatchSolver {
 struct GpuDcSolver {
     session: crate::gpu::GpuDcSolver,
     buses: Vec<Bus>,
-    /// Per bus, the shunt conductance `buses` takes as load (zero unless
-    /// the model's DC solve does), which a sweep's overrides keep.
+    /// Per bus, the shunt conductance `buses` takes as load , which a sweep's overrides keep.
     shunt_load: Vec<f64>,
     n_branches: usize,
     /// What `set_scenarios` stored, for `solve_sweep()`.
@@ -4904,17 +3008,15 @@ struct GpuDcSolver {
 }
 
 /// The buses of `model`'s DC solve, and per bus the shunt conductance they
-/// take as load (zero unless that solve does).
+/// take as load.
 #[cfg(feature = "gpu")]
-fn dc_buses(model: &PowerFlowModel) -> (Vec<Bus>, Vec<f64>) {
-    let mut buses = model.buses_template.clone();
+fn dc_buses(model: &compiled::CompiledModel) -> (Vec<Bus>, Vec<f64>) {
+    let mut buses = model.network.buses.clone();
     let mut shunt_load = vec![0.0; buses.len()];
-    if model.dc_shunt_conductance_as_load {
-        for s in &model.shunts {
-            buses[s.at].p_spec -= s.y.re;
-            shunt_load[s.at] += s.y.re;
-        }
+    for s in &model.network.shunts {
+        shunt_load[s.at] += s.y.re;
     }
+    crate::linear::shunts_as_load(&mut buses, &model.network.shunts);
     (buses, shunt_load)
 }
 
@@ -4923,12 +3025,12 @@ fn dc_buses(model: &PowerFlowModel) -> (Vec<Bus>, Vec<f64>) {
 impl GpuDcSolver {
     #[new]
     #[pyo3(signature = (model, capacity=1024))]
-    fn new(model: PyRef<'_, PowerFlowModel>, capacity: usize) -> PyResult<Self> {
+    fn new(model: PyRef<'_, compiled::CompiledModel>, capacity: usize) -> PyResult<Self> {
         let (buses, shunt_load) = dc_buses(&model);
         let session = crate::gpu::GpuDcSolver::new(
-            &model.buses_template,
-            &model.lines,
-            &model.transformers,
+            &model.network.buses,
+            &model.network.lines,
+            &model.network.transformers,
             model.dc_opts,
             capacity,
         )
@@ -4937,7 +3039,7 @@ impl GpuDcSolver {
             session,
             buses,
             shunt_load,
-            n_branches: model.lines.len() + model.transformers.len(),
+            n_branches: model.network.lines.len() + model.network.transformers.len(),
             stored_scenarios: Vec::new(),
         })
     }
@@ -4950,7 +3052,7 @@ impl GpuDcSolver {
 
     /// The base case's DC power flow (on the CPU), then every single-branch
     /// outage of `branches` on the device: `(angles, flows, solved)` as
-    /// `PowerFlowModel.dc_contingencies` returns them, read-only float64
+    /// `CompiledModel.dc_contingencies` returns them, read-only float64
     /// buffers of every outage's bus angles (radians) and from-end branch
     /// flows (per unit), one outage after another, and per outage whether it
     /// has a post-outage state (a radial branch has none; its rows are NaN).
@@ -4978,13 +3080,13 @@ impl GpuDcSolver {
     /// A single DC power flow of `model` as it is now, which must be the
     /// session's network, its reduced solve on the device:
     /// `(voltage_ang, branch_flow_p, slack_pickup)`,
-    /// as `solve_dc()` then `voltage_ang()`, `branch_flow_p()` and
+    /// as `solve(method="dc")` then `voltage_ang()`, `branch_flow_p()` and
     /// `dc_slack_pickup()` give them (pickups without their bus lists).
     /// Raises `RuntimeError` if an island's matrix is singular, as
-    /// `solve_dc()` does.
+    /// `solve(method="dc")` does.
     fn solve_single(
         &mut self,
-        model: PyRef<'_, PowerFlowModel>,
+        model: PyRef<'_, compiled::CompiledModel>,
     ) -> PyResult<(Vec<f64>, Vec<f64>, Vec<f64>)> {
         let (mut buses, _) = dc_buses(&model);
         if buses.len() != self.buses.len() {
@@ -5235,7 +3337,7 @@ fn _gridoxide(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<model::PyPowerFlow>()?;
     #[cfg(feature = "opf")]
     m.add_class::<model::PyOptimalPowerFlow>()?;
-    m.add_class::<PowerFlowModel>()?;
+    m.add_class::<compiled::CompiledModel>()?;
     #[cfg(feature = "cgmes")]
     {
         m.add_class::<PySecurityAnalysis>()?;

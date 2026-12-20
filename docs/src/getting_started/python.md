@@ -11,35 +11,70 @@ Prebuilt wheels are published for Linux (x86_64), Windows, and macOS (arm64).
 ```python
 import gridoxide
 
-model = gridoxide.PowerFlowModel.from_pgm_json("grid.json", backend="klu_native")
-model.solve()
-print(model.voltage_mag())  # per-unit magnitude, one entry per node
-print(model.voltage_ang())  # angle in radians, one entry per node
+model = gridoxide.Model.load("grid.json")
+result = model.power_flow()
+print(result.v_pu)    # node id to voltage, per unit
+print(result.angle)   # node id to angle, degrees
 ```
 
 Grids are loaded from [power-grid-model (PGM)](https://github.com/PowerGridModel/power-grid-model)
-JSON input files. `python/README.md` in the repository is the package's own PyPI landing page and
-carries a full worked example of that input format.
+JSON input files, MATPOWER cases and CGMES profiles. `python/README.md` in the repository is the
+package's own PyPI landing page and carries a full worked example of the PGM format.
 
 ## One grid, several analyses
 
-`gridoxide.Model` loads a grid once, from a MATPOWER case, a PGM JSON file or a directory of CGMES profiles, to be changed by the ids of
-its equipment and analysed again: see [The Model](./model.md). The classes below each read a file for
-one kind of analysis, and work by index and in per unit.
+`gridoxide.Model` loads a grid once, to be changed by the ids of its equipment and analysed again: see
+[The Model](./model.md). For many runs on one grid, `model.compile()` makes a `CompiledModel`, below.
+State estimation, short circuits, continuation, AC sensitivities and dynamics each still read a file of
+their own.
 
-## API
+## `CompiledModel`: many runs on one grid
 
-- `PowerFlowModel.from_pgm_json(path, backend="scalar", tol=1e-6, max_iter=20, s_base_va=1e6,
-  freq_hz=50.0, method="newton_raphson", dc_approximation="ignore_r")` — loads a PGM JSON file and
-  builds the Y-bus admittance matrix.
-- `model.n_nodes` / `model.n_branches` — bus count (including one virtual slack bus per active
-  `source`) and branch count (lines first, then transformers — the index every branch-keyed vector
-  below uses).
-- `model.solve()` — runs whichever `method` the model was built with; raises `RuntimeError` if it
-  doesn't converge within `max_iter` iterations, or if a direct method's matrix is singular.
-- `model.reset()` — discards the cached symbolic factorization; call before the next `solve()` if
-  the topology has changed.
-- `model.voltage_mag()` / `model.voltage_ang()` — per-bus results in node order.
+A `CompiledModel` is the model as the solvers take it: buses and branches by index, values per unit on
+`base_mva` and on each bus's base voltage.
+
+```python
+model = gridoxide.Model.load("case14.m")
+grid = model.compile()
+grid.solve()
+voltage = dict(zip(grid.bus_ids(), grid.voltage_mag()))
+```
+
+It is a snapshot. A later change to the model does not reach it, and nothing done with it changes the
+model. To analyse a changed model, compile it again.
+
+- `model.compile(backend="klu_native", retain=None, dc_approximation="ignore_r")` — `backend` is one of
+  those [below](#backends-available-from-python), `retain` is for [switches](#switches), and
+  `dc_approximation` for [linear methods](#linear-methods).
+- `grid.n_buses`, `grid.n_branches`, `grid.base_mva`. A bus is a node, or several joined by closed
+  switches. After those come the star points of three-winding transformers, and a bus behind the
+  impedance of each external grid that has one.
+- `grid.bus_ids()` and `grid.branch_ids()` name what each index is of, and `grid.bus_of(node)` is the
+  index of a node, `None` for one out of service.
+- `grid.solve(method="newton_raphson", tol=1e-6, max_iter=20, init="linear_impedance", ...)` raises
+  `RuntimeError` if it does not converge, or if the matrix of a direct method is singular. The controls
+  `enforce_q_limits`, `control_taps`, `distribute_slack` and `slack_weights` are
+  [outer loops](../powerflow/outer_loops.md).
+- `grid.voltage_mag()`, `grid.voltage_ang()` and `grid.voltage_kv()`: per unit, radians and kV, by bus.
+- `grid.branch_flow_p()`: active power into each branch at its `from` end, per unit, by branch.
+
+### Reusing the factorization
+
+Each solve starts afresh, but keeps the symbolic factorization of the one before, as described in
+[Backends and Factorization Reuse](../solvers/backends.md), so only the first pays for it. `reset()`
+drops what is kept, which is of use to time a first solve again.
+
+Many scenarios of injections are one call, in parallel:
+
+```python
+bus = grid.bus_of("bus 9")
+results = grid.solve_batch([[(bus, -0.1 * k, 0.0)] for k in range(10)])   # (bus, p, q), per unit
+print([r.converged for r in results], results[0].voltage_mag)
+```
+
+- `grid.solve_batch(scenarios, threads=None, start="linear", tol=1e-6, max_iter=20)`: what a scenario
+  does not name keeps its value. `start="last"` starts each from the last `solve()`.
+- `grid.solve_batch_scaled(scales)`: one scenario per factor on every injection.
 
 ### Linear methods
 
@@ -50,53 +85,129 @@ spellings of one — see [DC (Bθ) Power Flow](../powerflow/dc.md) and
 [The Constant-Admittance Linearization](../powerflow/linear_impedance.md).
 
 ```python
-model = gridoxide.PowerFlowModel.from_pgm_json("grid.json", method="dc")
-model.solve()
-flows = model.branch_flow_p()          # per-unit, at each branch's from terminal
-pickup = model.dc_slack_pickup()       # [(bus_indices, p_pu)] per island
+grid.solve("dc")
+flows = grid.branch_flow_p()          # per unit, at each branch's `from` end
+pickup = grid.dc_slack_pickup()       # [(buses, p)] per connected part
 ```
 
-- `model.solve_dc()` — runs a DC solve on a model built for any method, so a Newton model can take
-  a DC reading without being rebuilt.
-- `model.branch_flow_p()` — per-branch active flow, per-unit. DC only; the other methods produce
-  complex flows, computed from the solved voltages.
-- `model.dc_slack_pickup()` / `model.dc_max_residual()` — per-island reference supply, and the
+- `grid.dc_slack_pickup()` / `grid.dc_max_residual()` — per-island reference supply, and the
   solve's residual (round-off on a healthy network; large means `B` was ill-conditioned).
 - `dc_approximation` is `"ignore_r"` (default, `b = 1/x`, what every other tool computes) or
   `"ignore_g"` (`b = x/(r²+x²)`, the exact coefficient). They differ only where `r/x` varies across
-  the network — a uniform ratio makes the difference a pure rescaling of the angles.
+  the network — a uniform ratio makes the difference a pure rescaling of the angles. It is given to
+  `compile()`, as the sensitivity factors depend on it too.
 
 ### DC sensitivity factors (PTDF and LODF)
 
 PTDF and LODF are properties of the topology, not of an operating point, so these need no `solve()`
-first. The factorization behind them is built on first use and reused until `reset()`.
+first. The factorization behind them is built on first use and kept.
 
 ```python
-model = gridoxide.PowerFlowModel.from_pgm_json("grid.json")
-overloaded = model.ptdf_row(branch=12)         # sensitivity to every bus, one solve
-if not model.is_radial(7):
-    redistribution = model.lodf_column(7)      # who picks up branch 7's flow if it trips
+to_every_bus = grid.ptdf_row(branch=12)       # one solve
+if not grid.is_radial(7):
+    redistribution = grid.lodf_column(7)      # who picks up branch 7's flow if it trips
 ```
 
-- `model.ptdf_column(bus)` — `∂P_branch/∂P_bus` over every branch. `None` if the bus is in an
+- `grid.ptdf_column(bus)` — `∂P_branch/∂P_bus` over every branch. `None` if the bus is in an
   island with no reference.
-- `model.ptdf_row(branch)` — the same factors over every bus, in **one** solve rather than one per
+- `grid.ptdf_row(branch)` — the same factors over every bus, in **one** solve rather than one per
   bus (the reduced susceptance matrix is symmetric).
-- `model.lodf_column(branch)` — the fraction of that branch's flow each other branch picks up when
+- `grid.lodf_column(branch)` — the fraction of that branch's flow each other branch picks up when
   it trips. `None` if the branch is radial.
-- `model.is_radial(branch)` — whether removing it would disconnect the network, in which case no
+- `grid.is_radial(branch)` — whether removing it would disconnect the network, in which case no
   redistribution factors exist.
-- `model.transfer_factors(injections)` — branch-flow response to an arbitrary per-bus injection
+- `grid.transfer_factors(injections)` — branch-flow response to an arbitrary per-bus injection
   pattern; the primitive the others are special cases of.
-- `model.outage_flows(branch, base_flows=None)` — the N-1 primitive: flows *after* that branch
-  trips, one solve and no re-solve of the network. Defaults to the last DC solve's own flows, so
-  the usual call is `model.solve(); model.outage_flows(7)`.
-- `model.multi_outage_flows(branches, base_flows=None)` — N-2 and N-k, for a whole set tripping at
+- `grid.outage_flows(branch, base_flows=None)` — the N-1 primitive: flows *after* that branch
+  trips, one solve and no re-solve of the network. Defaults to the last solve's own flows, which then
+  has to be a DC one: `grid.solve("dc"); grid.outage_flows(7)`.
+- `grid.dc_contingencies(branches)` — the flows and angles of many such outages at once, in parallel.
+- `grid.multi_outage_flows(branches, base_flows=None)` — N-2 and N-k, for a whole set tripping at
   once. **Not** the same as calling `outage_flows` repeatedly: each single-branch factor was
   computed on the intact network, so chaining them ignores how the outages interact.
-- `model.is_breaking_set(branches)` — whether removing the whole set would disconnect the network.
+- `grid.is_breaking_set(branches)` — whether removing the whole set would disconnect the network.
   Two individually non-radial lines can be jointly breaking, which is exactly what single-branch
   screening misses.
+
+There is deliberately no dense-matrix accessor here: a full PTDF on `case9241pegase` is 1.19 GB and
+a full LODF 2.06 GB. The Rust API offers them (`ptdf_dense`/`lodf_dense`) with those numbers in
+their doc comments.
+
+### AC contingency screening
+
+For the full nonlinear answer rather than the DC approximation:
+
+```python
+results = grid.solve_contingencies([[b] for b in range(grid.n_branches)])
+for id, (status, vm, va) in zip(grid.branch_ids(), results):
+    if status != "converged" or min(vm) < 0.9:
+        print(f"outage of {id}: {status}, min |V| = {min(vm):.3f}")
+```
+
+- `grid.solve_contingencies(contingencies, threads=None, start="linear", tol=1e-6, max_iter=20)` — one
+  entry per scenario, each a list of branches to take out. Returns a `ContingencyResult` per
+  scenario, in order, which unpacks as `(status, voltage_mag, voltage_ang)` and also has
+  `iterations`. `status` is `"converged"`, `"max_iterations"` or `"singular"`; a contingency that
+  leaves an unsolvable network is a screening *result*, so it does not raise. `start="last"` starts
+  every outage from the last `solve()`, the solved base case.
+
+An outage that keeps the network connected is applied in place: each worker takes the outaged
+branches off its copy of the intact Y-bus, updates only the Jacobian entries they touch, solves,
+and restores both, so the symbolic factorization and the Jacobian's pattern are shared across the
+whole sweep, and kept between calls. Contingencies that sever the network fall back to a full
+rebuild, and their orphaned buses come back pinned to zero rather than as a spurious singular
+solve.
+
+A contingency may also lose a shunt, a generator, a load or a converter. That is a change of the model:
+
+```python
+outage = model.copy()
+outage.generators["gen 2"].in_service = False
+outage.power_flow(enforce_q_limits=True)
+```
+
+### Switches
+
+Closed switches make the nodes they join one bus. Those named in `retain` stay branches instead, of a
+very small reactance, so each has a flow and can be opened and closed:
+
+```python
+model = gridoxide.Model.load("cgmes_folder")
+grid = model.compile(retain=model.switches)      # or a list of ids
+grid.solve()
+flows = grid.branch_flow_p()
+for id, branch, is_open in grid.switches():
+    print(id, "open" if is_open else "closed", flows[branch])
+
+grid.set_switch(id, open=True)                   # in this compiled model only
+grid.solve()
+```
+
+Each one retained adds up to one bus. On SmallGrid, retaining none gives 167 buses and retaining all
+gives 1,369, so keep only those you intend to operate. A switch whose two ends are one bus all the same,
+by way of others that are merged, is no branch, as its position has no influence.
+
+**A switch is an ordinary branch to everything else.** Its `branch` index works with `lodf_column`,
+`outage_flows` and `solve_contingencies`, so a bus split is just a branch outage. See
+[Node-Breaker Topology](../cgmes/node_breaker.md) for what that costs in accuracy.
+
+### Whether every component solved
+
+`solve()` raises only for a component that did not converge. One with no angle reference, or
+several, is not a failure of Newton's and raises nothing; `grid.islands()` reports each component
+of the last solve as a dict of `status` (`"converged"`, `"max_iterations"`, `"singular"`,
+`"no_reference"`, `"ambiguous_reference"`), `buses`, `references` and `max_mismatch` (per-unit, `None`
+where nothing was solved).
+
+### More of it
+
+- `grid.qv_curve(bus)` — the [Q-V curve](../powerflow/qv.md) of a bus.
+- `grid.machine_dispatch()` — the reactive power of each machine, where several hold one bus
+  ([Reactive Limits](../powerflow/q_limits.md)).
+- `grid.outer_loops()`, `q_limit_switches()`, `slack_shift()`, `tap_controllers()`, `tap_positions()` and
+  `remote_voltage_control()` — what the controls of the last solve did.
+
+## Analyses that read a file
 
 ### AC sensitivity
 
@@ -176,7 +287,7 @@ for b in result.binding:
   cross-checked against each other, so this picks a dependency rather than an answer — see
   [Optimal Power Flow](../opf/index.md#why-keep-both).
 - `dc_approximation` defaults to `"ignore_g"` (`b = x/(r²+x²)`), the *opposite* of
-  `PowerFlowModel.from_pgm_json`'s default and deliberately so — each matches what its own
+  `Model.compile`'s default and deliberately so — each matches what its own
   field's reference tools compute. The choice moves which branch binds, so it is not cosmetic;
   see [Optimal Power Flow](../opf/index.md#which-susceptance--and-why-it-is-not-a-detail).
 - `result.objective` — total cost, $/h.
@@ -258,149 +369,11 @@ for node in result.nodes:
 - `result.faults` — per fault: `i_f`, `i_f_angle`, per phase.
 - `result.sources` — each source's contribution, `i` and `i_angle`.
 
-### Contingencies of any equipment
-
-`solve_contingencies` trips branches, sharing a factorization across a sweep. A contingency of a CGMES
-model may also lose a shunt, a machine, a load or an HVDC converter or line, and
-`with_out_of_service` takes any of them, N-k included, by mRID:
-
-```python
-model = gridoxide.PowerFlowModel.from_cgmes(paths)
-for equipment in contingencies:          # lists of mRIDs
-    outage = model.with_out_of_service(equipment)   # raises ValueError for an unknown mRID
-    outage.solve(enforce_q_limits=True)  # raises RuntimeError if it does not converge
-```
-
-Each outage is converted afresh from the profiles, decoded once, and `model` is left as it was. A part
-of the network the outage cuts off from its angle reference shows as `"no_reference"` in `islands()`.
-
 ### Security analysis
 
 `gridoxide.security_analysis(profiles, co_files)` solves a model's base case and each contingency of its CO files,
 holds each terminal's current against its limits and writes a SAR: see
 [Security Analysis and the SAR](../cgmes/security_analysis.md).
-
-### Flows at the terminals
-
-`model.terminal_flows()` gives each branch terminal's flow after a `solve()`, keyed by its mRID, as
-`(p, q, i)` in MW, Mvar and A, with `p` and `q` positive into the branch, which is CIM's load sign. It
-is what a limit in the model can be held against. Equipment out of service has no entry, and it needs a
-`from_cgmes(topology="bus_branch")` model not solved with `control_taps`, which moves tap changers these
-flows would not see.
-
-### Whether every component solved
-
-`solve()` raises only for a component that did not converge. One with no angle reference, or
-several, is not a failure of Newton's and raises nothing; `model.islands()` reports each component
-of the last solve as a dict of `status` (`"converged"`, `"max_iterations"`, `"singular"`,
-`"no_reference"`, `"ambiguous_reference"`), `buses`, `references` and `max_mismatch` (per-unit, `None`
-where nothing was solved).
-
-### Node-breaker topology and switches
-
-CGMES models carry their substation switching arrangement; `topology="node_breaker"` keeps it
-instead of merging it away at import, so a breaker becomes an element with an identity, a flow and a
-position you can change.
-
-```python
-model = gridoxide.PowerFlowModel.from_cgmes(
-    paths, topology="node_breaker", retain="busbar_adjacent"
-)
-model.solve()
-for switch_id, mrid, kind, bus_from, bus_to, is_open, branch in model.switches():
-    print(f"{kind} {mrid}: buses {bus_from}-{bus_to}, {'open' if is_open else 'closed'}")
-
-model.set_switch(switch_id, open=True)   # no re-import
-model.solve()
-```
-
-- `topology` is `"bus_branch"` (default, every switch merged — gridoxide's historical behaviour) or
-  `"node_breaker"`.
-- `retain` selects which switches survive as elements: `"none"` (merge them all, but still derive
-  buses from `ConnectivityNode`), `"busbar_adjacent"` (the bus-breaker view) or `"all"` (the full
-  node-breaker view). It is rejected with `topology="bus_branch"`, where it would mean nothing.
-- `model.switches()` — one tuple per retained switch, identified by its **CGMES mRID**. `is_open` is
-  the current position, so it follows `set_switch`.
-- `model.set_switch(switch_id, open)` — flips a breaker and rebuilds the admittance matrix.
-- `model.switch_flow_p()` — active power through each switch after a `solve()`, in `switches()` order.
-
-Retention is what keeps this affordable. On SmallGrid, `"none"` gives 167 buses and `"all"` gives
-1,369 — roughly a 16x larger system answering the same question — so keep only the switches you
-intend to operate. See [DC (Bθ) Power Flow](../powerflow/dc.md) for what a switch costs once
-retained.
-
-**A switch is an ordinary branch to everything else**, which is the point of representing it this
-way. Its `branch` index works with `lodf_column`, `outage_flows` and `solve_contingencies` with no
-new machinery — a bus-split contingency is just a branch outage:
-
-```python
-for *_, branch in model.switches():
-    if not model.is_radial(branch):
-        redistribution = model.lodf_column(branch)   # who picks up its flow
-```
-
-### AC contingency screening
-
-For the full nonlinear answer rather than the DC approximation:
-
-```python
-model = gridoxide.PowerFlowModel.from_pgm_json("grid.json", backend="klu_native")
-results = model.solve_contingencies([[b] for b in range(model.n_branches)])
-for branch, (status, vm, va) in enumerate(results):
-    if status != "converged" or min(vm) < 0.9:
-        print(f"outage of {branch}: {status}, min |V| = {min(vm):.3f}")
-```
-
-- `model.solve_contingencies(contingencies, threads=None, start="linear")` — one entry per
-  scenario, each a list of flat branch indices to take out. Returns a `ContingencyResult` per
-  scenario, in order, which unpacks as `(status, voltage_mag, voltage_ang)` and also has
-  `iterations`. `status` is `"converged"`, `"max_iterations"` or `"singular"`; a contingency that
-  leaves an unsolvable network is a screening *result*, so it does not raise. `start="last"` starts
-  every outage from the last `solve()`, the solved base case. A model read by `from_matpower` maps
-  its flat branch indices to `mpc.branch` rows with `branch_rows()`.
-
-An outage that keeps the network connected is applied in place: each worker takes the outaged
-branches off its copy of the intact Y-bus, updates only the Jacobian entries they touch, solves,
-and restores both, so the symbolic factorization and the Jacobian's pattern are shared across the
-whole sweep, and kept between calls. Contingencies that sever the network fall back to a full
-rebuild, and their orphaned buses come back pinned to zero rather than as a spurious singular
-solve.
-
-```python
-model = gridoxide.PowerFlowModel.from_pgm_json("grid.json", method="dc")
-model.solve()
-for branch in range(model.n_branches):
-    after = model.outage_flows(branch)        # None if the branch is radial
-    if after and max(map(abs, after)) > limit:
-        print(f"outage of {branch} overloads the network")
-```
-
-There is deliberately no dense-matrix accessor here: a full PTDF on `case9241pegase` is 1.19 GB and
-a full LODF 2.06 GB. The Rust API offers them (`ptdf_dense`/`lodf_dense`) with those numbers in
-their doc comments.
-
-## Reusing factorization across repeated solves
-
-`PowerFlowModel` wraps the Rust `solver::PersistentSolver` — it *is* that API, not a reimplementation
-of it — so repeated `.solve()` calls on one model reuse the cached symbolic factorization exactly as
-described in [Backends and Factorization Reuse](../solvers/backends.md). Construct one model per
-topology, then solve as many times as needed:
-
-```python
-model = gridoxide.PowerFlowModel.from_pgm_json("grid.json", backend="scalar")
-for scenario in scenarios:
-    apply_scenario(model, scenario)  # changes p/q values only
-    model.solve()
-    results.append(model.voltage_mag())
-```
-
-Call `model.reset()` if the topology itself changes between solves, not just bus values.
-
-This is what lets the benchmark suite run its whole comparison in pure Python
-(`scripts/bench/bench_gridoxide_native.py`), timing gridoxide with the same
-`time.perf_counter()`-around-a-persistent-solve-object methodology every other tool there already
-uses (PGM's `PowerGridModel`, lightsim2grid's `GridModel`, pandapower's `net`), rather than shelling
-out to a compiled Rust binary and parsing its stdout.
 
 ## Backends available from Python
 

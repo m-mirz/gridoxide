@@ -11,6 +11,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyMapping, PyMappingProxy, PyString, PyTuple};
 use serde_json::Value;
 
+use super::compiled::CompiledModel;
 use crate::PowerFlowOptions;
 use crate::model::{Flow, Model, ModelError, PowerFlow, Table, TapResult, Voltage};
 use crate::outerloop::ControllerOutcome;
@@ -400,11 +401,38 @@ impl PyModel {
         Model::new(base_mva).into()
     }
 
-    /// Reads a grid from a MATPOWER case (`.m`), a power-grid-model input document (`.json`) or a
-    /// directory of CGMES profiles.
+    /// Reads a grid from a MATPOWER case (`.m`), a power-grid-model input document (`.json`) or
+    /// CGMES profiles: the directory they are in, or a list of them.
+    ///
+    /// `frequency` is what the capacitances of a power-grid-model document are taken at, Hz.
+    ///
+    /// `buses` is for CGMES. With `"switches"` the nodes are the `ConnectivityNode`s, where the
+    /// profiles have them, and the switches join them as they stand, so opening one changes the
+    /// buses. With `"reported"` the nodes are the `TopologicalNode`s of the TP profile, which are
+    /// the buses other programs report; switches inside one have no influence.
     #[staticmethod]
-    fn load(py: Python<'_>, path: PathBuf) -> PyResult<Self> {
-        py.detach(|| crate::load::model(&path))
+    #[pyo3(signature = (path, *, frequency=50.0, buses="switches"))]
+    fn load(
+        py: Python<'_>,
+        path: &Bound<'_, PyAny>,
+        frequency: f64,
+        buses: &str,
+    ) -> PyResult<Self> {
+        let paths = match path.extract::<PathBuf>() {
+            Ok(path) => vec![path],
+            Err(_) => path.extract::<Vec<PathBuf>>()?,
+        };
+        let buses = match buses {
+            "switches" => crate::load::Buses::Switches,
+            "reported" => crate::load::Buses::Reported,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown buses '{other}', expected 'switches' or 'reported'"
+                )));
+            }
+        };
+        let options = crate::load::ReadOptions { frequency, buses };
+        py.detach(|| crate::load::model(&paths, &options))
             .map(Self::from)
             .map_err(PyValueError::new_err)
     }
@@ -561,6 +589,39 @@ impl PyModel {
         options.max_iter = max_iter.unwrap_or(options.max_iter);
         let result = py.detach(|| lock(&self.model).power_flow(options));
         PyPowerFlow::new(py, &self.model, result.map_err(analysis_error)?)
+    }
+
+    /// The model as the solvers take it, for many runs on one grid: see `CompiledModel`.
+    ///
+    /// `backend` factorizes Newton's matrix: `"klu_native"`, `"scalar"`, `"block"`, or `"klu"` and
+    /// `"pardiso"` where the build has them.
+    ///
+    /// `retain` is the ids of switches that stay branches instead of making their two nodes one bus,
+    /// so that each has a flow and can be opened and closed: `retain=m.switches` for all. Each adds
+    /// up to one bus.
+    ///
+    /// `dc_approximation` is the susceptance DC solves and sensitivity factors take for a branch:
+    /// `"ignore_r"` for 1/x, or `"ignore_g"` for x/(r²+x²).
+    #[pyo3(signature = (*, backend="klu_native", retain=None, dc_approximation="ignore_r"))]
+    fn compile(
+        &self,
+        backend: &str,
+        retain: Option<&Bound<'_, PyAny>>,
+        dc_approximation: &str,
+    ) -> PyResult<CompiledModel> {
+        let retain: Vec<String> = match retain {
+            None => Vec::new(),
+            Some(ids) if ids.is_instance_of::<PyString>() => {
+                return Err(PyValueError::new_err(
+                    "retain takes several ids: retain=[\"...\"] for one",
+                ));
+            }
+            Some(ids) => ids
+                .try_iter()?
+                .map(|id| id?.extract())
+                .collect::<PyResult<_>>()?,
+        };
+        CompiledModel::new(&lock(&self.model), backend, &retain, dc_approximation)
     }
 
     /// Finds the cheapest dispatch of the generators within the limits of the model. Every generator

@@ -1,5 +1,7 @@
 //! A model as the network of a balanced analysis: one equivalent phase, in per unit.
 
+use std::collections::HashSet;
+
 use num_complex::Complex;
 
 use super::topology::{Branches, LegOf, PuLine, Topology, grid_impedance};
@@ -13,6 +15,7 @@ use crate::network::{effective_injection, half_open_branch_shunt};
 use crate::network::{power_injections, stamp_shunts};
 use crate::outerloop::{AreaDefinition, AreaInterchange, RegulationMode, TapRegulation};
 use crate::solver::{IslandStatus, SolveStatus};
+use crate::switches::switch_admittance;
 use crate::types::{
     Bus, BusType, Line, RegulatingMachine, TapChanger, Transformer, ZipKind, ZipTerm,
 };
@@ -37,6 +40,8 @@ pub struct BalancedNetwork {
     pub transformer3_ends: Vec<[Option<(usize, Terminal)>; 3]>,
     /// By place in [`Model::external_grids`], for one behind an impedance.
     grid_branch: Vec<Option<usize>>,
+    /// By place in [`Model::switches`], the flat branch index of one that stays a branch.
+    pub switch_branch: Vec<Option<usize>>,
     /// The generators and converters that hold a voltage, with the bus they feed in at and the one they hold.
     pub machines: Vec<RegulatingMachine>,
     /// By place in [`transformers`](Self::transformers), for those whose position may be moved.
@@ -112,7 +117,20 @@ fn line(l: &PuLine) -> (Line, [Option<Terminal>; 2]) {
 
 impl BalancedNetwork {
     pub fn new(model: &Model) -> Result<Self, ModelError> {
-        let topology = Topology::new(model)?;
+        Self::retaining(model, &HashSet::new())
+    }
+
+    /// As [`new`](Self::new), but the switches with these ids do not make their two nodes one bus:
+    /// they are branches of a very small reactance, so one has a flow and can be opened or closed
+    /// ([`set_switch`](Self::set_switch)).
+    ///
+    /// One whose nodes are one bus all the same, by way of others that are merged, is no branch:
+    /// its position has no influence.
+    pub fn retaining(model: &Model, retained: &HashSet<&str>) -> Result<Self, ModelError> {
+        if let Some(id) = retained.iter().find(|id| !model.switches.contains(id)) {
+            return Err(ModelError::Invalid(format!("there is no switch \"{id}\"")));
+        }
+        let topology = Topology::retaining(model, retained)?;
         let branches = Branches::new(model, &topology)?;
         let base = model.base_mva;
         let mut notes = topology.notes.clone();
@@ -389,6 +407,29 @@ impl BalancedNetwork {
             });
         }
 
+        let mut switch_branch = vec![None; model.switches.len()];
+        for (k, (id, switch)) in model.switches.iter().enumerate() {
+            let from = topology.bus(model, "switch", id, &switch.from)?;
+            let to = topology.bus(model, "switch", id, &switch.to)?;
+            let (Some(from), Some(to)) = (from, to) else {
+                continue;
+            };
+            if from == to || !retained.contains(id) {
+                continue;
+            }
+            switch_branch[k] = Some(lines.len() + transformers.len());
+            changers.push(None);
+            transformers.push(Transformer {
+                from,
+                to,
+                from_status: !switch.open as u8,
+                to_status: !switch.open as u8,
+                y_series: switch_admittance(),
+                y_shunt: Complex::new(0.0, 0.0),
+                tap: Complex::new(1.0, 0.0),
+            });
+        }
+
         let mut regulation = Vec::new();
         for (transformer, (of, changer)) in leg_of.iter().zip(&changers).enumerate() {
             let (id, tap) = of.changer(model);
@@ -537,6 +578,7 @@ impl BalancedNetwork {
             transformer_ends,
             transformer3_ends,
             grid_branch,
+            switch_branch,
             machines,
             changers,
             regulation,
@@ -548,8 +590,21 @@ impl BalancedNetwork {
         })
     }
 
+    /// Opens or closes a switch that stays a branch, by its place in [`Model::switches`]. Whether
+    /// it is one.
+    pub fn set_switch(&mut self, switch: usize, open: bool) -> bool {
+        let Some(branch) = self.switch_branch[switch] else {
+            return false;
+        };
+        let branch = &mut self.transformers[branch - self.lines.len()];
+        branch.from_status = !open as u8;
+        branch.to_status = !open as u8;
+        true
+    }
+
     /// What each branch is of, lines and then transformers: the element's id, and of three windings
-    /// which one. A line is an external grid's where the impedance of that is one.
+    /// which one. A line is an external grid's where the impedance of that is one, and a transformer
+    /// a switch's where that stays a branch.
     pub fn branch_ids<'a>(&self, model: &'a Model) -> Vec<(&'a str, Option<usize>)> {
         let mut ids = vec![("", None); self.lines.len()];
         for (id, ends) in model.lines.ids().iter().zip(&self.line_ends) {
@@ -566,7 +621,41 @@ impl BalancedNetwork {
             LegOf::Two(k) => (model.transformers.ids()[*k].as_str(), None),
             LegOf::Three(k, w) => (model.transformers3.ids()[*k].as_str(), Some(*w)),
         }));
+        let switches = model.switches.ids().iter().zip(&self.switch_branch);
+        ids.extend(switches.filter_map(|(id, branch)| branch.map(|_| (id.as_str(), None))));
         ids
+    }
+
+    /// The id of each bus: its node's, the first of several that switches join. A bus that is no node
+    /// is named after what it belongs to: `"t star"` is the star point of the transformer `"t"`, and
+    /// `"g source"` the voltage behind the impedance of the external grid `"g"`.
+    pub fn bus_ids(&self, model: &Model) -> Vec<String> {
+        let mut ids = vec![String::new(); self.buses.len()];
+        for (id, at) in model.nodes.ids().iter().zip(&self.topology.bus_of_node) {
+            if let Some(at) = at.filter(|&at| ids[at].is_empty()) {
+                ids[at] = id.clone();
+            }
+        }
+        for (id, branch) in model.external_grids.ids().iter().zip(&self.grid_branch) {
+            if let Some(branch) = branch {
+                ids[self.lines[*branch].from] = format!("{id} source");
+            }
+        }
+        for (leg, transformer) in self.leg_of.iter().zip(&self.transformers) {
+            if let LegOf::Three(k, _) = leg {
+                ids[transformer.from] = format!("{} star", model.transformers3.ids()[*k]);
+            }
+        }
+        ids
+    }
+
+    /// Per bus, the reactive power fed in by what does not hold a voltage, per unit.
+    pub fn nonregulating_q(&self) -> Vec<f64> {
+        let mut q: Vec<f64> = self.buses.iter().map(|b| b.q_spec).collect();
+        for machine in &self.machines {
+            q[machine.at_bus] -= machine.q_scheduled;
+        }
+        q
     }
 
     /// [`Model::area_interchange`].

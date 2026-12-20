@@ -24,27 +24,31 @@ DISTRIBUTION = FIXTURE_DIR / "distribution-case/input.json"
 
 
 def dc_model(path=TRANSMISSION, **kwargs):
-    return gridoxide.PowerFlowModel.from_pgm_json(str(path), method="dc", **kwargs)
+    return gridoxide.Model.load(path).compile(**kwargs)
 
 
 def test_dc_solves_and_conserves_power():
     model = dc_model()
-    model.solve()
+    model.solve("dc")
 
     # Every bus gets an angle, and the DC model's own |V| = 1 assumption shows
     # up in the magnitudes it writes back.
-    assert len(model.voltage_ang()) == model.n_nodes
+    assert len(model.voltage_ang()) == model.n_buses
     assert len(model.branch_flow_p()) == model.n_branches
 
     # Per bus, what flows out equals what is injected — round-off, not a
     # convergence tolerance, because nothing iterated.
     assert model.dc_max_residual() < 1e-9
 
-    # DC is lossless, so each island's reference supplies exactly the rest.
+    # DC is lossless, so each island's reference supplies exactly the rest: 62 MW net of what
+    # generates, and the shunts at nominal voltage.
     pickup = model.dc_slack_pickup()
     assert len(pickup) >= 1
     total = sum(p for _, p in pickup)
-    assert abs(total - 62.0) < 1e-9, f"expected 62 p.u. of load, got {total}"
+    grid = gridoxide.Model.load(TRANSMISSION)
+    shunts = sum(s.g * grid.nodes[s.node].kv ** 2 for s in grid.shunts.values() if s.in_service)
+    assert shunts > 0.1
+    assert total * model.base_mva == pytest.approx(62.0 + shunts, abs=1e-9)
 
 
 def test_the_two_dc_approximations_are_both_reachable():
@@ -57,7 +61,7 @@ def test_the_two_dc_approximations_are_both_reachable():
     angles = {}
     for approximation in ("ignore_r", "ignore_g"):
         model = dc_model(dc_approximation=approximation)
-        model.solve()
+        model.solve("dc")
         angles[approximation] = model.voltage_ang()
 
     worst = max(abs(a - b) for a, b in zip(angles["ignore_r"], angles["ignore_g"]))
@@ -68,25 +72,31 @@ def test_the_two_dc_approximations_are_both_reachable():
 
 
 def test_method_selection_and_validation():
+    model = dc_model()
     for method in ("newton_raphson", "dc", "linear_impedance"):
-        model = gridoxide.PowerFlowModel.from_pgm_json(str(TRANSMISSION), method=method)
-        model.solve()
-        assert len(model.voltage_mag()) == model.n_nodes
+        model.solve(method)
+        assert len(model.voltage_mag()) == model.n_buses
 
     with pytest.raises(ValueError, match="unknown method"):
-        gridoxide.PowerFlowModel.from_pgm_json(str(TRANSMISSION), method="nonsense")
+        model.solve("nonsense")
+    with pytest.raises(ValueError, match="newton_raphson"):
+        model.solve("dc", enforce_q_limits=True)
 
 
-def test_branch_flows_need_a_dc_solve():
-    """The DC accessors must refuse to serve a result that does not exist."""
-    model = gridoxide.PowerFlowModel.from_pgm_json(str(TRANSMISSION))
-    model.solve()  # Newton
-    with pytest.raises(RuntimeError, match="no DC result"):
+def test_branch_flows_are_those_of_the_last_solve():
+    model = dc_model()
+    with pytest.raises(RuntimeError, match="needs a solve"):
         model.branch_flow_p()
-
-    # ...but `solve_dc` is available on a Newton-built model without rebuilding.
-    model.solve_dc()
-    assert len(model.branch_flow_p()) == model.n_branches
+    model.solve()
+    ac = model.branch_flow_p()
+    with pytest.raises(RuntimeError, match="no DC one"):
+        model.dc_slack_pickup()
+    model.solve("dc")
+    dc = model.branch_flow_p()
+    assert len(ac) == len(dc) == model.n_branches
+    # Alike, but for the losses.
+    largest = max(map(abs, dc))
+    assert 0 < max(abs(a - b) for a, b in zip(ac, dc)) < 0.1 * largest
 
 
 def test_ptdf_matches_a_finite_difference_of_the_solve():
@@ -96,17 +106,17 @@ def test_ptdf_matches_a_finite_difference_of_the_solve():
     approximation of it. The step size cancels exactly.
     """
     model = dc_model()
-    model.solve()
+    model.solve("dc")
     base = model.branch_flow_p()
 
     eps = 1e-3
     checked = 0
-    for bus in range(model.n_nodes):
+    for bus in range(model.n_buses):
         column = model.ptdf_column(bus)
         if column is None:
             continue
 
-        injections = [0.0] * model.n_nodes
+        injections = [0.0] * model.n_buses
         injections[bus] = eps
         response = model.transfer_factors(injections)
 
@@ -124,7 +134,7 @@ def test_ptdf_matches_a_finite_difference_of_the_solve():
 def test_ptdf_row_is_the_transpose_of_the_columns():
     """The row shortcut is one solve instead of n, and rests on B's symmetry."""
     model = dc_model()
-    columns = [model.ptdf_column(bus) for bus in range(model.n_nodes)]
+    columns = [model.ptdf_column(bus) for bus in range(model.n_buses)]
 
     checked = 0
     for branch in range(model.n_branches):
@@ -171,7 +181,7 @@ def test_sensitivities_do_not_require_a_solve():
 def test_out_of_range_indices_are_rejected():
     model = dc_model()
     with pytest.raises(ValueError, match="out of range"):
-        model.ptdf_column(model.n_nodes)
+        model.ptdf_column(model.n_buses)
     with pytest.raises(ValueError, match="out of range"):
         model.lodf_column(model.n_branches)
     with pytest.raises(ValueError, match="one per bus"):
@@ -182,7 +192,7 @@ def test_dc_on_a_distribution_feeder():
     """DC is at its weakest where r/x is large; it must still return a
     power-conserving answer rather than failing or producing nonsense."""
     model = dc_model(DISTRIBUTION)
-    model.solve()
+    model.solve("dc")
     assert model.dc_max_residual() < 1e-9
 
 
@@ -194,7 +204,7 @@ def test_outage_flows_match_an_actual_outage():
     defining identity `f_out[l] == 0`.
     """
     model = dc_model()
-    model.solve()
+    model.solve("dc")
     base = model.branch_flow_p()
 
     checked = 0
@@ -219,7 +229,7 @@ def test_outage_flows_match_an_actual_outage():
 
 def test_outage_flows_validates_its_input():
     model = dc_model()
-    model.solve()
+    model.solve("dc")
     with pytest.raises(ValueError, match="out of range"):
         model.outage_flows(model.n_branches)
     with pytest.raises(ValueError, match="one per branch"):
@@ -229,7 +239,7 @@ def test_outage_flows_validates_its_input():
 def test_multi_outage_flows_and_breaking_sets():
     """N-2 screening, and the reason it is not just N-1 applied twice."""
     model = dc_model()
-    model.solve()
+    model.solve("dc")
     base = model.branch_flow_p()
 
     # An empty set changes nothing; a repeated index is malformed input.
@@ -256,7 +266,7 @@ def test_multi_outage_flows_and_breaking_sets():
 
 def test_multi_outage_validates_its_input():
     model = dc_model()
-    model.solve()
+    model.solve("dc")
     with pytest.raises(ValueError, match="out of range"):
         model.multi_outage_flows([model.n_branches])
     with pytest.raises(ValueError, match="one per branch"):
@@ -271,7 +281,7 @@ def test_ac_contingency_sweep():
     Checked against solving each outaged network on its own, which is what the
     factorization reuse inside the sweep has to be indistinguishable from.
     """
-    model = gridoxide.PowerFlowModel.from_pgm_json(str(TRANSMISSION))
+    model = dc_model()
     n = model.n_branches
 
     results = model.solve_contingencies([[b] for b in range(n)])
@@ -279,7 +289,7 @@ def test_ac_contingency_sweep():
 
     for b, (status, vm, va) in enumerate(results):
         assert status in ("converged", "max_iterations", "singular")
-        assert len(vm) == model.n_nodes and len(va) == model.n_nodes
+        assert len(vm) == model.n_buses and len(va) == model.n_buses
 
     # Thread count must not change the answer.
     single = model.solve_contingencies([[b] for b in range(n)], threads=1)
@@ -295,7 +305,7 @@ def test_ac_contingency_sweep():
 
 
 def test_contingency_sweep_validates_branch_indices():
-    model = gridoxide.PowerFlowModel.from_pgm_json(str(TRANSMISSION))
+    model = dc_model()
     with pytest.raises(ValueError):
         model.solve_contingencies([[model.n_branches]])
 
@@ -305,14 +315,14 @@ def test_dc_contingencies_are_outage_flows_with_angles():
     comes back unsolved, and the thread count changes nothing."""
     np = pytest.importorskip("numpy")
     model = dc_model(TRANSMISSION)
-    with pytest.raises(RuntimeError, match="no DC result"):
+    with pytest.raises(RuntimeError, match="no DC one"):
         model.dc_contingencies([0])
-    model.solve()
+    model.solve("dc")
     n = model.n_branches
     angles, flows, solved = model.dc_contingencies(list(range(n)), threads=2)
     angles = np.frombuffer(angles).reshape(n, -1)
     flows = np.frombuffer(flows).reshape(n, -1)
-    assert angles.shape == (n, model.n_nodes)
+    assert angles.shape == (n, model.n_buses)
     for b in range(n):
         expected = model.outage_flows(b)
         assert solved[b] == (expected is not None)
@@ -329,8 +339,8 @@ def test_dc_contingencies_are_outage_flows_with_angles():
 
 def test_dc_contingency_buffers_are_read_only_float64():
     model = dc_model(TRANSMISSION)
-    model.solve()
+    model.solve("dc")
     angles, _, _ = model.dc_contingencies([0, 1])
     view = memoryview(angles)
     assert view.format == "d" and view.itemsize == 8 and view.readonly
-    assert len(angles) == 2 * model.n_nodes == view.shape[0]
+    assert len(angles) == 2 * model.n_buses == view.shape[0]

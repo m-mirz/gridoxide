@@ -31,9 +31,6 @@ Usage:
     python3 check_dc_matpower.py --all
     python3 check_dc_matpower.py --all --zero-phase-shifts
 
-Two flags isolate *known, documented* model differences rather than excusing
-errors. Both leave a real discrepancy visible when omitted.
-
 `--zero-phase-shifts` rebuilds the reference with every branch's `angle` column
 forced to 0. This is not optional in practice: `gridoxide.matpower` rounds
 `angle` to the nearest 60-degree clock position, which for every shift in these
@@ -41,11 +38,6 @@ forced to 0. This is not optional in practice: `gridoxide.matpower` rounds
 conversion loss and not the solver. It is the same flag, for the same reason, as
 `check_matpower_residual.py`'s — and it bites harder here, because a phase shift
 enters the DC right-hand side directly rather than as a second-order term.
-
-`--ignore-gs` drops the `Gs/baseMVA` constant-load term from the reference's
-`Pbus`. MATPOWER and pandapower fold shunt conductance in that way; gridoxide's
-DC deliberately does not (see `docs/src/powerflow/dc.md`'s Scope section), so
-without this flag the two differ by exactly the total `Gs` of the case.
 """
 
 import argparse
@@ -102,16 +94,14 @@ def build_bdc(mpc, zero_phase_shifts=False):
     return ids, cft.T @ bf, bf, cft.T @ pfinj, pfinj
 
 
-def specified_p(mpc, ids, ignore_gs=False):
+def specified_p(mpc, ids):
     """`real(makeSbus(...)) - bus Gs/baseMVA`, per-unit, plus the bus types."""
     bus = np.asarray(mpc["bus"], dtype=float)
     gen = np.asarray(mpc["gen"], dtype=float)
     base_mva = float(np.asarray(mpc["baseMVA"]).ravel()[0])
     pos = {b: i for i, b in enumerate(ids)}
 
-    p = -bus[:, PD] / base_mva
-    if not ignore_gs:
-        p -= bus[:, GS] / base_mva
+    p = -(bus[:, PD] + bus[:, GS]) / base_mva
     for g in gen:
         if g[GEN_STATUS] > 0:
             p[pos[int(g[GEN_BUS])]] += g[PG] / base_mva
@@ -132,26 +122,21 @@ def reference_angles(bbus, pbus, pbusinj, bus_type, va0):
 
 
 def gridoxide_angles(json_path, approximation="ignore_r"):
-    import json
-
     import gridoxide
 
-    with open(json_path) as f:
-        node_ids = [n["id"] for n in json.load(f)["data"]["node"]]
-    model = gridoxide.PowerFlowModel.from_pgm_json(
-        str(json_path), method="dc", dc_approximation=approximation
-    )
-    model.solve()
-    # from_pgm_json appends one virtual slack bus per source; trim it back off.
-    return dict(zip(node_ids, model.voltage_ang()[: len(node_ids)]))
+    grid = gridoxide.Model.load(json_path)
+    model = grid.compile(dc_approximation=approximation)
+    model.solve("dc")
+    va = model.voltage_ang()
+    return {int(node): va[model.bus_of(node)] for node in grid.nodes}
 
 
-def check(case, zero_phase_shifts, ignore_gs, approximation):
+def check(case, zero_phase_shifts, approximation):
     from matpower_to_pgm import convert
 
     mpc = load_mpc(MATPOWER_DIR / matpower_filename(case))
     ids, bbus, bf, pbusinj, pfinj = build_bdc(mpc, zero_phase_shifts)
-    pbus, bus_type, base_mva, va0 = specified_p(mpc, ids, ignore_gs)
+    pbus, bus_type, base_mva, va0 = specified_p(mpc, ids)
 
     va_ref = reference_angles(bbus, pbus, pbusinj, bus_type, va0)
     if va_ref is None:
@@ -195,7 +180,6 @@ def main():
     ap.add_argument("cases", nargs="*")
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--zero-phase-shifts", action="store_true")
-    ap.add_argument("--ignore-gs", action="store_true")
     ap.add_argument("--approximation", default="ignore_r",
                     choices=["ignore_r", "ignore_g"])
     args = ap.parse_args()
@@ -208,7 +192,7 @@ def main():
           f"{'max Δflow':>12}{'peak flow':>12}{'PSTs':>6}{'ΣGs':>9}")
     worst = 0.0
     for case in cases:
-        r = check(case, args.zero_phase_shifts, args.ignore_gs, args.approximation)
+        r = check(case, args.zero_phase_shifts, args.approximation)
         if r is None:
             print(f"{case:<20}{'singular reference system':>50}")
             continue

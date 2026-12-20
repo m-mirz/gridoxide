@@ -71,14 +71,15 @@ class Solution:
     problems: list
 
 
-def compare(model, state, against_sv=True):
-    """What is wrong with a converged *model*: its references and voltages, and if
+def compare(model, nodes, state, against_sv=True):
+    """What is wrong with a converged *model* of these *nodes*: its references and voltages, and if
     *against_sv*, how far it is from the published *state*."""
     problems = []
     magnitude, angle, kv = model.voltage_mag(), model.voltage_ang(), model.voltage_kv()
     on_bus = collections.defaultdict(list)
+    buses = {f"_{node}": model.bus_of(f"_{node}") for node in state if f"_{node}" in nodes}
     for node, (name, v, _deg) in state.items():
-        bus = model.bus_index_for_mrid(f"_{node}")
+        bus = buses.get(f"_{node}")
         if bus is None:
             problems.append(f"{name}: has a SvVoltage but no bus")
         elif v and not magnitude[bus]:
@@ -117,11 +118,12 @@ def solve(paths, against_sv=True, **options):
     is None if gridoxide refuses or does not converge."""
     state = published(paths)
     try:
-        model = gridoxide.PowerFlowModel.from_cgmes(paths)
+        grid = gridoxide.Model.load(paths, buses="reported")
+        model = grid.compile()
         model.solve(**{"enforce_q_limits": True, **options})
     except RuntimeError as error:
         return Solution(None, state, [str(error).split(" (component", 1)[0]])
-    return Solution(model, state, compare(model, state, against_sv))
+    return Solution(model, state, compare(model, set(grid.nodes), state, against_sv))
 
 
 @functools.cache
@@ -233,6 +235,6 @@ def test_exported_files_solve_the_same(case, tmp_path):
             path = str(out)
         paths.append(path)
     model, exported = case_solution(case).model, solve(paths).model
-    assert exported.n_nodes == model.n_nodes
+    assert exported.n_buses == model.n_buses
     assert exported.voltage_mag() == pytest.approx(model.voltage_mag(), abs=1e-9)
     assert exported.voltage_ang() == pytest.approx(model.voltage_ang(), abs=1e-9)

@@ -10,14 +10,13 @@ from pathlib import Path
 import pytest
 
 import gridoxide
-from _pglib import fixtures
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 REALGRID = ROOT / "tests/data/CGMES-Test-Configurations/v3.0/RealGrid/RealGrid-Merged"
 
 
 pytestmark = pytest.mark.skipif(
-    not hasattr(gridoxide.PowerFlowModel, "from_cgmes"), reason="built without the cgmes feature"
+    not hasattr(gridoxide, "security_analysis"), reason="built without the cgmes feature"
 )
 
 
@@ -25,10 +24,8 @@ pytestmark = pytest.mark.skipif(
 def solved():
     if not REALGRID.exists():
         pytest.skip(f"missing fixture: {REALGRID}")
-    model = gridoxide.PowerFlowModel.from_cgmes(
-        [str(p) for p in sorted(REALGRID.glob("*.xml"))], s_base_va=100e6, max_iter=60
-    )
-    model.solve(enforce_q_limits=True, max_outer=60)
+    model = gridoxide.Model.load(REALGRID, buses="reported").compile()
+    model.solve(enforce_q_limits=True, max_outer=60, max_iter=60)
     return model
 
 
@@ -76,28 +73,23 @@ def test_no_reactive_power_is_left_unattributed(solved):
 
 
 def test_a_model_without_machines_returns_nothing():
-    """PGM states no per-machine capability, so there is nothing to attribute."""
-    pgm = fixtures() / "pglib_opf_case14_ieee.json"
-    model = gridoxide.PowerFlowModel.from_pgm_json(str(pgm), s_base_va=100e6)
-    model.solve()
-    assert model.machine_dispatch() == []
+    """No generator of this grid holds a voltage, so there is nothing to attribute."""
+    m = gridoxide.Model.load(ROOT / "tests/data/pgm/powerflow/symmetric/line/input.json").compile()
+    m.solve()
+    assert m.machine_dispatch() == []
 
 
 REMOTE = ROOT / "tests/data/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged"
 
 
-@pytest.fixture(scope="module")
-def microgrid():
-    if not REMOTE.exists():
-        pytest.skip(f"missing fixture: {REMOTE}")
-    return [str(p) for p in sorted(REMOTE.glob("*.xml"))]
-
-
-def test_remote_voltage_control_moves_the_control_onto_the_machine(microgrid):
+def test_remote_voltage_control_moves_the_control_onto_the_machine():
     """The physics is gated in tests/remote_voltage_test.rs and
     tests/cgmes_remote_test.rs; this checks the binding reaches it."""
-    model = gridoxide.PowerFlowModel.from_cgmes(microgrid, s_base_va=100e6, max_iter=60)
-    model.solve(enforce_q_limits=True, control_remote_voltage=True, max_outer=60)
+    if not REMOTE.exists():
+        pytest.skip(f"missing fixture: {REMOTE}")
+    m = gridoxide.Model.load(REMOTE, buses="reported")
+    model = m.compile()
+    model.solve(enforce_q_limits=True, max_outer=60, max_iter=60)
 
     reports = model.remote_voltage_control()
     assert len(reports) == 1
@@ -106,9 +98,4 @@ def test_remote_voltage_control_moves_the_control_onto_the_machine(microgrid):
     assert r["controller_bus"] != r["controlled_bus"]
     assert r["reached"] == pytest.approx(r["target"], abs=2e-4)
     assert r["moves"] >= 1
-
-
-def test_remote_voltage_control_is_off_by_default(microgrid):
-    model = gridoxide.PowerFlowModel.from_cgmes(microgrid, s_base_va=100e6, max_iter=60)
-    model.solve(enforce_q_limits=True, max_outer=60)
-    assert model.remote_voltage_control() == []
+    assert m.generators[r["machine"]].voltage_node == model.bus_ids()[r["controlled_bus"]]

@@ -79,6 +79,19 @@ def contingencies():
     return found
 
 
+def take_out(model, equipment):
+    """*model*, with what these mRIDs name out of service. What it has no element for, such as a
+    busbar section, has no influence on it."""
+    tables = (model.lines, model.transformers, model.transformers3, model.loads, model.generators,
+              model.external_grids, model.shunts, model.converters, model.dc_lines)
+    for mrid in equipment:
+        id = f"_{norm(mrid)}"
+        for table in tables:
+            if id in table:
+                table[id].in_service = False
+    return model
+
+
 def with_targets(paths, targets, out):
     """*paths*, with the SSH's RegulatingControl.targetValue of each control in *targets* replaced."""
     written = []

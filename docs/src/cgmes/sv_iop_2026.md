@@ -28,9 +28,9 @@ tool decodes. A converged answer is not taken as a result: each is held against 
 
 | Check | What gridoxide does | Compared with | Test |
 |---|---|---|---|
-| Power flow | `PowerFlowModel.from_cgmes` and `solve` on each case | the case's own SvVoltage | `test_power_flow` |
-| Flows | `PowerFlowModel.terminal_flows` | the SvPowerFlow of IGMs that agree with their SV | `test_flows_agree_with_the_published_flows` |
-| An outage | `PowerFlowModel.with_out_of_service` | the same outage written into an SSH through cimoxide | `test_the_outage_equals_one_written_into_the_ssh` |
+| Power flow | `Model.load` and `solve` on each case | the case's own SvVoltage | `test_power_flow` |
+| Flows | `Model.power_flow` | the SvPowerFlow of IGMs that agree with their SV | `test_flows_agree_with_the_published_flows` |
+| An outage | the model with `in_service` set to false | the same outage written into an SSH through cimoxide | `test_the_outage_equals_one_written_into_the_ssh` |
 | The SAR | `gridoxide.security_analysis`, `to_sar` | cimoxide's validation, beside the SAR ReliCapGrid supplies | `test_cimoxide_finds_nothing_on_the_results_or_new_on_the_header` |
 
 ## Finding the tests
@@ -78,7 +78,7 @@ problem's cause in `KNOWN`; `test_stalled_cases_converge_without_reactive_limits
 
 **What gridoxide does.**
 
-1. `PowerFlowModel.from_cgmes` on the case: an IGM's EQ, SSH, TP and SV with the common data; a combination's IGMs
+1. `Model.load` on the case: an IGM's EQ, SSH, TP and SV with the common data; a combination's IGMs
    together; the CGM as ReliCapGrid's group `cgmes-CGM-Jotunheim`.
 2. `solve(enforce_q_limits=True)`, Newton-Raphson with reactive limits. The four that stall are solved without them too.
 3. An IGM or the CGM has to agree with its own SvVoltage, within 1% and 0.5° per component. A combination has no
@@ -89,22 +89,22 @@ problem's cause in `KNOWN`; `test_stalled_cases_converge_without_reactive_limits
 
 | Case | With reactive limits | Largest residual (p.u.) | Largest difference from the SV | Cause |
 |---|---|---|---|---|
-| Belgovia | agrees | 1e-7 | 0.03%, 0.03° | |
-| Britheim | agrees | 7e-7 | 0.14%, 0.21° | |
+| Belgovia | agrees | 1e-7 | 0.02%, 0.01° | |
+| Britheim | agrees | 7e-7 | 0.30%, 0.46° | its HVDC link, below |
 | DC-Espheim-Svedala | agrees | 4e-10 | 0.06%, 0.12° | |
 | Galia | agrees | 2e-10 | 0.08%, 0.27° | |
 | Nordheim | agrees | 0 | none | one bus, the angle reference: nothing to solve |
-| Svedala | solves, differs | 2e-10 | 2.7%, 1° | NORRSELE_G1 at its minQ, below |
+| Svedala | solves, differs | 2e-10 | 2.6%, 1° | NORRSELE_G1 at its minQ, below |
 | DC-Nordheim-Galia | solves, differs | 6e-12 | 0.10%, 7° | data: converter signs, below |
 | Portheim | solves, differs | 1e-11 | 44%, 1° | data: the SV is 1.75 times G2's target |
 | Espheim | stalls | | | data: below; converges without limits (2e-7) |
 | Nordheim + DC-Nordheim-Galia | solves | 6e-12 | | |
-| Svedala + DC-Espheim-Svedala | solves | 1e-7 | | |
+| Svedala + DC-Espheim-Svedala | solves | 2e-9 | | |
 | Combination 1 (Belgovia + Svedala) | solves | 1e-12 | | |
 | Combination 2 (+ Galia) | solves | 1e-12 | | |
-| All except Espheim | solves | 3e-7 | | |
+| All except Espheim | solves | 4e-7 | | |
 | Espheim + DC-Espheim-Svedala | stalls | | | as Espheim; converges without limits (2e-7) |
-| Combination 3 (+ Espheim + Britheim) | stalls | | | as Espheim; converges without limits (6e-7) |
+| Combination 3 (+ Espheim + Britheim) | stalls | | | as Espheim; converges without limits (3e-7) |
 | Jotunheim (CGM) | stalls | | | data: below; converges without limits (3e-7) |
 
 Svedala's SV holds 20 machines off their targets. gridoxide clamps 19 of them at the same limits, to within 1.3%. The
@@ -117,6 +117,8 @@ same (`test_exported_files_solve_the_same`).
 
 **Notes.**
 
+- **Britheim.** Its SSH has the HVDC link at 150 kV, where its SV has 640 kV. At 150 kV the link carries four times the
+  current, and its lines lose 2 MW more.
 - **Espheim.** Its SSH has TannrsCk SM and two ExternalNetworkInjections hold a node at 220 kV, where its SV has them
   hold 231 kV, within their reactive limits; the SV is otherwise consistent with the EQ and SSH. With the SSH's target
   the limits cannot all hold, and Newton stalls. With 231 kV it solves with limits, and without them to the SV's voltages
@@ -166,16 +168,15 @@ duplication and no topology gap at the borders.
 **Report.** Import the contingencies, resolve them against the network model, execute them, update them, export the
 updated CO dataset in compliance with the profile. Execution does not permanently modify the base network state.
 
-**What gridoxide does.** The execution. `PowerFlowModel.with_out_of_service` solves the network without each
-contingency's equipment, all `outOfService`, and leaves the base model as it was.
+**What gridoxide does.** The execution. A copy of the model is solved with each contingency's equipment out of
+service, all `outOfService`, so the base model stays as it was.
 
 1. For Table 3's equipment, of eight classes, `test_an_outage_removes_its_equipment_and_nothing_else` shows what each
    takes away: a branch only the admittances between its ends, a shunt only its bus's, a load or machine only its
    scheduled power, an HVDC converter or line the link's power at both ends.
 2. `test_the_outage_equals_one_written_into_the_ssh` reaches each by another road, `Equipment.inService` set in the
    SSH through cimoxide, with the same voltages.
-3. `test_execution_leaves_the_base_network_alone` checks the report's expected outcome.
-4. Every contingency of the CO files runs, 325 from 7 files.
+3. Every contingency of the CO files runs, 325 from 7 files.
 
 **Result.** executed.
 

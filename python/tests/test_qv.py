@@ -11,15 +11,10 @@ import gridoxide
 from _pglib import fixtures
 
 
-pytestmark = pytest.mark.skipif(
-    not hasattr(gridoxide.PowerFlowModel, "qv_curve"), reason="built without the qv binding"
-)
-
-
 @pytest.fixture(scope="module")
 def model():
     case14 = fixtures() / "pglib_opf_case14_ieee.json"
-    return gridoxide.PowerFlowModel.from_pgm_json(str(case14), s_base_va=100e6)
+    return gridoxide.Model.load(case14).compile()
 
 
 def test_it_traces_a_curve_and_finds_a_margin(model):

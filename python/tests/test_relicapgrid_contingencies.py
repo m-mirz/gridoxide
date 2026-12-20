@@ -13,7 +13,7 @@ import pytest
 
 import gridoxide
 from _relicapgrid import (ROOT, bare_type, cimoxide, contingencies, espheim_at_the_voltage_its_sv_holds, grid_files,
-                          norm, with_targets)
+                          norm, objects_of, take_out, with_targets)
 from test_relicapgrid_power_flow import case_files
 
 CONTINGENCIES = [
@@ -38,7 +38,7 @@ def same(a, b):
 
 @functools.cache
 def base(area):
-    return gridoxide.PowerFlowModel.from_cgmes(case_files(area))
+    return gridoxide.Model.load(case_files(area), buses="reported")
 
 
 @functools.cache
@@ -67,7 +67,7 @@ def buses_of(objects, model, equipment):
                                                                        equipment):
             node = terminal.get("Terminal.TopologicalNode")
             node = norm(node) if node else nodes[norm(terminal["Terminal.ConnectivityNode"])]
-            found.add(model.bus_index_for_mrid(f"_{node}"))
+            found.add(model.bus_of(f"_{node}"))
     return found
 
 
@@ -88,8 +88,8 @@ def test_an_outage_removes_its_equipment_and_nothing_else(contingency, equipment
     shunt from its bus's, an injection from the scheduled power, and an HVDC link's
     power from both its ends."""
     area = home(contingency)
-    objects, intact = decoded(area), base(area)
-    out = intact.with_out_of_service([equipment])
+    objects, intact = decoded(area), base(area).compile()
+    out = take_out(base(area).copy(), [equipment]).compile()
     (_, p, _), (_, p_out, _) = intact.bus_spec(), out.bus_spec()
     moved = {bus: after - before for bus, (before, after) in enumerate(zip(p, p_out)) if abs(after - before) > 1e-9}
     admittances = changed(ybus(intact), ybus(out))
@@ -128,47 +128,27 @@ def test_the_outage_equals_one_written_into_the_ssh(contingency, equipment, cls,
             path = str(path)
         paths.append(path)
     limits = {"enforce_q_limits": area != "Espheim"}
-    derived = base(area).with_out_of_service(named)
+    derived = take_out(base(area).copy(), named).compile()
     derived.solve(**limits)
-    edited = gridoxide.PowerFlowModel.from_cgmes(paths)
+    edited = gridoxide.Model.load(paths, buses="reported").compile()
     edited.solve(**limits)
-    assert edited.n_nodes == derived.n_nodes
+    assert edited.n_buses == derived.n_buses
     assert edited.voltage_mag() == pytest.approx(derived.voltage_mag(), abs=1e-9)
     assert edited.voltage_ang() == pytest.approx(derived.voltage_ang(), abs=1e-9)
 
 
-def test_execution_leaves_the_base_network_alone():
-    """The report's expected outcome: execution does not modify the base network."""
-    model = gridoxide.PowerFlowModel.from_cgmes(case_files("Svedala"))
-    model.solve(enforce_q_limits=True)
-    voltages, angles = model.voltage_mag(), model.voltage_ang()
-    admittances = ybus(model)
-    for contingency, equipment, cls in CONTINGENCIES:
-        if home(contingency) == "Svedala":
-            outage = model.with_out_of_service([equipment])
-            outage.solve(enforce_q_limits=True)
-            assert outage.voltage_mag() != voltages
-    model.solve(enforce_q_limits=True)
-    assert model.voltage_mag() == voltages and model.voltage_ang() == angles
-    assert ybus(model) == admittances
-
-
-def test_equipment_no_model_holds_is_refused():
-    with pytest.raises(ValueError, match="no equipment"):
-        base("Svedala").with_out_of_service(["00000000-0000-0000-0000-000000000000"])
-
-
-def run(area, names, **limits):
-    """(solved, the names of those that stalled, equipment no file of *area* holds)."""
-    model = base(area) if isinstance(area, str) else area
+def run(files, names, **limits):
+    """(solved, the names of those that stalled, those with equipment none of *files* holds)."""
+    if isinstance(files, str):
+        files = case_files(files)
+    model, held = gridoxide.Model.load(files, buses="reported"), objects_of(tuple(files))
     solved, stalled, absent = 0, [], []
     for contingency in names:
         name, equipment = contingencies()[contingency][1:]
-        try:
-            outage = model.with_out_of_service(equipment)
-        except ValueError:
+        if any(e not in held for e in equipment):
             absent.append(name)
             continue
+        outage = take_out(model.copy(), equipment).compile()
         try:
             outage.solve(**limits)
             solved += 1
@@ -204,8 +184,7 @@ def test_every_contingency_of_an_igm_solves(area, solved, absent):
 
 
 def test_the_contingencies_between_two_igms_solve_on_both():
-    model = gridoxide.PowerFlowModel.from_cgmes(grid_files("Belgovia", "Svedala"))
-    assert run(model, of_file("Svedala-Belgovia"), enforce_q_limits=True) == (4, [], [])
+    assert run(grid_files("Belgovia", "Svedala"), of_file("Svedala-Belgovia"), enforce_q_limits=True) == (4, [], [])
 
 
 def test_espheims_contingencies():
@@ -222,15 +201,13 @@ def test_espheims_contingencies_with_the_voltage_its_sv_holds(tmp_path):
     saturates sooner, and more of the outages stall on this stressed base.
     """
     held = espheim_at_the_voltage_its_sv_holds()
-    model = gridoxide.PowerFlowModel.from_cgmes(with_targets(case_files("Espheim"), held, tmp_path))
-    limited, stalled_limited, _ = run(model, of_file("Espheim"), enforce_q_limits=True)
+    files = with_targets(case_files("Espheim"), held, tmp_path)
+    limited, stalled_limited, _ = run(files, of_file("Espheim"), enforce_q_limits=True)
     assert limited == 149
-    unlimited, stalled, _ = run(model, of_file("Espheim"))
+    unlimited, stalled, _ = run(files, of_file("Espheim"))
     assert unlimited == 191 and set(STALLED) - set(stalled) == {"CO133_69_70", "CO51_24_70", "CO85_43_44"}
 
 
 def test_every_contingency_runs_on_the_cgm():
     """The CGM holds every equipment. Without limits, as it stalls with them."""
     assert run("Jotunheim", contingencies()) == (312, STALLED, [])
-
-

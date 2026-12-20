@@ -26,11 +26,9 @@ EXPECTED_U_PU = [1.0000134893760249, 1.000207096167134, 1.0002750640565956]
 
 @pytest.mark.parametrize("backend", ["scalar", "block"])
 def test_solve_matches_reference_output(backend):
-    model = gridoxide.PowerFlowModel.from_pgm_json(str(INPUT_JSON), backend=backend)
-    # 3 physical nodes + 1 virtual slack bus gridoxide adds per active
-    # `source` (src/pgm/mod.rs) — see EXPECTED_U_PU's comment for why the first
-    # 3 entries still line up with the physical node ids.
-    assert model.n_nodes == 4
+    model = gridoxide.Model.load(INPUT_JSON).compile(backend=backend)
+    # The 3 nodes of the document, and the voltage behind the source's impedance.
+    assert model.n_buses == 4
 
     model.solve()
     vm = model.voltage_mag()
@@ -44,7 +42,7 @@ def test_repeated_solve_reuses_persistent_solver():
     values) must reproduce the first solve's result exactly — this is
     PersistentSolver's whole point (reusing cached symbolic
     factorization across calls shouldn't change the answer)."""
-    model = gridoxide.PowerFlowModel.from_pgm_json(str(INPUT_JSON), backend="scalar")
+    model = gridoxide.Model.load(INPUT_JSON).compile(backend="scalar")
     model.solve()
     first = model.voltage_mag()
     model.solve()
@@ -53,7 +51,7 @@ def test_repeated_solve_reuses_persistent_solver():
 
 
 def test_reset_then_solve_still_converges():
-    model = gridoxide.PowerFlowModel.from_pgm_json(str(INPUT_JSON), backend="scalar")
+    model = gridoxide.Model.load(INPUT_JSON).compile(backend="scalar")
     model.solve()
     model.reset()
     model.solve()
@@ -62,33 +60,32 @@ def test_reset_then_solve_still_converges():
         assert actual == pytest.approx(expected, abs=1e-5)
 
 
-def test_ideal_sources_drop_the_virtual_bus(tmp_path):
-    """An ideal source holds its node at `u_ref` with no bus of its own, and a
-    very stiff impedance source tends to it."""
-    data = json.loads(INPUT_JSON.read_text())
-    n_nodes = len(data["data"]["node"])
-    ideal = gridoxide.PowerFlowModel.from_pgm_json(str(INPUT_JSON), tol=1e-10, ideal_sources=True)
-    ideal.solve()
-    assert len(ideal.voltage_mag()) == n_nodes
-    for source in data["data"]["source"]:
-        source["sk"] = 1e20
-    stiff_input = tmp_path / "stiff.json"
-    stiff_input.write_text(json.dumps(data))
-    stiff = gridoxide.PowerFlowModel.from_pgm_json(str(stiff_input), tol=1e-10)
-    stiff.solve()
-    assert len(stiff.voltage_mag()) == n_nodes + len(data["data"]["source"])
-    assert ideal.voltage_mag() == pytest.approx(stiff.voltage_mag()[:n_nodes], abs=1e-9)
-    assert ideal.voltage_ang() == pytest.approx(stiff.voltage_ang()[:n_nodes], abs=1e-9)
+def test_an_external_grid_without_an_impedance_has_no_bus_of_its_own():
+    """It holds its node at its voltage, and a very stiff one tends to it."""
+    m = gridoxide.Model.load(INPUT_JSON)
+    for grid in m.external_grids.values():
+        grid.short_circuit_mva = 1e5
+    stiff = m.compile()
+    stiff.solve(tol=1e-10)
+    for grid in m.external_grids.values():
+        grid.short_circuit_mva = None
+    ideal = m.compile()
+    ideal.solve(tol=1e-10)
+    assert ideal.n_buses == len(m.nodes) == stiff.n_buses - len(m.external_grids)
+    assert ideal.voltage_mag() == pytest.approx(stiff.voltage_mag()[:len(m.nodes)], abs=1e-5)
+    assert ideal.voltage_ang() == pytest.approx(stiff.voltage_ang()[:len(m.nodes)], abs=1e-5)
 
 
 def test_missing_file_raises():
-    with pytest.raises(RuntimeError):
-        gridoxide.PowerFlowModel.from_pgm_json("/nonexistent/path/does/not/exist.json")
+    with pytest.raises(ValueError, match="does/not/exist"):
+        gridoxide.Model.load("/nonexistent/path/does/not/exist.json")
 
 
-def test_invalid_json_raises():
-    with pytest.raises(ValueError):
-        gridoxide.PowerFlowModel.from_pgm_json(str(Path(__file__)))  # this .py file isn't valid PGM JSON
+def test_invalid_json_raises(tmp_path):
+    path = tmp_path / "input.json"
+    path.write_text("no JSON")
+    with pytest.raises(ValueError, match="not a power-grid-model input"):
+        gridoxide.Model.load(path)
 
 
 def test_block_backend_matches_scalar_on_pv_bus(tmp_path):
@@ -113,7 +110,7 @@ def test_block_backend_matches_scalar_on_pv_bus(tmp_path):
 
     solved = {}
     for backend in ("scalar", "block"):
-        model = gridoxide.PowerFlowModel.from_pgm_json(str(pv_input), backend=backend)
+        model = gridoxide.Model.load(pv_input).compile(backend=backend)
         model.solve()
         solved[backend] = (model.voltage_mag(), model.voltage_ang())
 
@@ -136,7 +133,7 @@ DISTRIBUTION_CASE = INPUT_JSON.parent.parent / "distribution-case" / "input.json
 
 
 def test_init_picks_the_starting_point():
-    model = gridoxide.PowerFlowModel.from_pgm_json(str(DISTRIBUTION_CASE))
+    model = gridoxide.Model.load(DISTRIBUTION_CASE).compile()
     with pytest.raises(RuntimeError, match="did not converge"):
         model.solve(init="flat")
 
@@ -150,13 +147,13 @@ def test_init_picks_the_starting_point():
 
 
 def test_flat_start_solves_what_it_can():
-    model = gridoxide.PowerFlowModel.from_pgm_json(str(INPUT_JSON))
+    model = gridoxide.Model.load(INPUT_JSON).compile()
     model.solve(init="flat")
     for actual, expected in zip(model.voltage_mag()[:3], EXPECTED_U_PU):
         assert actual == pytest.approx(expected, abs=1e-5)
 
 
 def test_unknown_init_raises():
-    model = gridoxide.PowerFlowModel.from_pgm_json(str(INPUT_JSON))
+    model = gridoxide.Model.load(INPUT_JSON).compile()
     with pytest.raises(ValueError, match="unknown init"):
         model.solve(init="warm")

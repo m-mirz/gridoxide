@@ -25,9 +25,9 @@ pip install gridoxide
 ```python
 import gridoxide
 
-model = gridoxide.PowerFlowModel.from_pgm_json("grid.json", backend="klu_native")
-model.solve()
-print(model.voltage_mag(), model.voltage_ang())
+model = gridoxide.Model.load("grid.json")   # or a MATPOWER case, or a folder of CGMES profiles
+result = model.power_flow()
+print(result.v_pu, result.angle)
 ```
 
 Chat — `gridmcp` is an [MCP](https://modelcontextprotocol.io) server that lets an LLM chat find,

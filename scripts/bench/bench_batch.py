@@ -65,7 +65,7 @@ n_scenarios = int(sys.argv[3]) if len(sys.argv) > 3 else 256
 REPEATS = 3
 
 t0 = time.perf_counter()
-model = gridoxide.PowerFlowModel.from_pgm_json(path, backend=backend)
+model = gridoxide.Model.load(path).compile(backend=backend)
 t1 = time.perf_counter()
 print(f"model construction: {(t1 - t0) * 1e3:.3f} ms", file=sys.stderr)
 
@@ -73,14 +73,14 @@ print(f"model construction: {(t1 - t0) * 1e3:.3f} ms", file=sys.stderr)
 rng = random.Random(20260726)
 scales = [rng.uniform(0.8, 1.2) for _ in range(n_scenarios)]
 
-default_threads = gridoxide.PowerFlowModel.default_threads()
+default_threads = os.cpu_count() or 1
 n_physical = physical_cores()
 thread_counts = [t for t in (1, 2, 4, 8, 16, 32) if t <= default_threads]
 if default_threads not in thread_counts:
     thread_counts.append(default_threads)
 
-print(f"nodes={model.n_nodes}  backend={backend}  scenarios={n_scenarios}")
-print(f"cores: {n_physical} physical, {default_threads} logical (rayon default)")
+print(f"nodes={model.n_buses}  backend={backend}  scenarios={n_scenarios}")
+print(f"cores: {n_physical} physical, {default_threads} logical")
 print()
 
 results = {}

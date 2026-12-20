@@ -126,15 +126,14 @@ shows a stale position.
 
 ## From Python
 
-See [Python Bindings](../getting_started/python.md#node-breaker-topology-and-switches):
+See [Python Bindings](../getting_started/python.md#switches):
 
 ```python
-model = gridoxide.PowerFlowModel.from_cgmes(
-    paths, topology="node_breaker", retain="busbar_adjacent"
-)
-for switch_id, mrid, kind, bus_from, bus_to, is_open, branch in model.switches():
+model = gridoxide.Model.load("cgmes_folder")
+grid = model.compile(retain=model.switches)   # or the ids of some
+for mrid, branch, is_open in grid.switches():
     ...
-model.set_switch(switch_id, True)
+grid.set_switch(mrid, True)
 ```
 
 ### `Constrain`: the exact alternative

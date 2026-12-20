@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Runs gridoxide's CGMES import + solve directly via its native Python
-bindings (`gridoxide.PowerFlowModel.from_cgmes`, `src/python.rs`) and times
+bindings (`gridoxide.Model.load`, `src/python.rs`) and times
 repeated `solve()` calls with the `KluNative` backend by default — the CGMES
 counterpart to `bench_gridoxide_native.py`'s own PGM-JSON benchmark, and the
 gridoxide side of `bench_pypowsybl_cgmes.py`'s comparison.
@@ -16,7 +16,7 @@ Also reports each solved bus's deviation from the fixture's own published
 tool-vs-tool comparison, an independent accuracy check against the
 fixture's own reference solution, exactly like `assert_matches_sv`/
 `assert_matches_sv_percentile` already do on the Rust test side
-(`tests/cgmes_common/mod.rs`). `bus_index_for_mrid`/`voltage_kv` are the
+(`tests/cgmes_common/mod.rs`). `bus_of`/`voltage_kv` are the
 Python-binding equivalents of that same Rust-side lookup.
 """
 import sys
@@ -39,11 +39,12 @@ backend = "klu_native"
 print(f"[{fixture_name}] gridoxide ({backend})", file=sys.stderr)
 
 t0 = time.perf_counter()
-model = gridoxide.PowerFlowModel.from_cgmes(profile_paths, backend=backend)
+grid = gridoxide.Model.load(profile_paths, buses="reported")
+model = grid.compile(backend=backend)
 t1 = time.perf_counter()
 print(f"model construction: {(t1 - t0) * 1e3:.3f} ms", file=sys.stderr)
 
-n_node = model.n_nodes
+n_node = model.n_buses
 
 # Warm-up (first-call overhead, including first symbolic factorization),
 # then timed runs — same methodology as bench_gridoxide_native.py.
@@ -65,7 +66,7 @@ print(f"voltage_mag min/max = {min(vm):.6f} / {max(vm):.6f}")
 
 # Cold construction+solve, comparable to the other tools' own figure.
 t0 = time.perf_counter()
-model2 = gridoxide.PowerFlowModel.from_cgmes(profile_paths, backend=backend)
+model2 = gridoxide.Model.load(profile_paths, buses="reported").compile(backend=backend)
 model2.solve()
 t1 = time.perf_counter()
 print(f"cold (construct+solve): {(t1 - t0) * 1e3:.3f} ms")
@@ -80,12 +81,11 @@ if sv_paths:
     voltage_kv = model.voltage_kv()
     errors = []
     for tn_mrid, (exp_kv, _angle_deg) in expected.items():
-        idx = model.bus_index_for_mrid(tn_mrid)
+        idx = model.bus_of(tn_mrid) if tn_mrid in grid.nodes else None
         if idx is None:
             continue
-        # A solved voltage_mag of exactly 0.0 is PowerFlowModel.solve()'s
-        # fixed placeholder for a sourceless island (see its own doc
-        # comment), not a real solution to compare against — skip it.
+        # Zero is a part of the grid without a source, not a solution to
+        # compare against.
         if voltage_kv[idx] == 0.0:
             continue
         errors.append(abs(voltage_kv[idx] - exp_kv) / exp_kv)

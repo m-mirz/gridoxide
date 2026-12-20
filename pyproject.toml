@@ -15,7 +15,7 @@ classifiers = [
 
 # `gridoxide.matpower` (python/gridoxide/matpower.py) needs numpy/scipy for
 # `.mat` reading, kept as an optional extra, separate from the core
-# `PowerFlowModel` bindings, which have no Python-level dependencies of
+# `Model` bindings, which have no Python-level dependencies of
 # their own. `gridoxide.generate_grid` needs no extra (pure stdlib), so it
 # isn't listed here. 
 [project.optional-dependencies]

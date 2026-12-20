@@ -91,3 +91,11 @@ impl Default for DcOptions {
         }
     }
 }
+
+/// Takes each shunt's conductance as a load at nominal voltage, as MATPOWER's DC model does: the
+/// DC equations have no term for it.
+pub fn shunts_as_load(buses: &mut [crate::types::Bus], shunts: &[crate::network::ShuntAdm]) {
+    for shunt in shunts {
+        buses[shunt.at].p_spec -= shunt.y.re;
+    }
+}

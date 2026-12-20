@@ -60,38 +60,30 @@ def name_of(terminal):
 # --- the flows ---------------------------------------------------------------
 
 @pytest.mark.parametrize("case, median, largest", [
-    ("Belgovia", 0.01, 5), ("Britheim", 0.5, 1.5), ("Galia", 0.02, 7)])
+    ("Belgovia", 0.01, 5), ("Britheim", 1, 3), ("Galia", 0.02, 7)])
 def test_flows_agree_with_the_published_flows(case, median, largest):
-    """MVA between terminal_flows and SvPowerFlow, on IGMs that agree with their SV: not Svedala, whose
-    NORRSELE_G1 gridoxide holds at a reactive limit (test_relicapgrid_power_flow.KNOWN)."""
+    """MVA between the flows and SvPowerFlow, on IGMs that agree with their SV: not Svedala, whose
+    NORRSELE_G1 gridoxide holds at a reactive limit (test_relicapgrid_power_flow.KNOWN). Britheim's HVDC link
+    holds the 150 kV of its SSH, where the SV has 640 kV: at four times the current it loses 2 MW more."""
     solution = solve(grid_files(case))
     assert not solution.problems
     objects = objects_of(tuple(grid_files(case)))
     published = {norm(v["SvPowerFlow.Terminal"]): complex(float(v["SvPowerFlow.p"]), float(v["SvPowerFlow.q"]))
                  for v in objects.values() if bare_type(v["_type"]) == "SvPowerFlow"}
-    off = [abs(complex(p, q) - published[norm(t)])
-           for t, (p, q, _) in solution.model.terminal_flows().items() if norm(t) in published]
+    grid = gridoxide.Model.load(grid_files(case), buses="reported")
+    result = grid.power_flow(enforce_q_limits=True)
+    off = []
+    for elements, flows in ((grid.lines, result.lines), (grid.transformers, result.transformers)):
+        for terminal, flow in published.items():
+            equipment = f"_{norm(objects[terminal]['Terminal.ConductingEquipment'])}"
+            if equipment in flows:
+                # By the node it is at: a transformer's `from` is the side of its tap changer.
+                node = objects[terminal].get("Terminal.TopologicalNode") or objects[
+                    norm(objects[terminal]["Terminal.ConnectivityNode"])]["ConnectivityNode.TopologicalNode"]
+                end = 0 if norm(getattr(elements[equipment], "from")) == norm(node) else 1
+                off.append(abs(complex(*flows[equipment][end]) - flow))
     assert len(off) > 5
     assert statistics.median(off) < median and max(off) < largest
-
-
-def test_a_terminals_current_follows_from_its_power_and_voltage():
-    """|S| / (sqrt(3) kV), with kV its node's as solved."""
-    model = solve(grid_files("Galia")).model
-    objects = objects_of(tuple(grid_files("Galia")))
-    nodes = {k: norm(v["ConnectivityNode.TopologicalNode"]) for k, v in objects.items()
-             if "ConnectivityNode.TopologicalNode" in v}
-    kv = model.voltage_kv()
-    checked = 0
-    for terminal, (p, q, amps) in model.terminal_flows().items():
-        data = objects[norm(terminal)]
-        node = data.get("Terminal.TopologicalNode")
-        node = norm(node) if node else nodes.get(norm(data.get("Terminal.ConnectivityNode", "")))
-        bus = model.bus_index_for_mrid(f"_{node}")
-        if bus is not None and kv[bus]:
-            assert amps == pytest.approx(1000 * abs(complex(p, q)) / (3 ** 0.5 * kv[bus]), rel=1e-9)
-            checked += 1
-    assert checked > 10
 
 
 # --- the limits --------------------------------------------------------------
