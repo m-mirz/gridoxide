@@ -88,7 +88,7 @@ A loop therefore declares what it invalidated and the driver acts on it:
 | Loop | What it changes | `Invalidates` | What the driver does |
 |---|---|---|---|
 | Distributed slack | `p_spec` only | `Nothing` | nothing — the Jacobian is unchanged |
-| Reactive limits | `bus_type`, hence `n_unknowns` | `Pattern` | `PersistentSolver::reset` |
+| Reactive limits | `bus_type`, hence `n_unknowns` | `Nothing` | nothing — the solver keeps a factorization per assignment of bus types |
 | Tap control | `Transformer::tap`, hence Y-bus *values* | `Admittances` | restamp, then `invalidate_admittances` |
 
 `invalidate_admittances` drops the cached Jacobian pattern and keeps the per-backend

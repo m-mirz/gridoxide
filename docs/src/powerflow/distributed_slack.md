@@ -94,7 +94,7 @@ Jacobian's sparsity pattern does not — and
 [`PersistentSolver`](../solvers/backends.md) keeps its symbolic factorization across every pass.
 
 That is the opposite of the [Q-limit loop](./q_limits.md), which switches buses `PV → PQ` and
-must therefore `reset()` each time it does. The two outer loops look alike and cost very
+therefore needs another factorization each time it does. The two outer loops look alike and cost very
 differently.
 
 ## Reading the result

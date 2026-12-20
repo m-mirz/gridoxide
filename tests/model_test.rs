@@ -201,6 +201,48 @@ fn a_changed_model_solves_as_the_changed_case() {
     check(&model, &case, "a generator that holds a voltage");
 }
 
+/// What a power flow keeps for the next one must not show in its result, whatever the change leaves
+/// valid of it: everything, the pattern of the matrix, or nothing.
+#[test]
+fn what_is_kept_of_the_last_power_flow_does_not_show() {
+    let mut model = matpower::to_model(&case("matpower/case118.m")).unwrap();
+    let limits = PowerFlowOptions {
+        enforce_q_limits: true,
+        max_outer_iter: 30,
+        ..options()
+    };
+    let check = |model: &Model, what: &str| {
+        for options in [options(), limits.clone(), options()] {
+            let kept = model.power_flow(options.clone()).unwrap();
+            let first = model.clone().power_flow(options).unwrap();
+            assert!(kept.converged && first.converged, "{what}");
+            assert!(difference(&kept, &first) < 1e-9, "{what}");
+        }
+    };
+    check(&model, "nothing");
+    model.loads.get_mut("load 59").unwrap().p = 50.0.into();
+    check(&model, "a load");
+    model.lines.get_mut("branch 3").unwrap().x *= 1.5;
+    check(&model, "an impedance");
+    model.lines.get_mut("branch 3").unwrap().in_service = false.into();
+    check(&model, "a line out of service");
+    model.lines.get_mut("branch 3").unwrap().in_service = true.into();
+    check(&model, "and back");
+    model.generators.get_mut("gen 5").unwrap().in_service = false;
+    check(&model, "a generator that holds a voltage");
+}
+
+#[test]
+fn a_transformer_opened_after_a_power_flow_cuts_off_what_is_behind_it() {
+    let mut model = small();
+    assert!(solved(&model).voltages.contains("far"));
+    model.transformers.get_mut("t").unwrap().in_service = false.into();
+    let cut = solved(&model);
+    assert_eq!(cut.voltages.ids(), ["hv"]);
+    model.transformers.get_mut("t").unwrap().in_service = true.into();
+    assert_eq!(difference(&solved(&model), &solved(&small())), 0.0);
+}
+
 #[test]
 fn a_copy_changes_apart_from_the_model() {
     let model = matpower::to_model(&case("matpower/case14.m")).unwrap();

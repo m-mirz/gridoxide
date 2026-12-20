@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use gridoxide::json::NetworkData;
-use gridoxide::network::{YBusSparse, build_ybus, linear_initial_guess};
+use gridoxide::network::{YBusSparse, build_ybus, build_ybus_with_outages, linear_initial_guess};
 use gridoxide::solver::{
     IslandStatus, JacobianBackend, PersistentSolver, newton_raphson_with_backend,
 };
@@ -164,6 +164,37 @@ fn assert_kept_order_survives_new_admittances(backend: JacobianBackend) {
             (f.voltage_mag, f.voltage_ang)
         );
     }
+}
+
+/// An outage leaves the matrix its pattern, with zeros where the branch was, but not its islands.
+#[test]
+fn new_admittances_can_cut_off_a_bus() {
+    let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    path.push("tests/data/network.json");
+    let network: NetworkData =
+        serde_json::from_str(&fs::read_to_string(path).expect("read")).expect("parse");
+    let (buses, ybus) = load_network();
+
+    let mut solver = PersistentSolver::new(JacobianBackend::KluNative);
+    solver.solve(&mut buses.clone(), &ybus, 1e-10, 20);
+
+    let outaged: Vec<bool> = (network.lines.iter())
+        .map(|l| l.from == 2 || l.to == 2)
+        .collect();
+    let cut = build_ybus_with_outages(buses.len(), &network.lines, &[], &outaged).finish();
+    assert!(ybus.same_pattern(&cut));
+    solver.invalidate_admittances();
+    let islands = solver.solve(&mut buses.clone(), &cut, 1e-10, 20);
+    let statuses: Vec<_> = (islands.iter())
+        .map(|i| (i.bus_indices.clone(), i.status))
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            (vec![0, 1], IslandStatus::Converged),
+            (vec![2], IslandStatus::NoReferenceBus)
+        ]
+    );
 }
 
 #[test]

@@ -100,7 +100,7 @@ impl Bus {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Line {
     pub from: usize,
     pub to: usize,
@@ -115,7 +115,7 @@ pub struct Line {
 ///
 /// `tap` = k · exp(j · clock · π/6) where k is the off-nominal voltage-magnitude ratio
 /// and the argument encodes the vector-group phase shift. `tap.norm()` gives k.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Transformer {
     pub from: usize,
     pub to: usize,

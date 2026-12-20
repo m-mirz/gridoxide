@@ -366,13 +366,30 @@ pub fn newton_raphson_with_backend(
 ///
 /// Call [`reset`](Self::reset) (or construct a new `PersistentSolver`) if
 /// the topology itself changes between solves — a different set of lines,
-/// transformers, or bus types — since the cached ordering would otherwise
+/// or transformers — since the cached ordering would otherwise
 /// silently apply to the wrong sparsity pattern. Changing only bus
 /// *values* (`p_spec`, `q_spec`, `voltage_mag`/`voltage_ang` initial guess)
 /// between calls is exactly the case this is designed for and needs no
-/// reset.
+/// reset. Nor do changed bus types: each assignment of them has a
+/// factorization of its own, and the last few are kept.
 pub struct PersistentSolver {
     backend: JacobianBackend,
+    /// The Y-bus's connected components. They depend on its structure and on
+    /// which entries are zero, as those of a branch out of service can be.
+    /// Finding them cost 4% of a warm solve on case9241pegase.
+    components: Option<Vec<Vec<usize>>>,
+    /// The one used last is at the end.
+    analyzed: Vec<Analyzed>,
+    scratch: NewtonScratch,
+}
+
+/// How many assignments of bus types a [`PersistentSolver`] keeps the factorizations of: reactive
+/// limits go through a few of them in one power flow, and through the same ones in the next.
+const KEPT: usize = 6;
+
+/// What depends on the bus types, as they say which equations there are.
+struct Analyzed {
+    types: Vec<BusType>,
     /// Backend-independent, so one cache serves whichever backend is
     /// selected.
     ///
@@ -382,18 +399,11 @@ pub struct PersistentSolver {
     /// every iteration. So this is valid only while the Y-bus **values** are
     /// unchanged too, which is automatic for an ordinary batch (every scenario
     /// shares one Y-bus) and is not automatic for a contingency sweep (each
-    /// outage has its own). See [`invalidate_admittances`](Self::invalidate_admittances).
+    /// outage has its own). See [`PersistentSolver::invalidate_admittances`].
     jacobian: Option<JacobianPattern>,
-    /// The Y-bus's connected components, which depend on its structure alone
-    /// — the same thing the symbolic factorization assumes fixed until
-    /// [`reset`](Self::reset), and kept by
-    /// [`invalidate_admittances`](Self::invalidate_admittances) for the same
-    /// reason. Finding them cost 4% of a warm solve on case9241pegase.
-    components: Option<Vec<Vec<usize>>>,
     /// The general sparse LU, for every backend but `Block`.
     lu: SparseLu,
     block: Option<BlockSymbolic>,
-    scratch: NewtonScratch,
 }
 
 /// The Newton loop's per-iteration arrays, kept between solves. On a large
@@ -410,10 +420,8 @@ impl PersistentSolver {
     pub fn new(backend: JacobianBackend) -> Self {
         Self {
             backend,
-            jacobian: None,
             components: None,
-            lu: SparseLu::new(backend.lu_backend()),
-            block: None,
+            analyzed: Vec::new(),
             scratch: NewtonScratch::default(),
         }
     }
@@ -462,17 +470,36 @@ impl PersistentSolver {
         let classified = classify(buses, components);
         mark_unreferenced_islands(buses, &classified);
 
+        let same_types = |a: &Analyzed| {
+            a.types.len() == buses.len()
+                && a.types.iter().zip(&*buses).all(|(t, b)| *t == b.bus_type)
+        };
+        let analyzed = match self.analyzed.iter().rposition(same_types) {
+            Some(at) => self.analyzed.remove(at),
+            None => Analyzed {
+                types: buses.iter().map(|b| b.bus_type).collect(),
+                jacobian: None,
+                lu: SparseLu::new(self.backend.lu_backend()),
+                block: None,
+            },
+        };
+        if self.analyzed.len() == KEPT {
+            self.analyzed.remove(0);
+        }
+        self.analyzed.push(analyzed);
+        let analyzed = self.analyzed.last_mut().expect("just pushed");
+
         let stats = match self.backend {
             JacobianBackend::Block => {
-                newton_raphson_block_cached(buses, ybus, tol, max_iter, &mut self.block)
+                newton_raphson_block_cached(buses, ybus, tol, max_iter, &mut analyzed.block)
             }
             _ => newton_raphson_cached(
                 buses,
                 ybus,
                 tol,
                 max_iter,
-                &mut self.lu,
-                &mut self.jacobian,
+                &mut analyzed.lu,
+                &mut analyzed.jacobian,
                 &mut self.scratch,
             ),
         };
@@ -481,9 +508,11 @@ impl PersistentSolver {
         (reports, stats)
     }
 
-    /// Discards any cached symbolic factorization. Call this before the
-    /// next `solve()` if the topology (not just bus values) has changed
-    /// since the last call.
+    /// Whether there is any factorization a solve may use again.
+    pub(crate) fn is_analyzed(&self) -> bool {
+        !self.analyzed.is_empty()
+    }
+
     /// Invalidates the cached Jacobian recipe while **keeping** every
     /// backend's symbolic factorization.
     ///
@@ -503,10 +532,13 @@ impl PersistentSolver {
     /// independent solves.
     ///
     /// Use [`reset`](Self::reset) instead when the pattern itself changed:
-    /// a different bus-type assignment, or a topology whose branches were
-    /// genuinely dropped rather than zeroed.
+    /// a topology whose branches were genuinely dropped rather than zeroed.
     pub fn invalidate_admittances(&mut self) {
-        self.jacobian = None;
+        for analyzed in &mut self.analyzed {
+            analyzed.jacobian = None;
+        }
+        // An entry that became zero connects its buses no more.
+        self.components = None;
     }
 
     /// Takes a changed admittance `Y[i][k]` into the cached Jacobian, for a
@@ -514,16 +546,17 @@ impl PersistentSolver {
     /// [`YBusSparse::set`]): what [`invalidate_admittances`](Self::invalidate_admittances)
     /// does by re-deriving the whole pattern, for one entry.
     pub fn set_admittance(&mut self, i: usize, k: usize, y: num_complex::Complex<f64>) {
-        if let Some(pattern) = self.jacobian.as_mut() {
+        for pattern in self.analyzed.iter_mut().filter_map(|a| a.jacobian.as_mut()) {
             pattern.set_admittance(i, k, y);
         }
     }
 
+    /// Discards any cached symbolic factorization. Call this before the
+    /// next `solve()` if the topology (not just bus values or types) has
+    /// changed since the last call.
     pub fn reset(&mut self) {
-        self.jacobian = None;
         self.components = None;
-        self.lu.reset();
-        self.block = None;
+        self.analyzed.clear();
     }
 }
 

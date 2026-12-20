@@ -467,9 +467,6 @@ pub unsafe extern "C" fn gridoxide_powerflow_solve_enforcing_q_limits(
             )
             .0
         };
-        // The outer loop switches bus types, so the handle's cached
-        // factorization no longer matches the network it was built for.
-        model.solver.reset();
         let stats = stats_from_islands(&islands);
         model.finish(islands, stats)
     })
@@ -546,8 +543,6 @@ pub unsafe extern "C" fn gridoxide_powerflow_solve_distributing_slack(
         };
         let report = slack.into_report();
         model.slack_shift = report.shift;
-        // The loop leaves its own solver behind; ours never saw those solves.
-        model.solver.reset();
 
         // Reconstruct stats from the islands: the outer-loop driver reports
         // per-island statuses rather than one inner solve's `SolveStats`.
@@ -652,9 +647,6 @@ pub unsafe extern "C" fn gridoxide_powerflow_solve_with_controls(
         if let Some(l) = slack {
             model.slack_shift = l.into_report().shift;
         }
-        // A `PV → PQ` switch changes the sparsity pattern, so the handle's
-        // cached factorization is stale whenever the Q-limit loop ran.
-        model.solver.reset();
         let stats = stats_from_islands(&islands);
         model.finish(islands, stats)
     })

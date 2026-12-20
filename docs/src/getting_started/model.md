@@ -341,6 +341,12 @@ grid. See
 
 The solvers work on numbered buses in per unit, with the power at each bus as one sum. That network is
 made from the model for an analysis, and the balanced one is kept until the model changes, so several
-analyses of an unchanged model share it. After any change it is made anew as a whole, in memory. For
-thousands of scenarios on one grid, the batch methods of
+analyses of an unchanged model share it. After any change it is made anew, in memory.
+
+The model also keeps the [symbolic factorization](../solvers/backends.md) of its last balanced power
+flow. It depends only on which buses are connected and which hold their voltage, so after a change of
+a load, an output or an impedance the next power flow takes about a third to half of the time of the
+first one. A copy of a model starts without.
+
+For thousands of scenarios on one grid, the batch methods of
 [`m.compile()`](./python.md#compiledmodel-many-runs-on-one-grid) are faster.

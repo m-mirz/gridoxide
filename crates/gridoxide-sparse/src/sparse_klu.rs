@@ -359,6 +359,10 @@ impl crate::sparse::LinearSolver for KluRealSystem {
     }
 }
 
+// SAFETY: `symbolic` and `numeric` belong to this system alone, and KLU keeps no state outside them
+// and `common`. Every call that uses them takes `&mut self`.
+unsafe impl Send for KluRealSystem {}
+
 impl Drop for KluRealSystem {
     fn drop(&mut self) {
         unsafe {

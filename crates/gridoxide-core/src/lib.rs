@@ -308,6 +308,16 @@ pub struct OuterLoopOutcome {
 }
 
 impl PowerFlowReport {
+    /// Whether Newton's method ended in every island with a supply.
+    pub(crate) fn settled(&self) -> bool {
+        self.islands.iter().all(|i| {
+            !matches!(
+                i.status,
+                solver::IslandStatus::Singular | solver::IslandStatus::MaxIterationsReached
+            )
+        })
+    }
+
     /// The shape every method-specific constructor starts from.
     fn empty(buses: Vec<Bus>, status: SolveStatus) -> Self {
         Self {
@@ -408,7 +418,18 @@ pub fn run_power_flow_with_remote(
             let ybus = finished_ybus(buses.len(), lines, transformers, shunts);
             initialize_newton(&mut buses, lines, transformers, &ybus, opts.init, opts.dc);
 
-            newton_with_loops(buses, lines, transformers, shunts, taps, remote, ybus, opts)
+            let mut solver = PersistentSolver::new(opts.backend);
+            newton_with_loops(
+                &mut solver,
+                buses,
+                lines,
+                transformers,
+                shunts,
+                taps,
+                remote,
+                &ybus,
+                opts,
+            )
         }
     }
 }
@@ -470,16 +491,18 @@ pub fn initialize_newton(
 /// [`PersistentSolver::solve_with_stats`] call and the report's `outer` field
 /// stays `None` — the path every existing caller takes, unchanged in what it
 /// computes.
+///
+/// `ybus` is that of the branches and shunts, and `solver` may have solved it before.
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
-fn newton_with_loops(
+pub(crate) fn newton_with_loops(
+    solver: &mut PersistentSolver,
     mut buses: Vec<Bus>,
     lines: &[Line],
     transformers: &[Transformer],
     shunts: &[ShuntAdm],
     taps: TapData<'_>,
     remote: RemoteControlData<'_>,
-    mut ybus: network::YBusSparse,
+    ybus: &network::YBusSparse,
     opts: PowerFlowOptions,
 ) -> PowerFlowReport {
     let wants_taps = opts.control_taps && !taps.is_empty();
@@ -490,8 +513,7 @@ fn newton_with_loops(
         && !wants_taps
         && !wants_remote
     {
-        let mut solver = PersistentSolver::new(opts.backend);
-        let (islands, stats) = solver.solve_with_stats(&mut buses, &ybus, opts.tol, opts.max_iter);
+        let (islands, stats) = solver.solve_with_stats(&mut buses, ybus, opts.tol, opts.max_iter);
         return PowerFlowReport {
             buses,
             islands,
@@ -514,6 +536,7 @@ fn newton_with_loops(
     // Owned copies, because a tap loop mutates them and the caller handed over
     // shared slices. Returned on the report so the moved positions are not
     // lost — a tap position is an answer here, not an input.
+    let mut ybus = ybus.clone();
     let mut transformers = transformers.to_vec();
     let mut changers = taps.changers.to_vec();
 
@@ -566,11 +589,11 @@ fn newton_with_loops(
         if let Some(l) = voltage.as_mut() {
             list.push(l);
         }
-        outerloop::solve_with_loops(
+        outerloop::solve_with_loops_on(
+            solver,
             &mut ctx,
             opts.tol,
             opts.max_iter,
-            opts.backend,
             &mut list,
             opts.max_outer_iter,
         )
