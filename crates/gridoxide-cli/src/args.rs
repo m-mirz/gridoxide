@@ -458,8 +458,8 @@ fn parse_complex(raw: &str) -> Result<num_complex::Complex<f64>, String> {
 /// has costs, or the one --gridox names. Needs the `opf` feature.
 #[derive(Args)]
 pub struct OpfArgs {
-    /// A PGM JSON document, a MATPOWER case (.m) for the AC problem, or a
-    /// directory of CGMES profiles
+    /// A PGM JSON document, a MATPOWER case (.m) or a directory of CGMES
+    /// profiles
     pub network: String,
     /// The `.gridox.json` file with what the machines of a CGMES model cost, by
     /// mRID, and any limits on angle differences
@@ -473,7 +473,7 @@ pub struct OpfArgs {
     #[arg(long, value_name = "OPF.JSON")]
     pub data: Option<String>,
     /// Solve the DC problem: active power on b-theta, with load shedding and
-    /// the locational marginal prices that follow from it. PGM JSON only
+    /// the locational marginal prices that follow from it
     #[arg(long)]
     pub dc: bool,
     /// Forbid load shedding (with --dc)

@@ -4059,11 +4059,14 @@ fn dc_opf(
         allow_shedding,
     };
     let approximation = parse_dc_approximation(dc_approximation)?;
-    let network = crate::pgm::opf::dc_opf_network_from_pgm(input, &data, freq_hz, approximation)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let generator_index: Vec<usize> = network.generators.iter().map(|g| g.index).collect();
+    let refused = |e: String| PyValueError::new_err(e);
+    let model =
+        crate::pgm::opf::to_model(&input, &data, freq_hz).map_err(|e| refused(e.to_string()))?;
+    let problem = crate::opf::from_model::dc_problem(&model, approximation)
+        .map_err(|e| refused(e.to_string()))?;
 
-    let opf = DcOpf::build(network, options).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let opf =
+        DcOpf::build(problem.network, options).map_err(|e| PyValueError::new_err(e.to_string()))?;
     let solution = match solver {
         "ipm" => {
             let mut s = IpmSolver::new();
@@ -4102,30 +4105,49 @@ fn dc_opf(
         )));
     }
 
-    let binding = result
-        .binding
-        .iter()
-        .map(|b| {
+    // Lists by the documents' order, as `ac_opf`'s.
+    let read = problem.back.read_dc(&model, &result);
+    let flows: Vec<f64> = (read.lines.iter().chain(read.transformers.iter()))
+        .map(|(_, &p)| p)
+        .collect();
+    let binding = (result.binding.iter().zip(&read.binding))
+        .map(|(b, of)| {
+            let transformer = || {
+                let at = model.transformers.position(&of.id);
+                model.lines.len() + at.expect("a line or a transformer")
+            };
+            let branch = model.lines.position(&of.id).unwrap_or_else(transformer);
+            let (flow, rate, price) = (b.flow, b.rate, b.price);
             Py::new(
                 py,
                 DcOpfBinding {
-                    branch: b.branch,
-                    flow: b.flow,
-                    rate: b.rate,
-                    price: b.price,
+                    branch,
+                    flow,
+                    rate,
+                    price,
                 },
             )
         })
         .collect::<PyResult<Vec<_>>>()?;
+    let by_node = |table: &crate::model::Table<f64>| -> Vec<f64> {
+        (model.nodes.ids().iter())
+            .map(|id| table.get(id).copied().unwrap_or(0.0))
+            .collect()
+    };
 
     Ok(DcOpfResult {
         objective: result.objective,
-        dispatch: result.dispatch,
-        generator_index,
-        angles: result.angles,
-        flows: result.flows,
-        lmp: result.lmp,
-        shed: result.shed,
+        dispatch: read.generators.iter().map(|(_, &p)| p).collect(),
+        generator_index: (data.generator.iter())
+            .filter(|g| read.generators.contains(&format!("generator {}", g.index)))
+            .map(|g| g.index)
+            .collect(),
+        angles: (by_node(&read.angles).iter())
+            .map(|a| a.to_radians())
+            .collect(),
+        flows,
+        lmp: by_node(&read.prices),
+        shed: read.shed.iter().map(|(_, &p)| p).collect(),
         binding,
     })
 }

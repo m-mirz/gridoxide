@@ -168,10 +168,10 @@ fn ac_opf_reads_matpower() {
         .unwrap_or_else(|| panic!("no cost in {text}"));
     assert!((cost - 8081.53).abs() < 0.05, "{cost}");
 
-    // The DC OPF and --data are a PGM document's.
-    for extra in [&["--dc"][..], &["--data", "x.json"]] {
-        let mut args = vec!["opf", path];
-        args.extend_from_slice(extra);
-        assert_eq!(run(&args).status.code(), Some(1), "{args:?}");
-    }
+    let dc = stdout_of(&run(&["opf", path, "--dc"]));
+    assert!(dc.contains("total cost: 7642.59"), "{dc}");
+
+    // --data is a PGM document's.
+    let args = ["opf", path, "--data", "x.json"];
+    assert_eq!(run(&args).status.code(), Some(1));
 }

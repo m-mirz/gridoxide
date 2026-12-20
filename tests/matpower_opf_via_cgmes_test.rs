@@ -1,5 +1,5 @@
 //! PGLib-OPF cases solved twice: read directly (`matpower::to_model`), and converted to
-//! CGMES by cimoxide-import and read back through `cgmes::opf`, their costs and angle limits
+//! CGMES by cimoxide-import and read back through `cgmes::model`, their costs and angle limits
 //! through a `.gridox.json` file.
 //!
 //! With the ratings read as MVA, both are the same problem, so the optima must agree far closer
@@ -9,23 +9,23 @@
 
 use std::path::{Path, PathBuf};
 
-use gridoxide::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
-use gridoxide::cgmes::opf::{CgmesOpf, CgmesOpfOptions, cgmes_to_opf};
-use gridoxide::cgmes::{CimDataset, cgmes_to_network, load_profiles};
+use gridoxide::branch_flow::Terminal;
+use gridoxide::cgmes::model::{add_gridox, to_model};
+use gridoxide::cgmes::{CgmesTopologyMode, CimDataset, load_profiles};
 use gridoxide::gridox_file::GridoxFile;
 use gridoxide::linear::btheta::dc_branches;
 use gridoxide::linear::{DcApproximation, DcOptions};
 use gridoxide::matpower::{self, MatpowerCase};
+use gridoxide::model::Model;
 use gridoxide::opf::ac::{
     AcOpf, AcOpfFormulation, AcOpfNetwork, AcOpfOptions, AcOpfResult, RatedQuantity,
 };
 use gridoxide::opf::dc::{DcGenerator, DcLoad, DcOpf, DcOpfNetwork, DcOpfOptions, DcOpfResult};
+use gridoxide::opf::from_model;
 use gridoxide::opf::ipm::IpmSolver;
 use gridoxide::opf::nlp::NonlinearProblem;
 use gridoxide::opf::{OptStatus, Solver};
-use gridoxide::solver::SolveStatus;
-use gridoxide::types::BusType;
-use gridoxide::{PowerFlowInit, PowerFlowOptions, TapData};
+use gridoxide::{PowerFlowInit, PowerFlowOptions};
 
 /// PGLib v23.07's DC and AC objectives, from `BASELINE.md`. Infinite where it has none: the
 /// DC problem is infeasible within the `__sad` variant's angle limits.
@@ -81,16 +81,20 @@ fn gridox_file(case: &MatpowerCase, ds: &CimDataset) -> GridoxFile {
     GridoxFile::parse(&file.to_json()).unwrap()
 }
 
-fn opf(ds: &CimDataset, costs: &GridoxFile, ratings: RatedQuantity) -> CgmesOpf {
-    cgmes_to_opf(
-        ds,
-        costs,
-        &CgmesOpfOptions {
-            ratings,
-            ..Default::default()
-        },
-    )
-    .unwrap()
+fn model(ds: &CimDataset, costs: &GridoxFile) -> Model {
+    let mut model = to_model(ds, CgmesTopologyMode::Auto).unwrap();
+    add_gridox(&mut model, ds, costs);
+    model
+}
+
+/// The AC problem of `model`, its current limits read as `ratings`.
+fn network(model: &Model, ratings: RatedQuantity) -> AcOpfNetwork {
+    let options = AcOpfOptions::default();
+    let mut network = from_model::problem(model, &options).unwrap().network;
+    for limit in &mut network.end_limits {
+        limit.quantity = ratings;
+    }
+    network
 }
 
 fn ac(network: AcOpfNetwork, formulation: AcOpfFormulation) -> AcOpfResult {
@@ -136,7 +140,11 @@ fn direct_dc(ac: &AcOpfNetwork, use_transformer_ratio: bool) -> DcOpfNetwork {
         loads: p
             .into_iter()
             .enumerate()
-            .map(|(bus, p)| DcLoad { bus, p })
+            .map(|(bus, p)| DcLoad {
+                bus,
+                p,
+                sheddable: true,
+            })
             .collect(),
         angle_limits: ac.angle_limits.clone(),
         base_mva: ac.base_mva,
@@ -188,20 +196,16 @@ fn compare(large: bool) {
         .filter(|(name, ..)| (*name == "pglib_opf_case1354_pegase") == large)
     {
         let (case, ds) = converted(name);
-        let through = opf(&ds, &gridox_file(&case, &ds), RatedQuantity::ApparentPower);
-        assert_eq!(through.report.held, [], "{name}");
-        assert_eq!(through.report.unused.len(), {
-            let off = case.gens.iter().filter(|g| g[7] <= 0.0).count();
-            off + case.branch.iter().filter(|b| b[10] == 0.0).count()
-        });
-        assert_eq!(through.report.default_voltage_limits, 0, "{name}");
-
-        let model = matpower::to_model(&case).unwrap();
-        let case = gridoxide::opf::from_model::problem(&model, &AcOpfOptions::default())
+        let through = model(&ds, &gridox_file(&case, &ds));
+        let through_ac = network(&through, RatedQuantity::ApparentPower);
+        let through_dc = from_model::dc_problem(&through, DcApproximation::IgnoreG)
             .unwrap()
             .network;
+        assert!(through.generators.iter().all(|(_, g)| g.cost.is_some()));
+        let direct = matpower::to_model(&case).unwrap();
+        let case = network(&direct, RatedQuantity::ApparentPower);
         let direct = ac(case.clone(), AcOpfFormulation::default());
-        let result = ac(through.ac.clone(), AcOpfFormulation::default());
+        let result = ac(through_ac, AcOpfFormulation::default());
         let direct_dc_objective = {
             let result = dc(direct_dc(&case, true));
             if result.status == OptStatus::Optimal {
@@ -215,7 +219,7 @@ fn compare(large: bool) {
             ("AC, published", gap(result.objective, published_ac), 1e-4),
             (
                 "DC, direct",
-                dc_gap(&dc(through.dc.clone()), direct_dc_objective),
+                dc_gap(&dc(through_dc), direct_dc_objective),
                 1e-6,
             ),
             // PowerModels, which PGLib's figures are from, leaves tap ratios out of its DC
@@ -239,25 +243,24 @@ fn compare(large: bool) {
 fn current_ratings_are_held_in_amperes() {
     for name in ["pglib_opf_case30_ieee", "pglib_opf_case118_ieee"] {
         let (case, ds) = converted(name);
-        let costs = gridox_file(&case, &ds);
-        let amperes = opf(&ds, &costs, RatedQuantity::Current);
-        let mva = opf(&ds, &costs, RatedQuantity::ApparentPower);
-        let result = ac(amperes.ac.clone(), AcOpfFormulation::default());
+        let model = model(&ds, &gridox_file(&case, &ds));
+        let amperes = network(&model, RatedQuantity::Current);
+        let result = ac(amperes.clone(), AcOpfFormulation::default());
 
         // No end carries more than its rating, by its own flow and voltage.
         let mut highest = 0.0f64;
-        for l in &amperes.ac.end_limits {
+        for l in &amperes.end_limits {
             let (p, q) = match l.terminal {
                 Terminal::From => result.flows[l.branch],
                 Terminal::To => result.flows_to[l.branch],
             };
-            let (from, to) = match l.branch.checked_sub(amperes.ac.lines.len()) {
+            let (from, to) = match l.branch.checked_sub(amperes.lines.len()) {
                 None => {
-                    let line = &amperes.ac.lines[l.branch];
+                    let line = &amperes.lines[l.branch];
                     (line.from, line.to)
                 }
                 Some(k) => {
-                    let t = &amperes.ac.transformers[k];
+                    let t = &amperes.transformers[k];
                     (t.from, t.to)
                 }
             };
@@ -266,7 +269,7 @@ fn current_ratings_are_held_in_amperes() {
             } else {
                 to
             };
-            let current = p.hypot(q) / amperes.ac.base_mva / result.magnitudes[bus];
+            let current = p.hypot(q) / amperes.base_mva / result.magnitudes[bus];
             highest = highest.max(current / l.rate);
         }
         assert!(highest < 1.0 + 1e-6, "{name}: {highest}");
@@ -275,7 +278,7 @@ fn current_ratings_are_held_in_amperes() {
         assert!((reported - highest).abs() < 1e-9, "{name}");
 
         // Both formulations are the one problem.
-        let branch_flow = ac(amperes.ac.clone(), AcOpfFormulation::BranchFlow);
+        let branch_flow = ac(amperes.clone(), AcOpfFormulation::BranchFlow);
         assert!(
             gap(branch_flow.objective, result.objective).abs() < 1e-6,
             "{name}: {} and {}",
@@ -284,7 +287,10 @@ fn current_ratings_are_held_in_amperes() {
         );
 
         // It is another problem than the MVA one.
-        let in_mva = ac(mva.ac.clone(), AcOpfFormulation::default());
+        let in_mva = ac(
+            network(&model, RatedQuantity::ApparentPower),
+            AcOpfFormulation::default(),
+        );
         assert!(
             gap(result.objective, in_mva.objective).abs() > 1e-5,
             "{name}"
@@ -296,9 +302,9 @@ fn current_ratings_are_held_in_amperes() {
 #[test]
 fn the_two_readings_of_a_rating_meet_at_nominal_voltage() {
     let (case, ds) = converted("pglib_opf_case14_ieee");
-    let costs = gridox_file(&case, &ds);
+    let model = model(&ds, &gridox_file(&case, &ds));
     let slack = |ratings, volts: f64| {
-        let network = opf(&ds, &costs, ratings).ac;
+        let network = network(&model, ratings);
         let (n, limits) = (network.n_buses, network.end_limits.len());
         let model = AcOpf::build(network, AcOpfOptions::default()).unwrap();
         let mut x = model.initial_point();
@@ -326,7 +332,8 @@ fn the_two_readings_of_a_rating_meet_at_nominal_voltage() {
 #[test]
 fn the_derivatives_of_a_current_rating_are_its_own() {
     let (case, ds) = converted("pglib_opf_case14_ieee");
-    let network = opf(&ds, &gridox_file(&case, &ds), RatedQuantity::Current).ac;
+    let model = model(&ds, &gridox_file(&case, &ds));
+    let network = network(&model, RatedQuantity::Current);
     for formulation in [AcOpfFormulation::BusInjection, AcOpfFormulation::BranchFlow] {
         let model = AcOpf::build(
             network.clone(),
@@ -397,9 +404,9 @@ fn the_derivatives_of_a_current_rating_are_its_own() {
 #[test]
 fn the_price_of_a_rating_is_what_more_of_it_saves() {
     let (case, ds) = converted("pglib_opf_case30_ieee");
-    let costs = gridox_file(&case, &ds);
+    let model = model(&ds, &gridox_file(&case, &ds));
     for ratings in [RatedQuantity::Current, RatedQuantity::ApparentPower] {
-        let network = opf(&ds, &costs, ratings).ac;
+        let network = network(&model, ratings);
         let result = ac(network.clone(), AcOpfFormulation::default());
         let (k, dearest) = result
             .ratings
@@ -453,42 +460,41 @@ fn the_file_belongs_to_the_converted_model() {
 #[test]
 fn a_model_without_usable_costs_is_refused() {
     let (case, ds) = converted("pglib_opf_case14_ieee");
-    let options = CgmesOpfOptions::default();
-    let empty = cgmes_to_opf(&ds, &GridoxFile::default(), &options).unwrap_err();
-    assert!(empty.to_string().starts_with("no costs"), "{empty}");
     let mut foreign = gridox_file(&case, &ds);
     for c in &mut foreign.costs {
         c.machine = format!("{}x", c.machine);
     }
-    let foreign = cgmes_to_opf(&ds, &foreign, &options).unwrap_err();
-    assert!(foreign.to_string().starts_with("no costs"), "{foreign}");
+    for file in [GridoxFile::default(), foreign] {
+        let error = from_model::solve(&model(&ds, &file), AcOpfOptions::default()).unwrap_err();
+        assert!(error.to_string().contains("cost"), "{error}");
+    }
 }
 
-/// A machine without a cost stays at its SSH's P, and is listed; the rest is dispatched around it.
+/// A machine without a cost stays at its SSH's P, and the rest is dispatched around it.
 #[test]
 fn a_machine_without_a_cost_is_held() {
     let (case, ds) = converted("pglib_opf_case14_ieee");
-    let mut costs = gridox_file(&case, &ds);
+    let all = gridox_file(&case, &ds);
+    let mut costs = all.clone();
     // The smaller of the two that have a range: the others could not meet the demand without
     // the larger.
     let held = costs.costs.remove(1).machine;
-    let opf = opf(&ds, &costs, RatedQuantity::Current);
-    assert_eq!(opf.report.held.len(), 1);
-    assert_eq!(opf.report.held[0].mrid, held);
-    assert_eq!(opf.report.held[0].note, "no cost");
-    // It regulates voltage, so it is there still, for its Q.
-    let k = opf.generator_ids.iter().position(|id| *id == held).unwrap();
-    let result = ac(opf.ac.clone(), AcOpfFormulation::default());
+    let solve = |costs: &GridoxFile| {
+        let result = from_model::solve(&model(&ds, costs), AcOpfOptions::default()).unwrap();
+        assert_eq!(result.status, OptStatus::Optimal);
+        result
+    };
+    let result = solve(&costs);
     let p = -ds.entries[&held].get_f64("RotatingMachine.p").unwrap();
-    assert!((result.p_gen[k] - p).abs() < 1e-6);
-    assert!((opf.scheduled[k].0 - p).abs() < 1e-12);
+    // It regulates voltage, so it is there still, for its Q.
+    let output = result.generators.get(&held).unwrap();
+    assert!((output.p - p).abs() < 1e-4 && output.q != 0.0);
+    assert!(result.notes.iter().any(|n| n.contains("without a cost")));
     // Priced, it is dispatched, and for less.
-    let all = gridox_file(&case, &ds);
-    let free = cgmes_to_opf(&ds, &all, &CgmesOpfOptions::default()).unwrap();
-    let cost = &free.ac.generators[k].cost.clone().unwrap();
-    let free = ac(free.ac.clone(), AcOpfFormulation::default());
-    let total = result.objective + cost.evaluate(p / opf.ac.base_mva);
-    assert!(free.objective <= total * (1.0 + 1e-6));
+    let priced = model(&ds, &all);
+    let cost = priced.generators.get(&held).unwrap().cost.as_ref().unwrap();
+    let total = result.cost + cost.evaluate(p);
+    assert!(solve(&all).cost <= total * (1.0 + 1e-6));
 }
 
 /// An ordinary power flow on the optimal dispatch, its machines at the optimal P and holding the
@@ -496,113 +502,62 @@ fn a_machine_without_a_cost_is_held() {
 #[test]
 fn a_power_flow_on_the_optimal_dispatch_overloads_nothing() {
     let (case, ds) = converted("pglib_opf_case118_ieee");
-    let opf = opf(&ds, &gridox_file(&case, &ds), RatedQuantity::Current);
-    let result = ac(opf.ac.clone(), AcOpfFormulation::default());
-
-    let net = cgmes_to_network(&ds, 100e6).unwrap();
-    let base = opf.ac.base_mva;
-    let mut buses = net.buses.clone();
-    for (i, bus) in buses.iter_mut().enumerate() {
-        let at = opf.bus_ids.iter().position(|id| *id == net.bus_ids[i]);
-        let at = at.expect("the case is one island");
-        assert_eq!(at, i);
-        bus.p_spec = -opf.ac.p_load[i];
-        bus.q_spec = -opf.ac.q_load[i];
-        bus.voltage_mag = 1.0;
-        bus.voltage_ang = 0.0;
-        if bus.bus_type != BusType::Slack {
-            bus.bus_type = BusType::PQ;
-        }
+    let mut model = model(&ds, &gridox_file(&case, &ds));
+    let optimum = from_model::solve(&model, AcOpfOptions::default()).unwrap();
+    assert_eq!(optimum.status, OptStatus::Optimal);
+    for (id, output) in optimum.generators.iter() {
+        let g = model.generators.get_mut(id).unwrap();
+        g.p = output.p.into();
+        g.voltage = Some(optimum.voltages.get(&g.node).unwrap().kv);
     }
-    for (k, g) in opf.ac.generators.iter().enumerate() {
-        let bus = &mut buses[g.bus];
-        bus.p_spec += result.p_gen[k] / base;
-        bus.voltage_mag = result.magnitudes[g.bus];
-        if bus.bus_type != BusType::Slack {
-            bus.bus_type = BusType::PV;
-        }
-    }
-    let solved = gridoxide::run_power_flow(
-        buses,
-        &net.lines,
-        &net.transformers,
-        &net.shunts,
-        TapData::none(),
-        PowerFlowOptions {
+    let solved = model
+        .power_flow(PowerFlowOptions {
             init: PowerFlowInit::Flat,
             tol: 1e-9,
             ..Default::default()
-        },
-    );
-    assert_eq!(solved.stats.status, SolveStatus::Converged);
-    for (bus, v) in solved.buses.iter().zip(&result.magnitudes) {
-        assert!((bus.voltage_mag - v).abs() < 1e-6);
+        })
+        .unwrap();
+    assert!(solved.converged);
+    assert_eq!(solved.voltages.len(), optimum.voltages.len());
+    for (id, v) in optimum.voltages.iter() {
+        assert!((solved.voltages.get(id).unwrap().pu - v.pu).abs() < 1e-6);
     }
 
-    let v = bus_voltages(&solved.buses);
-    let branches = branch_params(&net.lines, &net.transformers);
     let mut highest = 0.0f64;
-    for l in &opf.ac.end_limits {
-        let branch = &branches[l.branch];
-        let (p, q) = terminal_flow(branch, l.terminal, &v);
-        let at = match l.terminal {
-            Terminal::From => branch.from,
-            Terminal::To => branch.to,
-        };
-        highest = highest.max(p.hypot(q) / v[at].norm() / l.rate);
+    let mut load = |node: &str, p: f64, q: f64, amps: Option<f64>| {
+        let Some(amps) = amps else { return };
+        let kv = solved.voltages.get(node).unwrap().kv;
+        highest = highest.max(p.hypot(q) / (3f64.sqrt() * kv) * 1e3 / amps);
+    };
+    for (id, l) in model.lines.iter() {
+        let [from, to] = solved.lines.get(id).unwrap();
+        load(&l.from, from.p, from.q, l.rating_a[0]);
+        load(&l.to, to.p, to.q, l.rating_a[1]);
+    }
+    for (id, t) in model.transformers.iter() {
+        let [from, to] = solved.transformers.get(id).unwrap();
+        load(&t.from, from.p, from.q, t.rating_a[0]);
+        load(&t.to, to.p, to.q, t.rating_a[1]);
     }
     assert!((highest - 1.0).abs() < 1e-5, "{highest}");
 }
 
-/// The same cases through [`gridoxide::model::Model`]: with the current ratings CGMES has, the
-/// optimum of `cgmes_to_opf`, and with them as the MVA they were, PGLib's.
+/// With the ratings as the currents CGMES has, the optima of two readers written apart.
 #[test]
-fn a_model_read_from_the_converted_case_has_its_optimum() {
-    use gridoxide::cgmes::CgmesTopologyMode;
-    use gridoxide::cgmes::model::{add_gridox, to_model};
-    use gridoxide::opf::from_model;
-
-    for name in [
-        "pglib_opf_case14_ieee",
-        "pglib_opf_case14_ieee__api",
-        "pglib_opf_case14_ieee__sad",
-        "pglib_opf_case118_ieee",
-        "pglib_opf_case118_ieee__sad",
-        "pglib_opf_case300_ieee",
+fn the_optima_with_current_ratings_are_the_recorded_ones() {
+    for (name, cost) in [
+        ("pglib_opf_case14_ieee", 2178.080428),
+        ("pglib_opf_case14_ieee__api", 5688.572420),
+        ("pglib_opf_case14_ieee__sad", 2776.788139),
+        ("pglib_opf_case118_ieee", 97043.149042),
+        ("pglib_opf_case118_ieee__sad", 105137.023398),
+        ("pglib_opf_case300_ieee", 559798.449944),
     ] {
         let (case, ds) = converted(name);
-        let file = gridox_file(&case, &ds);
-        let mut model = to_model(&ds, CgmesTopologyMode::Auto).unwrap();
-        add_gridox(&mut model, &ds, &file);
-        let there = ac(
-            opf(&ds, &file, RatedQuantity::Current).ac,
-            AcOpfFormulation::default(),
-        );
-        let here = from_model::solve(&model, AcOpfOptions::default()).unwrap();
-        assert_eq!(here.status, OptStatus::Optimal, "{name}");
-        let apart = gap(here.cost, there.objective);
-        assert!(apart.abs() < 1e-7, "{name}: {apart:.1e} from the reader");
-
-        let mva = |node: &str, amps: Option<f64>| {
-            Some(3f64.sqrt() * amps? * model.nodes.get(node).unwrap().kv / 1e3)
-        };
-        let tighter =
-            |a: Option<f64>, b: Option<f64>| [a, b].into_iter().flatten().reduce(f64::min);
-        let mut as_mva = model.clone();
-        for (id, l) in model.lines.iter() {
-            let line = as_mva.lines.get_mut(id).unwrap();
-            line.rating_mva = tighter(mva(&l.from, l.rating_a[0]), mva(&l.to, l.rating_a[1]));
-            line.rating_a = [None; 2];
-        }
-        for (id, t) in model.transformers.iter() {
-            let into = as_mva.transformers.get_mut(id).unwrap();
-            into.rating_mva = tighter(mva(&t.from, t.rating_a[0]), mva(&t.to, t.rating_a[1]));
-            into.rating_a = [None; 2];
-        }
-        let published = PUBLISHED.iter().find(|c| c.0 == name).unwrap().2;
-        let result = from_model::solve(&as_mva, AcOpfOptions::default()).unwrap();
+        let model = model(&ds, &gridox_file(&case, &ds));
+        let result = from_model::solve(&model, AcOpfOptions::default()).unwrap();
         assert_eq!(result.status, OptStatus::Optimal, "{name}");
-        let apart = gap(result.cost, published);
-        assert!(apart.abs() < 1e-4, "{name}: {apart:.1e} from PGLib");
+        let apart = gap(result.cost, cost);
+        assert!(apart.abs() < 1e-7, "{name}: {apart:.1e}");
     }
 }

@@ -594,9 +594,7 @@ fn ac_and_dc_prices_agree_to_within_losses() {
     let input: PgmInput =
         serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{name}.json"))).unwrap())
             .unwrap();
-    let dc_network =
-        gridoxide::pgm::opf::dc_opf_network_from_pgm(input, &data, 50.0, DcApproximation::IgnoreG)
-            .unwrap();
+    let dc_network = pglib::dc_network(&input, &data, DcApproximation::IgnoreG);
     let dc_opf = DcOpf::build(dc_network, DcOpfOptions::default()).unwrap();
     let dc = dc_opf.interpret(&IpmSolver::new().solve(dc_opf.problem()).unwrap());
 

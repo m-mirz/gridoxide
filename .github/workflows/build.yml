@@ -92,8 +92,8 @@ jobs:
     - name: Check every CI-covered feature together
       run: cargo check --all-targets --features cgmes,ucte,iidm,opf,rao,dynamics,capi,matpower
     # Tested on the union, *less `cgmes`*: its tests read
-    # CGMES-Test-Configurations (158 MB), which CI does not fetch, and nine of
-    # them fail rather than skip without it. CI has never run them; fetching
+    # CGMES-Test-Configurations (158 MB), which this job does not fetch, and nine
+    # of them fail rather than skip without it. CI has never run them; fetching
     # the submodule and adding `cgmes` here is what would change that.
     #
     # The integration tests are one binary (`tests/all.rs`), so this links once.

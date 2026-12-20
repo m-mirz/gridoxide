@@ -13,9 +13,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # test_matpower_opf.py converts the pglib-opf cases in benchmark-grids.
-      - name: Fetch benchmark-grids
-        run: git submodule update --init --depth 1 tests/data/benchmark-grids
+      # Tests skip where their grids are missing, so all three are needed:
+      # benchmark-grids for the OPF, the other two for CGMES.
+      - name: Fetch the test grids
+        run: git submodule update --init --depth 1 --jobs 3
 
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
@@ -27,7 +28,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-python-${{ hashFiles('**/Cargo.lock') }}
+          # A cache is not saved again under the same key, so the key names the
+          # features: else the dependencies of a new one are built in every run.
+          key: ${{ runner.os }}-cargo-python-opf-cgmes-dynamics-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-python-
 
       - name: Set up Python
@@ -45,7 +48,10 @@ jobs:
         # pypi.yml and Cargo.toml's `python`/`klu` feature doc comments:
         # klu vendors LGPL-2.1-or-later SuiteSparse source and needs a C
         # compiler + libclang, both extra weight this CI job doesn't need).
-        run: .venv/bin/maturin develop --release --features python
+        # The tests of a feature that is not built are skipped.
+        run: .venv/bin/maturin develop --release --features python,opf,cgmes,dynamics
 
+      # `-rs` lists what was skipped, and why. Left out: the GPU's tests, and
+      # those on ReliCapGrid that need `cimoxide`, which take 90 s.
       - name: Run Python tests
-        run: .venv/bin/pytest python/tests/ -v
+        run: .venv/bin/pytest python/tests/ -v -rs

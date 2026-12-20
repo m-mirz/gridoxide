@@ -519,20 +519,28 @@ fn profiles(dir: &Path) -> Result<Vec<std::path::PathBuf>, String> {
     Ok(profiles)
 }
 
+/// The buses other programs report: the TP's `TopologicalNode`s where there are any.
+#[cfg(feature = "cgmes")]
+pub fn reported_buses(ds: &crate::cgmes::CimDataset) -> crate::cgmes::CgmesTopologyMode {
+    use crate::cgmes::CgmesTopologyMode;
+    match (ds.by_type.get("TopologicalNode")).is_some_and(|nodes| !nodes.is_empty()) {
+        true => CgmesTopologyMode::BusBranchFromTp,
+        false => CgmesTopologyMode::Auto,
+    }
+}
+
 /// The model of a directory of CGMES profiles, with the costs and angle limits of the `.gridox.json`
 /// file in it, and how many profiles there are.
 ///
-/// `by_bus` takes the TP's `TopologicalNode`s for nodes where there are any. Those are the buses
-/// other programs report, where the `ConnectivityNode`s let a switch be changed.
+/// `by_bus` takes the [`reported_buses`] for nodes, where the `ConnectivityNode`s let a switch be changed.
 #[cfg(feature = "cgmes")]
 fn cgmes(dir: &Path, by_bus: bool) -> Result<(crate::model::Model, usize), String> {
     use crate::cgmes::CgmesTopologyMode;
     let profiles = profiles(dir)?;
     let refs: Vec<&Path> = profiles.iter().map(|p| p.as_path()).collect();
     let ds = crate::cgmes::load_profiles(&refs).map_err(|e| e.to_string())?;
-    let has_tp = (ds.by_type.get("TopologicalNode")).is_some_and(|nodes| !nodes.is_empty());
-    let mode = match by_bus && has_tp {
-        true => CgmesTopologyMode::BusBranchFromTp,
+    let mode = match by_bus {
+        true => reported_buses(&ds),
         false => CgmesTopologyMode::Auto,
     };
     #[allow(unused_mut)]
