@@ -110,18 +110,14 @@ def specified_injections(mpc, ids):
 
 
 def gridoxide_solution(json_path, backend="klu_native"):
-    import json
-
     import gridoxide
 
-    with open(json_path) as f:
-        node_ids = [n["id"] for n in json.load(f)["data"]["node"]]
-    model = gridoxide.PowerFlowModel.from_pgm_json(str(json_path), backend=backend)
+    grid = gridoxide.Model.load(json_path)
+    model = grid.compile(backend=backend)
     model.solve()
-    # from_pgm_json appends one virtual slack bus per source; trim it back off.
-    vm = model.voltage_mag()[: len(node_ids)]
-    va = model.voltage_ang()[: len(node_ids)]
-    return dict(zip(node_ids, vm)), dict(zip(node_ids, va))
+    vm, va = model.voltage_mag(), model.voltage_ang()
+    bus = {int(node): model.bus_of(node) for node in grid.nodes}
+    return {n: vm[b] for n, b in bus.items()}, {n: va[b] for n, b in bus.items()}
 
 
 def residual(ids, ybus, s_spec, bus_type, vm, va, base_mva):

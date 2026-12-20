@@ -31,12 +31,12 @@ binaries fail to link. That's an expected PyO3 constraint, not a gridoxide issue
 ```python
 import gridoxide
 
-model = gridoxide.PowerFlowModel.from_pgm_json("grid.json", backend="klu")
+model = gridoxide.Model.load("grid.json").compile(backend="klu")
 model.solve()
 print(model.voltage_mag(), model.voltage_ang())
 ```
 
-`PowerFlowModel` wraps `solver::PersistentSolver`, so repeated `.solve()` calls reuse the cached symbolic
+`CompiledModel` wraps `solver::PersistentSolver`, so repeated `.solve()` calls reuse the cached symbolic
 factorization — matching how every other tool here is driven (construct once, time repeated solve calls with
 `time.perf_counter()`). All comparisons below are warm-vs-warm.
 
@@ -280,9 +280,9 @@ deviation that precisely is not five tools being slightly wrong — it is the an
 version of this section instead concluded the gap was two valid solutions from independent Newton-Raphson
 implementations. `check_matpower_residual.py` settles it without reference to any tool, and found:
 
-1. **gridoxide ignored every PGM `shunt` on the PGM-JSON path.** `PowerFlowModel.from_pgm_json` and
+1. **gridoxide ignored every PGM `shunt` on the PGM-JSON path.** The PGM reader of the Python bindings and
    `examples/bench_network.rs` built Y-bus from lines and transformers only, never calling
-   `pgm::pgm_shunts_1ph` + `network::stamp_shunts` — which `from_cgmes` beside it does call, so the helpers
+   `pgm::pgm_shunts_1ph` + `network::stamp_shunts` — which the CGMES reader beside it did call, so the helpers
    were well covered while the real entry points skipped them. Discarded 1 shunt in `case14` (19 MVAr) up to
    7,327 totalling ~89.5 GVAr in `case9241pegase`.
 2. **The converter dropped branch charging on the transformer path.** A branch with off-nominal ratio *and*
@@ -473,7 +473,7 @@ pip install pypowsybl
 python3 scripts/bench/cross_validate_cgmes_microgrid_be.py
 ```
 
-Runs `examples/cgmes_microgrid_be_dump.rs` as a subprocess (predates `PowerFlowModel.from_cgmes`; §6 uses the
+Runs `examples/cgmes_microgrid_be_dump.rs` as a subprocess (predates the bindings' CGMES reader; §6 uses the
 native binding), then zips BE-MAS + boundary files for pypowsybl and solves with the same "BASIC"
 `LoadFlowParameters` used everywhere here. pypowsybl's OpenLoadFlow is pinned via `slackBusesIds` to
 gridoxide's own slack so angles are comparable. Worst observed deviation: 0.22% voltage / 0.07° angle;
@@ -491,10 +491,10 @@ python3 scripts/bench/bench_gridoxide_cgmes.py <fixture_name> <profile.xml>...
 python3 scripts/bench/bench_pypowsybl_cgmes.py <fixture_name> <profile.xml>...
 ```
 
-`bench_gridoxide_cgmes.py` uses `PowerFlowModel.from_cgmes` directly; `bench_pypowsybl_cgmes.py` zips profiles
+`bench_gridoxide_cgmes.py` uses `Model.load` directly; `bench_pypowsybl_cgmes.py` zips profiles
 into a temp archive first (pypowsybl's importer needs one archive). Both also report deviation from the
 fixture's published `SvVoltage` (parsed by the shared `cgmes_sv.py`). On gridoxide's side this is exact —
-`bus_index_for_mrid` looks a bus up by `TopologicalNode` mRID. On pypowsybl's side it's a heuristic:
+`bus_of` looks a bus up by `TopologicalNode` mRID. On pypowsybl's side it's a heuristic:
 `match_powsybl_buses_to_tn` reconstructs the mapping from the TP profile's `ConnectivityNodeContainer`
 references (pypowsybl's bus-view ID is `"<container-mRID>_<index>"`), resolving multi-node containers by
 nearest-magnitude matching against the *published* voltage — kept independent of gridoxide's own solve.
@@ -839,7 +839,7 @@ self-contained approach as `check_matpower_residual.py`, and it is what the in-r
 code) structurally cannot provide.
 
 ```bash
-python scripts/bench/check_dc_matpower.py --all --zero-phase-shifts --ignore-gs
+python scripts/bench/check_dc_matpower.py --all --zero-phase-shifts
 ```
 
 | Case | Buses | Branches | max Δangle | max Δflow | peak flow |
@@ -851,33 +851,25 @@ python scripts/bench/check_dc_matpower.py --all --zero-phase-shifts --ignore-gs
 | case1354pegase | 1,354 | 1,991 | 2.3e-12° | 3.0e-10 MW | 1504.8 MW |
 | case1888rte | 1,888 | 2,531 | 1.2e-11° | 2.9e-10 MW | 1456.7 MW |
 | case2848rte | 2,848 | 3,776 | 2.1e-12° | 7.1e-11 MW | 1442.0 MW |
-| case2869pegase | 2,869 | 4,582 | 6.8e-12° | 1.8e-10 MW | 1585.6 MW |
+| case2869pegase | 2,869 | 4,582 | 6.8e-12° | 1.8e-10 MW | 1585.8 MW |
 | case3120sp | 3,120 | 3,693 | 1.8e-11° | 5.1e-10 MW | 850.2 MW |
 | case6495rte | 6,495 | 9,019 | 6.9e-12° | 3.7e-10 MW | 1527.0 MW |
 | case6515rte | 6,515 | 9,037 | 1.4e-11° | 3.1e-10 MW | 1519.5 MW |
-| case9241pegase | 9,241 | 16,049 | 1.6e-10° | 1.1e-9 MW | 1947.1 MW |
+| case9241pegase | 9,241 | 16,049 | 1.6e-10° | 1.1e-9 MW | 1946.0 MW |
 
 **Exact agreement on all twelve** — the worst disagreement across the suite is 1.1e-9 MW against
 peak flows of ~1,900 MW, i.e. round-off. gridoxide's Bθ is the same formulation MATPOWER computes,
-including the phase-shift and transformer-ratio conventions.
+including the phase-shift and transformer-ratio conventions, and bus shunt conductance as a constant
+load at |V| = 1.
 
-The two flags each isolate one known, documented model difference, and both leave a real
-discrepancy visible when omitted:
-
-- **`--ignore-gs`.** MATPOWER folds bus shunt conductance into `Pbus` as a constant real load at
-  |V| = 1; gridoxide's DC deliberately ignores all shunts (`docs/src/powerflow/dc.md`, Scope).
-  Without the flag, exactly the three cases with nonzero `ΣGs` disagree and no others — case300
-  (ΣGs = 1.3 MW) by 1.30 MW, case2869pegase (9.9) by 2.45 MW, case9241pegase (56.9) by 13.2 MW.
-  That one-to-one correspondence is what identifies the gap as *this* modeling choice rather than a
-  solver error, and it quantifies what adopting MATPOWER's convention would be worth.
-- **`--zero-phase-shifts`.** `gridoxide.matpower` rounds `angle` to the nearest 60-degree clock
-  position, which for every shift in these cases means dropping it. Without the flag the
-  disagreement reaches **5.1e4 MW** on case1888rte — and its max Δangle comes out at 9.92°, which is
-  that case's known 9.95-degree shifter. This is the same conversion loss `check_matpower_residual.py`
-  documents for AC, and it bites far harder here, because a phase shift enters the DC right-hand
-  side directly rather than as a second-order term. It is a limitation of the PGM conversion, not of
-  the DC solver: `tests/dc_powerflow_test.rs` exercises phase shifters natively and matches the AC
-  limit to 1e-6.
+`--zero-phase-shifts` is there because `gridoxide.matpower` rounds `angle` to the nearest 60-degree clock
+position, which for every shift in these cases means dropping it. Without the flag the
+disagreement reaches **5.1e4 MW** on case1888rte — and its max Δangle comes out at 9.92°, which is
+that case's known 9.95-degree shifter. This is the same conversion loss `check_matpower_residual.py`
+documents for AC, and it bites far harder here, because a phase shift enters the DC right-hand
+side directly rather than as a second-order term. It is a limitation of the PGM conversion, not of
+the DC solver: `tests/dc_powerflow_test.rs` exercises phase shifters natively and matches the AC
+limit to 1e-6.
 
 ## 9. AC N-1 contingency screening
 

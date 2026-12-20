@@ -27,11 +27,11 @@ In Rust it is `gridoxide::model::Model`, and `gridoxide::load::model` reads a fi
 |---|---|
 | MATPOWER case, `.m` | the matrix and the bus number or 1-based row: `bus 7`, `load 7`, `gen 3`, `branch 3` |
 | power-grid-model input, `.json` | the document's number, as text: `"4"` |
-| CGMES, a directory with the profiles | the mRID, as the files write it: `_0f074167-…` |
+| CGMES, a directory with the profiles or a list of their files | the mRID, as the files write it: `_0f074167-…` |
 
 Each is read with everything it says about the equipment, also what is out of service. What had to
-be decided on the way is in `m.notes`. Of a power-grid-model input, sensors and faults are not read,
-and its capacitances are taken at 50 Hz.
+be decided on the way is in `m.notes`. Of a power-grid-model input, sensors and faults are not read.
+Its capacitances are taken at 50 Hz, or at the `frequency` given to `load`.
 
 ### CGMES
 
@@ -40,7 +40,8 @@ the EQ has no `ConnectivityNode`s.
 
 - **Nodes** are the `ConnectivityNode`s, joined by the switches as the SSH sets them. Opening a switch
   in the model therefore splits a bus as it would in the grid. Without `ConnectivityNode`s they are
-  the `TopologicalNode`s, and a switch inside one changes nothing.
+  the `TopologicalNode`s, and a switch inside one changes nothing. `load(path, buses="reported")` takes
+  the `TopologicalNode`s in any case, to compare with the SV, which gives its voltages by them.
 - **Loads** are the `EnergyConsumer`s, `AsynchronousMachine`s and `EquivalentInjection`s.
 - **Generators** are the `SynchronousMachine`s, `PowerElectronicsConnection`s,
   `ExternalNetworkInjection`s and `StaticVarCompensator`s, the last without active power.
@@ -252,4 +253,4 @@ The solvers work on numbered buses in per unit, with the power at each bus as on
 made from the model for an analysis, and the balanced one is kept until the model changes, so several
 analyses of an unchanged model share it. After any change it is made anew as a whole, in memory. For
 thousands of scenarios on one grid, the batch methods of
-[`PowerFlowModel`](./python.md#reusing-factorization-across-repeated-solves) are faster.
+[`m.compile()`](./python.md#compiledmodel-many-runs-on-one-grid) are faster.

@@ -1,5 +1,5 @@
 """Smoke test for `gridoxide.generate_grid` (pure stdlib, no extra needed):
-generate a small synthetic grid and confirm `gridoxide.PowerFlowModel` can
+generate a small synthetic grid and confirm `gridoxide.Model` can
 load and solve it — proves the packaged generator produces valid PGM JSON,
 not just that it runs without raising.
 """
@@ -19,10 +19,10 @@ def test_generate_produces_solvable_grid(tmp_path):
     assert len(data["node"]) > 0
     assert len(data["source"]) == 1
 
-    model = gridoxide.PowerFlowModel.from_pgm_json(str(out_path))
+    model = gridoxide.Model.load(out_path).compile()
     model.solve()
     vm = model.voltage_mag()
-    assert len(vm) == model.n_nodes
+    assert len(vm) == model.n_buses
     assert all(v == pytest.approx(v) for v in vm)  # all finite, no NaNs
 
 

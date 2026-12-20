@@ -2,12 +2,7 @@
 that module's docstring). Confirms the MATPOWER `.m` -> PGM JSON converter,
 now packaged inside `gridoxide` itself rather than only living in
 `scripts/bench/`, works end to end: parse a `.m` case, convert it, and feed
-the result straight into `gridoxide.PowerFlowModel`.
-
-`baseMVA = 1` here so the case's own per-unit base matches
-`PowerFlowModel.from_pgm_json`'s default `s_base_va=1e6` (1 MVA) exactly —
-sidesteps having to pass a matching `s_base_va` explicitly, which isn't
-what's under test here.
+the result straight into `gridoxide.Model.load`.
 """
 import cmath
 import json
@@ -57,13 +52,12 @@ def test_convert_then_solve_converges(tmp_path):
     out_path = tmp_path / "test_case.json"
     convert(m_path, out_path)
 
-    model = gridoxide.PowerFlowModel.from_pgm_json(str(out_path))
+    model = gridoxide.Model.load(out_path).compile()
     model.solve()
     vm = model.voltage_mag()
-    # 2 physical nodes + 1 virtual slack bus gridoxide adds per active
-    # `source` (src/pgm/mod.rs), appended after the physical nodes.
-    assert len(vm) == 3
-    assert vm[-1] == pytest.approx(1.0, abs=1e-6)  # virtual slack bus holds u_ref
+    # The two nodes, and the voltage behind the source's impedance, which is held.
+    assert model.bus_ids()[:2] == ["1", "2"] and model.bus_ids()[2].endswith("source")
+    assert vm[2] == pytest.approx(1.0, abs=1e-6)
 
 
 def test_repeated_convert_calls_do_not_share_id_state(tmp_path):
@@ -84,7 +78,7 @@ def test_repeated_convert_calls_do_not_share_id_state(tmp_path):
     assert data1["source"][0]["id"] == data2["source"][0]["id"]
 
 
-# `PowerFlowModel.from_matpower`: the native reader, no PGM conversion.
+# The native reader, no PGM conversion.
 
 CASE14 = Path(__file__).resolve().parents[2] / "tests/data/benchmark-grids/matpower/case14.m"
 CASE33BW = CASE14.with_name("case33bw.m")
@@ -93,11 +87,11 @@ needs_case14 = pytest.mark.skipif(not CASE14.exists(), reason="benchmark-grids s
 
 
 @needs_case14
-def test_from_matpower_holds_the_case_setpoints():
-    model = gridoxide.PowerFlowModel.from_matpower(str(CASE14), tol=1e-8)
-    model.solve(init="flat")
-    numbers = model.bus_numbers()
-    assert numbers == list(range(1, 15))
+def test_the_case_setpoints_are_held():
+    model = gridoxide.Model.load(CASE14).compile()
+    model.solve(init="flat", tol=1e-8)
+    assert model.bus_ids() == [f"bus {n}" for n in range(1, 15)]
+    numbers = range(1, 15)
     vm = dict(zip(numbers, model.voltage_mag()))
     va = dict(zip(numbers, model.voltage_ang()))
     # The generators' Vg, which case14's Vm column happens to round to.
@@ -113,14 +107,14 @@ def test_a_batch_starts_from_the_solved_base_case():
     """`start="last"` starts every scenario from the last `solve()`: the
     voltages the linear start reaches, and no Newton step for a scenario
     that is the base case itself."""
-    model = gridoxide.PowerFlowModel.from_matpower(str(CASE14), tol=1e-10)
+    model = gridoxide.Model.load(CASE14).compile()
     _, p, q = model.bus_spec()
     scenarios = [[(i, p[i] * f, q[i] * f) for i in range(len(p))] for f in (0.6, 0.8, 1.0)]
-    linear = model.solve_batch(scenarios, threads=2)
+    linear = model.solve_batch(scenarios, threads=2, tol=1e-10)
 
-    model.solve(init="flat")
+    model.solve(init="flat", tol=1e-10)
     model.set_scenarios(scenarios)
-    from_base = model.solve_batch(threads=2, start="last")
+    from_base = model.solve_batch(threads=2, start="last", tol=1e-10)
     for a, b in zip(linear, from_base):
         assert b.converged
         assert b.voltage_mag == pytest.approx(a.voltage_mag, abs=1e-8)
@@ -131,19 +125,18 @@ def test_a_batch_starts_from_the_solved_base_case():
 
 
 @needs_case14
-def test_branch_rows_join_an_outage_to_its_row():
-    """`branch_rows()` maps gridoxide's flat branch order back to
-    `mpc.branch`: every in-service row once, so an N-1 sweep named by row
+def test_branch_ids_join_an_outage_to_its_row():
+    """Every branch in service is named after its row of `mpc.branch`, so an N-1 sweep by row
     reaches the right branch."""
-    model = gridoxide.PowerFlowModel.from_matpower(str(CASE14), tol=1e-10)
-    rows = model.branch_rows()
-    assert sorted(rows) == list(range(20))
-    assert len(rows) == model.n_branches
-    model.solve(init="flat")
-    flat = {row: k for k, row in enumerate(rows)}
-    # Row 0 (buses 1-2) is a plain line, row 7 (buses 4-7) a transformer;
+    model = gridoxide.Model.load(CASE14).compile()
+    ids = model.branch_ids()
+    assert sorted(int(i.split()[-1]) for i in ids) == list(range(1, 21))
+    assert len(ids) == model.n_branches
+    model.solve(init="flat", tol=1e-10)
+    # Row 1 (buses 1-2) is a plain line, row 8 (buses 4-7) a transformer;
     # neither outage islands a bus.
-    results = model.solve_contingencies([[flat[0]], [flat[7]]], threads=2, start="last")
+    outages = [[ids.index("branch 1")], [ids.index("branch 8")]]
+    results = model.solve_contingencies(outages, threads=2, start="last", tol=1e-10)
     assert [status for status, _, _ in results] == ["converged", "converged"]
     base = model.voltage_mag()
     assert results[0][1] != pytest.approx(base, abs=1e-6)
@@ -152,7 +145,7 @@ def test_branch_rows_join_an_outage_to_its_row():
 @needs_case14
 def test_dc_counts_shunt_conductance_as_load(tmp_path):
     """MATPOWER's DC model (`rundcpf`) takes a bus's shunt conductance as a
-    constant load at 1 p.u.; so does a model read by `from_matpower`. DC is
+    constant load at 1 p.u., and so does every DC solve here. DC is
     lossless, so the slack picks up exactly the added conductance."""
     text = CASE14.read_text()
     # Bus 9's row: Gs is the fifth column, 0 in case14.
@@ -163,31 +156,26 @@ def test_dc_counts_shunt_conductance_as_load(tmp_path):
     path.write_text(text.replace(row, "\t" + "\t".join(cols)))
 
     def pickup(p):
-        model = gridoxide.PowerFlowModel.from_matpower(str(p), method="dc")
-        model.solve()
+        model = gridoxide.Model.load(p).compile()
+        model.solve("dc")
         return sum(pick for _, pick in model.dc_slack_pickup())
 
     assert pickup(path) - pickup(CASE14) == pytest.approx(0.05, abs=1e-12)
 
 
 @needs_case14
-def test_from_matpower_refuses_a_case_that_edits_its_matrices():
+def test_refuses_a_case_that_edits_its_matrices():
     with pytest.raises(ValueError, match="modified by MATLAB code"):
-        gridoxide.PowerFlowModel.from_matpower(str(CASE33BW))
+        gridoxide.Model.load(CASE33BW)
 
 
-def test_from_matpower_reads_a_written_case(tmp_path):
+def test_reads_a_written_case(tmp_path):
     path = tmp_path / "test_case.m"
     path.write_text(CASE_M.replace("mpc.branch", "mpc.gen = [\n\t1\t0\t0\t0\t0\t1.0\t1\t1;\n];\nmpc.branch"))
-    model = gridoxide.PowerFlowModel.from_matpower(str(path))
+    model = gridoxide.Model.load(path).compile()
     model.solve()
-    assert model.bus_numbers() == [1, 2]
+    assert model.bus_ids() == ["bus 1", "bus 2"]
     assert model.voltage_mag()[1] < 1.0
-
-
-def test_from_matpower_without_a_file_raises():
-    with pytest.raises(RuntimeError, match="reading"):
-        gridoxide.PowerFlowModel.from_matpower("/nonexistent/case.m")
 
 
 THREE_BUS_M = """
@@ -215,8 +203,8 @@ def test_state_estimation_reads_the_case_directly(tmp_path):
     MATPOWER's formulas determine that state; the estimate recovers it."""
     path = tmp_path / "three_bus.m"
     path.write_text(THREE_BUS_M)
-    pf = gridoxide.PowerFlowModel.from_matpower(str(path), tol=1e-12)
-    pf.solve()
+    pf = gridoxide.Model.load(path).compile()
+    pf.solve(tol=1e-12)
     v = [cmath.rect(m, a) for m, a in zip(pf.voltage_mag(), pf.voltage_ang())]
 
     base = 100.0

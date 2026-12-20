@@ -375,6 +375,7 @@ pub fn run_power_flow_with_remote(
 ) -> PowerFlowReport {
     match opts.method {
         PowerFlowMethod::Dc => {
+            crate::linear::shunts_as_load(&mut buses, shunts);
             let solution = dc_power_flow(&mut buses, lines, transformers, opts.dc);
             let status = if solution
                 .islands

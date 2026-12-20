@@ -15,9 +15,8 @@ let report = gridoxide::run_power_flow(
 ```
 
 ```python
-model = gridoxide.PowerFlowModel.from_matpower("case118.m", tol=1e-8)
-model.solve(init="flat")
-voltages = dict(zip(model.bus_numbers(), model.voltage_mag()))
+result = gridoxide.Model.load("case118.m").power_flow(tol=1e-8)
+result.v_pu["bus 118"]
 ```
 
 From the command line, `gridox solve case118.m`. Behind the `matpower`

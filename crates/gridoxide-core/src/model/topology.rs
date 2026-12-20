@@ -1,6 +1,8 @@
 //! Which nodes are one bus, and the branches between buses in per unit: what the balanced and the
 //! three-phase network have in common.
 
+use std::collections::HashSet;
+
 use num_complex::Complex;
 
 use super::{Ends, Model, ModelError, Node, Table, TapChanger, Winding};
@@ -31,6 +33,11 @@ fn node_at(nodes: &Table<Node>, kind: &str, id: &str, node: &str) -> Result<usiz
 
 impl Topology {
     pub fn new(model: &Model) -> Result<Self, ModelError> {
+        Self::retaining(model, &HashSet::new())
+    }
+
+    /// As [`new`](Self::new), but the switches with these ids join nothing, open or closed.
+    pub fn retaining(model: &Model, retained: &HashSet<&str>) -> Result<Self, ModelError> {
         for (id, node) in model.nodes.iter() {
             if !(node.kv > 0.0 && node.kv.is_finite()) {
                 return Err(invalid(
@@ -59,7 +66,9 @@ impl Topology {
                     format_args!("it joins nodes of {a} kV and {b} kV"),
                 ));
             }
-            joined.union(from, to);
+            if !retained.contains(id) {
+                joined.union(from, to);
+            }
         }
         let (groups, _) = merge_groups(nodes.len(), &mut joined);
         // Numbered over the nodes in service only.
@@ -82,11 +91,11 @@ impl Topology {
             kv,
             notes: Vec::new(),
         };
-        topology.share_bases(model)?;
+        topology.share_bases(model, retained)?;
         Ok(topology)
     }
 
-    /// Gives buses joined by lines one nominal voltage: the one most of them have, of equals the
+    /// Gives buses joined by lines, or by a retained switch, one nominal voltage: the one most of them have, of equals the
     /// higher.
     ///
     /// A line has no ratio, so a voltage of 1.0 per unit has to be the same kV at both its ends.
@@ -95,12 +104,24 @@ impl Topology {
     /// moving it leaves the kV as they are, and a transformer's ratio follows its buses' bases.
     ///
     /// Lines out of service count too: whether one is open must not decide what per unit means.
-    fn share_bases(&mut self, model: &Model) -> Result<(), ModelError> {
+    fn share_bases(&mut self, model: &Model, retained: &HashSet<&str>) -> Result<(), ModelError> {
         let mut joined = UnionFind::new(self.kv.len());
         for (id, line) in model.lines.iter() {
             if let (Some(from), Some(to)) = (
                 self.bus(model, "line", id, &line.from)?,
                 self.bus(model, "line", id, &line.to)?,
+            ) {
+                joined.union(from, to);
+            }
+        }
+        for (id, switch) in model
+            .switches
+            .iter()
+            .filter(|(id, _)| retained.contains(id))
+        {
+            if let (Some(from), Some(to)) = (
+                self.bus(model, "switch", id, &switch.from)?,
+                self.bus(model, "switch", id, &switch.to)?,
             ) {
                 joined.union(from, to);
             }

@@ -47,13 +47,8 @@ number somewhere, confirmed empirically per tool (not assumed):
   directly against `net.res_bus["vm_pu"]` on case14 (matches to ~1e-8), so
   it reuses the same `net.bus["name"]` mapping pandapower does.
 
-gridoxide's own bus index needs one extra step beyond the JSON's sorted
-order: `PowerFlowModel.from_pgm_json` appends one virtual Slack bus (the
-`source` component's own ideal-source-behind-impedance bus, see
-`src/pgm/mod.rs`'s "Virtual Slack bus" comment) after all `n` physical buses,
-so `voltage_mag()` has `n + 1` entries — the last one is trimmed off before
-matching, matching `n_nodes` reported elsewhere in this suite always being
-one more than the case's own real bus count.
+gridoxide's results are by node id, which the converter sets to the MATPOWER
+bus number.
 """
 import argparse
 import sys
@@ -71,16 +66,10 @@ MATPOWER_DIR = REPO_ROOT / "tests" / "data" / "benchmark-grids" / "matpower"
 
 
 def gridoxide_voltages(json_path: Path) -> dict[int, float]:
-    import json as jsonlib
-
     import gridoxide
 
-    with open(json_path) as f:
-        ids = [n["id"] for n in jsonlib.load(f)["data"]["node"]]
-    model = gridoxide.PowerFlowModel.from_pgm_json(str(json_path), backend="klu_native")
-    model.solve()
-    vm = model.voltage_mag()[: len(ids)]  # drop the trailing virtual Slack bus
-    return dict(zip(ids, vm))
+    result = gridoxide.Model.load(json_path).power_flow()
+    return {int(node): v for node, v in result.v_pu.items()}
 
 
 def pgm_voltages(json_path: Path) -> dict[int, float]:

@@ -28,8 +28,8 @@ TOL = 1e-8
 def solved(path):
     """The model of `path` with its base case solved: the start of every
     scenario on both sides."""
-    model = gridoxide.PowerFlowModel.from_matpower(str(path), tol=TOL)
-    model.solve()
+    model = gridoxide.Model.load(path).compile()
+    model.solve(tol=TOL)
     return model
 
 
@@ -66,8 +66,8 @@ def assert_same_batch(gpu, cpu):
 def test_a_sweep_matches_the_cpu_scenario_for_scenario():
     model = solved(CASE1354)
     scenarios = sweep(model, 300)
-    cpu = model.solve_batch(scenarios, start="last")
-    gpu = gridoxide.GpuBatchSolver(model, capacity=300).solve_sweep(scenarios)
+    cpu = model.solve_batch(scenarios, start="last", tol=TOL)
+    gpu = gridoxide.GpuBatchSolver(model, capacity=300, tol=TOL).solve_sweep(scenarios)
     assert all(c.converged for c in cpu)
     assert_same_batch(gpu, cpu)
 
@@ -77,7 +77,7 @@ def test_voltages_come_back_whole():
     """`voltages()` is every result's voltages, scenario after scenario."""
     np = pytest.importorskip("numpy")
     model = solved(CASE1354)
-    session = gridoxide.GpuBatchSolver(model, capacity=8)
+    session = gridoxide.GpuBatchSolver(model, capacity=8, tol=TOL)
     for solve in (lambda: session.solve_sweep(sweep(model, 20)),
                   lambda: session.solve_contingencies([[3], [10], [40]])):
         results = solve()
@@ -95,8 +95,8 @@ def test_a_session_solves_in_chunks_and_again():
     differs by up to 1e-13."""
     model = solved(CASE1354)
     scenarios = sweep(model, 250, seed=2)
-    cpu = model.solve_batch(scenarios, start="last")
-    session = gridoxide.GpuBatchSolver(model, capacity=64)
+    cpu = model.solve_batch(scenarios, start="last", tol=TOL)
+    session = gridoxide.GpuBatchSolver(model, capacity=64, tol=TOL)
     assert session.capacity == 64
     first = session.solve_sweep(scenarios)
     assert_same_batch(first, cpu)
@@ -113,8 +113,8 @@ def test_every_outage_of_case1354pegase_matches_the_cpu():
     split the network on the CPU, all in the order asked for."""
     model = solved(CASE1354)
     contingencies = [[b] for b in range(model.n_branches)]
-    cpu = model.solve_contingencies(contingencies, start="last")
-    gpu = gridoxide.GpuBatchSolver(model, capacity=1024).solve_contingencies(contingencies)
+    cpu = model.solve_contingencies(contingencies, start="last", tol=TOL)
+    gpu = gridoxide.GpuBatchSolver(model, capacity=1024, tol=TOL).solve_contingencies(contingencies)
     assert len(gpu) == len(cpu)
     agree = 0
     for b, (g, c) in enumerate(zip(gpu, cpu)):
@@ -135,8 +135,8 @@ def test_every_outage_of_case1354pegase_matches_the_cpu():
 def test_the_cpu_handoff_finishes_the_stragglers_alike():
     model = solved(CASE1354)
     contingencies = [[b] for b in range(0, model.n_branches, 5)]
-    cpu = model.solve_contingencies(contingencies, start="last")
-    gpu = gridoxide.GpuBatchSolver(model, cpu_handoff=20).solve_contingencies(contingencies)
+    cpu = model.solve_contingencies(contingencies, start="last", tol=TOL)
+    gpu = gridoxide.GpuBatchSolver(model, cpu_handoff=20, tol=TOL).solve_contingencies(contingencies)
     for b, (g, c) in enumerate(zip(gpu, cpu)):
         if c.status == "converged":
             assert g.status == "converged", f"outage {b}"
@@ -149,8 +149,8 @@ def test_factor_reuse_converges_within_the_tolerance():
     but within the tolerance and close to the CPU's voltages."""
     model = solved(CASE1354)
     scenarios = sweep(model, 100, seed=3)
-    cpu = model.solve_batch(scenarios, start="last")
-    gpu = gridoxide.GpuBatchSolver(model, reuse_below=0.1).solve_sweep(scenarios)
+    cpu = model.solve_batch(scenarios, start="last", tol=TOL)
+    gpu = gridoxide.GpuBatchSolver(model, reuse_below=0.1, tol=TOL).solve_sweep(scenarios)
     for s, (g, c) in enumerate(zip(gpu, cpu)):
         assert g.converged, f"scenario {s}"
         assert g.max_mismatch <= TOL
@@ -160,7 +160,7 @@ def test_factor_reuse_converges_within_the_tolerance():
 @needs_case1354
 def test_bad_input_raises():
     model = solved(CASE1354)
-    session = gridoxide.GpuBatchSolver(model, capacity=4)
+    session = gridoxide.GpuBatchSolver(model, capacity=4, tol=TOL)
     with pytest.raises(ValueError):
         session.solve_sweep([[(10**6, 0.0, 0.0)]])
     with pytest.raises(ValueError):
@@ -173,10 +173,10 @@ def test_dc_n1_on_the_device_matches_the_cpu():
     case1354pegase: the same outages solved, angles and flows to 1e-10, in
     one chunk and in several."""
     np = pytest.importorskip("numpy")
-    model = gridoxide.PowerFlowModel.from_matpower(str(CASE1354), method="dc")
-    model.solve()
+    model = gridoxide.Model.load(CASE1354).compile()
+    model.solve("dc")
     branches = list(range(model.n_branches))
-    n, nb, nn = len(branches), model.n_branches, model.n_nodes
+    n, nb, nn = len(branches), model.n_branches, model.n_buses
     a, f, s = model.dc_contingencies(branches)
     want_a, want_f = np.frombuffer(a).reshape(n, nn), np.frombuffer(f).reshape(n, nb)
     for capacity in (1024, 100):
@@ -197,9 +197,9 @@ def test_a_dc_sweep_on_the_device_matches_the_cpu():
     bus moves every flow by `d` times its PTDF column and the reference's
     pickup by `-d`. In one chunk and in several."""
     np = pytest.importorskip("numpy")
-    model = gridoxide.PowerFlowModel.from_matpower(str(CASE1354), method="dc")
-    model.solve()
-    nb, nn = model.n_branches, model.n_nodes
+    model = gridoxide.Model.load(CASE1354).compile()
+    model.solve("dc")
+    nb, nn = model.n_branches, model.n_buses
     base_a = np.array(model.voltage_ang())
     base_f = np.array(model.branch_flow_p())
     base_pickup = np.array([p for _, p in model.dc_slack_pickup()])
@@ -232,10 +232,10 @@ def test_a_single_power_flow_on_the_device_matches_the_cpu():
     """`GpuBatchSolver.solve_single` from the linear start against
     `model.solve()`, which starts there too: converged, voltages to
     1e-8."""
-    model = gridoxide.PowerFlowModel.from_matpower(str(CASE1354), tol=TOL)
-    gpu = gridoxide.GpuBatchSolver(model, capacity=1)
+    model = gridoxide.Model.load(CASE1354).compile()
+    gpu = gridoxide.GpuBatchSolver(model, capacity=1, tol=TOL)
     got = gpu.solve_single(model, start="linear")
-    model.solve()
+    model.solve(tol=TOL)
     assert got.converged
     assert got.max_mismatch <= TOL
     assert got.voltage_mag == pytest.approx(model.voltage_mag(), abs=1e-8)
@@ -252,9 +252,9 @@ def test_a_single_power_flow_on_the_device_matches_the_cpu():
 
 @needs_case1354
 def test_a_single_dc_power_flow_on_the_device_matches_the_cpu():
-    """`GpuDcSolver.solve_single` against `solve_dc`: angles, flows and pickups."""
-    model = gridoxide.PowerFlowModel.from_matpower(str(CASE1354), method="dc")
-    model.solve()
+    """`GpuDcSolver.solve_single` against a DC `solve`: angles, flows and pickups."""
+    model = gridoxide.Model.load(CASE1354).compile()
+    model.solve("dc")
     angles, flows, pickups = gridoxide.GpuDcSolver(model, capacity=1).solve_single(model)
     assert angles == pytest.approx(model.voltage_ang(), abs=1e-11)
     assert flows == pytest.approx(model.branch_flow_p(), abs=1e-9)

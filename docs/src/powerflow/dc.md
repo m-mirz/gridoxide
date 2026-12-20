@@ -102,7 +102,7 @@ The solver is `linear::btheta::dc_power_flow`, reached through
 Steps 1 to 4 depend only on the topology and the reference buses, step 5 on the injections.
 `linear::btheta::DcSolver` keeps that split: `DcSolver::new` does the first four once,
 `DcSolver::solve` the last for any injections, and `dc_power_flow` is the two in one call. The
-Python `PowerFlowModel` keeps its `DcSolver` between solves and drops it with the rest of its
+Python `CompiledModel` keeps its `DcSolver` between solves and drops it with the rest of its
 topology caches (`reset()`, a switch). On case9241pegase a repeated DC solve takes 0.32 ms where
 building everything again took 10 ms, nearly all of it COLAMD ordering and LU factorization.
 
@@ -130,14 +130,12 @@ must pass through with its sign intact.
 
 ### Scope: what DC here deliberately does not do
 
-**Shunt admittance is ignored entirely**, both \\(b\\) and \\(g\\), matching
-powsybl-open-loadflow (whose `DcEquationSystemCreator` has no shunt term). MATPOWER and
-pandapower additionally fold \\(G_s\\) in as a constant real load at \\(|V| = 1\\);
-gridoxide does not, so on data where \\(g_{shunt} \neq 0\\) its slack pickup differs from
-theirs by exactly \\(\sum g_{ii}\\). gridoxide has three separate shunt sources
-(`Line::g_shunt`, `Transformer::y_shunt`, and the `network::ShuntAdm` list the DC entry
-point is not even handed); covering one and not the others would be worse than covering
-none.
+**A shunt's conductance is a load**, at \\(|V| = 1\\), as MATPOWER and pandapower have it: the DC
+equations have no term for it, so `linear::shunts_as_load` takes it off the bus's injection before the
+solve. powsybl-open-loadflow leaves it out, so its slack pickup is smaller by \\(\sum g_{ii}\\). This is
+for the shunts of the grid (`network::ShuntAdm`). The conductance of a line or a transformer
+(`Line::g_shunt`, `Transformer::y_shunt`) is left out, and so is every susceptance, which draws no active
+power.
 
 **Bus type is ignored beyond `Slack`** in the *solve*: PV and PQ buses are both unknowns,
 because the distinction between them is entirely about reactive power. It is not ignored on

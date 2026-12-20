@@ -173,7 +173,7 @@ sources — those are quantities state estimation solves for rather than inputs 
 
 ### From a MATPOWER case
 
-A `.m` case is read by the same reader `PowerFlowModel.from_matpower` uses, with no conversion to PGM
+A `.m` case is read with no conversion to PGM
 in between, so phase shifts and transformer line charging are exactly the case's. Measurements are
 given in MATPOWER's own terms: buses by number, branches by their 0-based row in `mpc.branch`, values
 and sigmas in per unit (|V|) or MW and MVAr.

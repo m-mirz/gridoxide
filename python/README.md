@@ -5,8 +5,8 @@ state estimation solver, both Newton-based with a sparse Jacobian (via
 [`faer`](https://crates.io/crates/faer)).
 
 Grids are loaded from [power-grid-model (PGM)](https://github.com/PowerGridModel/power-grid-model) JSON
-input files. Repeated solves against the same topology reuse a cached symbolic factorization, so scenario
-sweeps and time-series runs only pay the fill-reducing-ordering cost once.
+input files, MATPOWER cases and CGMES profiles. Repeated solves on one grid reuse a cached symbolic
+factorization, so scenario sweeps and time-series runs only pay the fill-reducing-ordering cost once.
 
 ## Install
 
@@ -21,10 +21,13 @@ Prebuilt wheels are published for Linux (x86_64), Windows, and macOS (arm64).
 ```python
 import gridoxide
 
-model = gridoxide.PowerFlowModel.from_pgm_json("grid.json", backend="scalar")
-model.solve()
-print(model.voltage_mag())  # per-unit voltage magnitude, one entry per node
-print(model.voltage_ang())  # voltage angle in radians, one entry per node
+model = gridoxide.Model.load("grid.json")
+result = model.power_flow()
+print(result.v_pu)    # node id to voltage, per unit
+print(result.angle)   # node id to angle, degrees
+
+model.loads["9"].p = 0.5   # MW
+print(model.power_flow().v_pu)
 ```
 
 `grid.json` is a PGM-format input file, e.g.:
@@ -55,21 +58,26 @@ print(model.voltage_ang())  # voltage angle in radians, one entry per node
 }
 ```
 
-## Reusing factorization across repeated solves
+## Many runs on one grid
 
-`PowerFlowModel` wraps gridoxide's `PersistentSolver`: construct one per topology, then call `.solve()`
-as many times as needed. Only the first call pays for symbolic factorization; later calls only need
-values (`p_specified`/`q_specified`) to change, not the topology.
+`Model.compile()` makes a `CompiledModel`: the grid as the solvers take it, by index and in per unit. It
+is a snapshot, so a later change to the model does not reach it. Only its first solve pays for the
+symbolic factorization.
 
 ```python
-model = gridoxide.PowerFlowModel.from_pgm_json("grid.json", backend="scalar")
-for scenario in scenarios:
-    apply_scenario(model, scenario)  # e.g. edit and re-load p/q values
-    model.solve()
-    results.append(model.voltage_mag())
-```
+grid = model.compile()
+grid.solve()
+print(dict(zip(grid.bus_ids(), grid.voltage_mag())))
 
-Call `model.reset()` if the topology itself changes between solves (not just bus values).
+# One list of (bus, p, q) per scenario, per unit of grid.base_mva. The rest keeps its values.
+bus = grid.bus_of("2")
+for result in grid.solve_batch([[(bus, -0.01 * k, 0.0)] for k in range(100)]):
+    print(result.converged, result.voltage_mag[bus])
+
+# Every outage of one branch.
+for id, result in zip(grid.branch_ids(), grid.solve_contingencies([[b] for b in range(grid.n_branches)])):
+    print(id, result.status)
+```
 
 ## Building input grids
 
@@ -85,8 +93,8 @@ Two helpers produce or convert PGM JSON, so a working grid doesn't require hand-
 
   or from the shell: `gridoxide-generate-grid grid.json --target-nodes 2200 --seed 42`.
 
-- `PowerFlowModel.from_matpower("case14.m")` reads a MATPOWER `.m` case directly, solving the
-  problem MATPOWER's `runpf` solves; `bus_numbers()` names each bus. See
+- `Model.load("case14.m")` reads a MATPOWER `.m` case directly, and its power flow is the problem
+  MATPOWER's `runpf` solves. See
   [Reading MATPOWER Input](https://github.com/m-mirz/gridoxide/blob/main/docs/src/import/matpower.md).
 
 - `gridoxide.matpower` (needs `pip install gridoxide[matpower]`) — converts a raw MATPOWER case
@@ -109,15 +117,13 @@ in the main repo for a standalone (not part of this package) converter.
 
 ## API
 
-- `PowerFlowModel.from_pgm_json(path, backend="scalar", tol=1e-6, max_iter=20, s_base_va=1e6, freq_hz=50.0)`
-  — loads a PGM JSON file and builds the Y-bus admittance matrix.
-- `model.n_nodes` — number of buses, including one virtual slack bus per active `source`.
-- `model.solve()` — runs Newton-Raphson from a flat/linear-initial-guess start; raises `RuntimeError` if
-  it doesn't converge within `max_iter` iterations.
-- `model.reset()` — discards the cached symbolic factorization; call before the next `solve()` if the
-  topology has changed.
-- `model.voltage_mag()` / `model.voltage_ang()` — per-bus results in node order (per-unit magnitude,
-  radians).
+- `Model.load(path)` reads a grid, and `model.power_flow()` and `model.optimal_power_flow()` analyse it.
+  Elements are in tables by their ids (`model.lines`, `model.loads`, ...), in MW, kV and ohm.
+- `model.compile(backend="klu_native")` makes a `CompiledModel` with `solve()`, batches, contingencies, DC
+  sensitivity factors and Q-V curves.
+
+The [Python guide](https://github.com/m-mirz/gridoxide/blob/main/docs/src/getting_started/python.md) has
+all of it.
 
 ### Backends
 
@@ -144,7 +150,7 @@ solves `solve_batch`'s scenarios (`solve_sweep`) and `solve_contingencies`' outa
 its own convergence, from the model's last `solve()`:
 
 ```python
-model = gridoxide.PowerFlowModel.from_matpower("case9241pegase.m")
+model = gridoxide.Model.load("case9241pegase.m").compile()
 model.solve()
 gpu = gridoxide.GpuBatchSolver(model, capacity=1024)  # keeps its analysis for every later call
 results = gpu.solve_sweep(scenarios)                 # one BatchResult per scenario, as on the CPU
@@ -188,13 +194,12 @@ print(model.observability())
 print(model.bad_data())
 ```
 
-`from_pgm_json` takes the same `backend`, `tol`, `max_iter`, `s_base_va` and `freq_hz` arguments as
-`PowerFlowModel`. Every backend produces the same estimate — the gain matrix is an ordinary square
+`from_pgm_json` takes `backend`, `tol`, `max_iter`, `s_base_va` and `freq_hz`. Every backend produces the same estimate — the gain matrix is an ordinary square
 sparse system — so the choice is performance only.
 
 ### From a MATPOWER case
 
-A `.m` case is read by the same reader `PowerFlowModel.from_matpower` uses, with no conversion to PGM
+A `.m` case is read with no conversion to PGM
 in between, so phase shifts and transformer line charging are exactly the case's. Measurements are
 given in MATPOWER's own terms: buses by number, branches by their 0-based row in `mpc.branch`, values
 and sigmas in per unit (|V|) or MW and MVAr.

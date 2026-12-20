@@ -59,7 +59,7 @@ SLACK, PV, PQ = 0, 1, 2
 
 def load_case(path):
     """Pulls the Y-bus and bus arrays straight out of gridoxide."""
-    model = gridoxide.PowerFlowModel.from_pgm_json(path, backend="klu")
+    model = gridoxide.Model.load(path).compile(backend="klu")
 
     zips = model.zip_term_counts()
     if any(z != 0 for z in zips):
@@ -69,7 +69,7 @@ def load_case(path):
         )
 
     rows, cols, g, b = model.ybus_triplets()
-    n = model.n_nodes
+    n = model.n_buses
     ybus = np.zeros((n, n), dtype=np.complex128)
     ybus[np.asarray(rows), np.asarray(cols)] = np.asarray(g) + 1j * np.asarray(b)
 
@@ -256,7 +256,7 @@ def main():
     n_scen = int(sys.argv[2]) if len(sys.argv) > 2 else 8
 
     model, case = load_case(path)
-    n = model.n_nodes
+    n = model.n_buses
     print(f"case: {path}")
     print(f"buses: {n}  scenarios: {n_scen}  dtype: {case['ybus'].dtype}")
     assert case["ybus"].dtype == jnp.complex128, "x64 not enabled — results would be meaningless"
