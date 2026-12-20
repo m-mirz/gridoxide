@@ -7,7 +7,7 @@ Timing and accuracy harnesses comparing gridoxide against other power-system sol
 | 1–3 | Synthetic radial MV/LV grids | power-grid-model |
 | 4 | 12 MATPOWER test cases | PGM, lightsim2grid, pypowsybl, pandapower, VeraGrid |
 | 4b | Batched power flow (multi-core) | itself, thread scaling |
-| 4c–4d | Block-diagonal embedding | JAX oracle, independent solves |
+| 4c | Block-diagonal embedding | JAX oracle, independent solves |
 | 5–6 | CGMES conformance configurations | pypowsybl |
 | 7 | State estimation | power-grid-model |
 
@@ -429,37 +429,6 @@ index, and the oracle "converged" in 4 iterations on a one-unknown problem. `bus
 and the oracle validates array shape on load. Worth recording for what it implies about check 2: in that
 broken run, BDE-vs-independent *passed* — both paths shared the same wrong indexing. A self-consistency check
 between two code paths cannot detect a fault in what they share, which is why check 1 must pass first.
-
-## 4d. Block-diagonal embedding on real sparse code
-
-`crates/gridoxide-core/src/bde.rs` stacks B scenarios' Jacobians into one block-diagonal sparse matrix and takes a single
-factorization per Newton iteration. §4c established equivalence with *dense* linear algebra; this extends it
-to the sparse backends the GPU path mirrors, where the claim is far less obvious — KLU applies BTF ordering,
-AMD permutation and partial pivoting to the stacked matrix, none of which know about the block structure.
-
-```bash
-cargo run --release --example bde_check -- scripts/bench/.case-cache/case1354pegase.json 16
-```
-
-16 scenarios, `klu_native`, versus independent per-scenario solves:
-
-| case | buses | stacked unknowns | stacked nnz | max \|dVm\| | iter mismatches | independent (1 thread) | block-diagonal |
-|---|---|---|---|---|---|---|---|
-| case118 | 119 | 2,928 | 17,456 | **0** | 0/16 | 2.6 ms | 7.1 ms |
-| case300 | 301 | 8,512 | 59,968 | **0** | 0/16 | 10.2 ms | 23.5 ms |
-| case1354pegase | 1,355 | 39,184 | 253,552 | **0** | 0/16 | 47.4 ms | 130.6 ms |
-| case2869pegase | 2,870 | 83,664 | 586,160 | **0** | 0/16 | 113.6 ms | 310.9 ms |
-
-**Bit-exact, not merely within tolerance**, as theory predicts: BTF finds the B disconnected components, AMD
-orders within each, and no fill crosses a block, so partial pivoting cannot reach across. Iteration counts
-match per scenario, so the embedding doesn't perturb convergence. `tests/bde_test.rs` additionally checks that
-the stacked pattern contains no entry linking two scenarios, and that a masked scenario's block is exactly the
-identity *in the same stored positions* — masking must preserve sparsity, since dropping a converged
-scenario's block would invalidate the cached symbolic factorization.
-
-**It is ~2.7x slower on a CPU, and that is expected.** One large factorization beats B small ones only on
-hardware that wants wide independent work — a GPU property. `bde.rs` is an architecture validator and the
-host-side half of a GPU path, **not** a CPU optimization; use `batch::BatchSolver` for real CPU work.
 
 ## 5. Cross-validate CGMES import against pypowsybl
 

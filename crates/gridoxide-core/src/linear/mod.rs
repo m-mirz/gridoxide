@@ -19,12 +19,6 @@
 //! form is the distribution tool: it tracks the voltage drop along a feeder,
 //! which is the quantity that actually matters there and the one Bθ throws
 //! away by construction.
-//!
-//! **Not to be confused with [`crate::dc`]**, which despite the name is not an
-//! approximation at all — it is the genuine HVDC network solver
-//! (`DcBus`/`DcLine`/`solve_dc_network`) that `crate::cgmes` uses to resolve
-//! converter stations. That module models real DC hardware; this one
-//! approximates AC.
 
 pub mod batch;
 pub mod btheta;

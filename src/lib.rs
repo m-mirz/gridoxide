@@ -15,9 +15,9 @@ pub use gridoxide_core::{
     run_power_flow_analysis_from_ybus, run_power_flow_with_remote,
 };
 pub use gridoxide_core::{
-    ac_sensitivity, batch, bde, branch_flow, continuation, cost, dc, dispatch, injection_hessian,
-    jacobian, json, linear, measurement, model, network, outerloop, qv, roots, scenario, se,
-    shortcircuit, solver, switches, topology, types,
+    ac_sensitivity, batch, branch_flow, continuation, cost, dispatch, injection_hessian, jacobian,
+    json, linear, measurement, model, network, outerloop, qv, roots, scenario, se, shortcircuit,
+    solver, switches, topology, types,
 };
 
 #[cfg(feature = "capi")]

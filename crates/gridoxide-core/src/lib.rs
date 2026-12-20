@@ -6,9 +6,9 @@
 //! - The grid as equipment, to load once, change and analyse: [`model`].
 //! - Power flow: [`run_power_flow`], Newton-Raphson ([`solver`]) with its
 //!   outer loops ([`outerloop`]) or one of the direct methods in [`linear`],
-//!   and what is built directly on it — batches ([`batch`], [`bde`],
+//!   and what is built directly on it — batches ([`batch`],
 //!   [`scenario`]), sensitivities ([`ac_sensitivity`]), continuation and Q-V
-//!   curves ([`continuation`], [`qv`]), HVDC ([`dc`]), node-breaker
+//!   curves ([`continuation`], [`qv`]), node-breaker
 //!   switching ([`switches`]), reactive dispatch
 //!   ([`dispatch`]) and the injection Hessian OPF needs
 //!   ([`injection_hessian`]).
@@ -21,11 +21,9 @@
 
 pub mod ac_sensitivity;
 pub mod batch;
-pub mod bde;
 pub mod branch_flow;
 pub mod continuation;
 pub mod cost;
-pub mod dc;
 pub mod dispatch;
 pub mod injection_hessian;
 pub mod jacobian;
