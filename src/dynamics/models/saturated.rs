@@ -44,41 +44,10 @@
 //! theorem, so the step's Newton solve still sees exact ones.
 
 use num_complex::Complex;
-use serde::{Deserialize, Serialize};
 
 use super::InitError;
-use super::machine::{
-    GenRound, GenRoundParams, GenSalient, GenSalientParams, GenTransient, Machine, MachineInit,
-    MachineJacobian,
-};
-
-/// A saturation characteristic as Dynawo states it: each axis's magnetizing
-/// reactance falls by `1 + m·ψ^n` at an air-gap flux of `ψ` per unit.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Saturation {
-    pub md: f64,
-    pub mq: f64,
-    pub nd: f64,
-    pub nq: f64,
-}
-
-/// A round-rotor machine with saturation, on the machine's own MVA rating.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct GenRoundSaturatedParams {
-    #[serde(flatten)]
-    pub machine: GenRoundParams,
-    #[serde(flatten)]
-    pub saturation: Saturation,
-}
-
-/// A salient-pole machine with saturation, on the machine's own MVA rating.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct GenSalientSaturatedParams {
-    #[serde(flatten)]
-    pub machine: GenSalientParams,
-    #[serde(flatten)]
-    pub saturation: Saturation,
-}
+use super::machine::{GenRound, GenSalient, GenTransient, Machine, MachineInit, MachineJacobian};
+use crate::model::dynamics::{GenRoundSaturatedParams, GenSalientSaturatedParams, Saturation};
 
 #[derive(Clone, Copy, Debug)]
 enum Params {

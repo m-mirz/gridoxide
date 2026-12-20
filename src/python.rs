@@ -311,6 +311,53 @@ impl DynamicsResult {
     }
 }
 
+#[cfg(feature = "dynamics")]
+fn dynamics_backend(name: Option<&str>) -> PyResult<crate::solver::JacobianBackend> {
+    use crate::solver::JacobianBackend;
+    match name {
+        None | Some("scalar") => Ok(JacobianBackend::Scalar),
+        Some("klu_native") => Ok(JacobianBackend::KluNative),
+        Some(other) => Err(PyValueError::new_err(format!(
+            "backend must be \"scalar\" or \"klu_native\", got {other:?}"
+        ))),
+    }
+}
+
+#[cfg(feature = "dynamics")]
+impl DynamicsResult {
+    fn new(
+        report: crate::dynamics::DynamicsReport,
+        system: &crate::dynamics::DynamicSystem,
+    ) -> Self {
+        use crate::dynamics::DynamicsStatus;
+        let status = match report.status {
+            DynamicsStatus::Completed => "completed".to_string(),
+            DynamicsStatus::NewtonFailed { time } => format!("newton_failed at {time}"),
+            DynamicsStatus::Singular { time } => format!("singular at {time}"),
+            DynamicsStatus::LostSynchronism { time } => format!("lost_synchronism at {time}"),
+            DynamicsStatus::Stopped { time } => format!("stopped at {time}"),
+        };
+        DynamicsResult {
+            status,
+            steps: report.steps,
+            newton_iterations: report.newton_iterations,
+            events_applied: report.events_applied,
+            warnings: report.warnings.iter().map(|w| w.to_string()).collect(),
+            relay_actions: report
+                .relay_actions
+                .iter()
+                .map(|a| (a.id.clone(), a.crossed_at, a.fired_at))
+                .collect(),
+            loss_of_synchronism: report
+                .loss_of_synchronism
+                .map(|l| (system.device_id(l.unit).to_string(), l.time, l.angle)),
+            time: report.trajectory.time,
+            names: report.trajectory.names,
+            rows: report.trajectory.rows,
+        }
+    }
+}
+
 /// Runs an RMS (phasor-domain) dynamic simulation over a gridoxide JSON
 /// document carrying a `dynamics` section.
 ///
@@ -355,19 +402,9 @@ fn dynamics(
     speed_voltages: Option<bool>,
     relays: Option<Vec<Bound<'_, pyo3::types::PyAny>>>,
 ) -> PyResult<DynamicsResult> {
-    use crate::dynamics::{DynamicsOptions, DynamicsStatus, json, run_dynamics};
-    use crate::solver::JacobianBackend;
+    use crate::dynamics::{DynamicsOptions, json, run_dynamics};
 
-    let backend = match backend {
-        None | Some("scalar") => JacobianBackend::Scalar,
-        Some("klu_native") => JacobianBackend::KluNative,
-        Some(other) => {
-            return Err(PyValueError::new_err(format!(
-                "backend must be \"scalar\" or \"klu_native\", got {other:?}"
-            )));
-        }
-    };
-
+    let backend = dynamics_backend(backend)?;
     let mut document = json::read(path).map_err(|e| PyValueError::new_err(e.to_string()))?;
     // The document states this; the argument overrides it, so one case can be
     // asked both ways without editing the file.
@@ -425,31 +462,7 @@ fn dynamics(
         },
     );
 
-    let status = match report.status {
-        DynamicsStatus::Completed => "completed".to_string(),
-        DynamicsStatus::NewtonFailed { time } => format!("newton_failed at {time}"),
-        DynamicsStatus::Singular { time } => format!("singular at {time}"),
-        DynamicsStatus::LostSynchronism { time } => format!("lost_synchronism at {time}"),
-        DynamicsStatus::Stopped { time } => format!("stopped at {time}"),
-    };
-    Ok(DynamicsResult {
-        status,
-        steps: report.steps,
-        newton_iterations: report.newton_iterations,
-        events_applied: report.events_applied,
-        warnings: report.warnings.iter().map(|w| w.to_string()).collect(),
-        relay_actions: report
-            .relay_actions
-            .iter()
-            .map(|a| (a.id.clone(), a.crossed_at, a.fired_at))
-            .collect(),
-        loss_of_synchronism: report
-            .loss_of_synchronism
-            .map(|l| (system.device_id(l.unit).to_string(), l.time, l.angle)),
-        time: report.trajectory.time,
-        names: report.trajectory.names,
-        rows: report.trajectory.rows,
-    })
+    Ok(DynamicsResult::new(report, &system))
 }
 
 /// One mode of the linearized system.

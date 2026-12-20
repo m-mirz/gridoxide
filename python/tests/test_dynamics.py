@@ -351,3 +351,38 @@ def test_the_result_says_which_machine_falls_out_of_step():
     assert lost.names[0].startswith(machine + ".")
     assert 1.0 < time < 3.0
     assert abs(angle) > 3.14
+
+
+def test_a_model_is_simulated_by_the_ids_of_its_elements():
+    m = gridoxide.Model()
+    for node in "abc":
+        m.nodes.add(node, kv=110)
+    m.external_grids.add("grid", node="a", voltage=110)
+    m.lines.add("one", **{"from": "a"}, to="b", r=0.5, x=12)
+    m.lines.add("two", **{"from": "a"}, to="b", r=0.5, x=12)
+    m.lines.add("three", **{"from": "b"}, to="c", r=0.5, x=12)
+    m.loads.add("load", node="b", p=40, q=10)
+    m.generators.add("G", node="c", p=60, voltage=111)
+    with pytest.raises(ValueError, match="dynamics.*G"):
+        m.simulate()
+    m.generators["G"].dynamics = {
+        "kind": "synchronous_machine",
+        "machine": {"model": "gen_cls", "h": 4, "d": 10, "ra": 0, "xdp": 0.3, "mbase": 80},
+    }
+    assert m.generators["G"].dynamics["machine"]["h"] == 4
+    still = m.simulate(stop=1).series("G.omega")
+    assert max(still) - min(still) < 1e-8
+
+    swing = m.simulate([
+        {"t": 0.5, "kind": "fault", "node": "b"},
+        {"t": 0.6, "kind": "clear_fault", "node": "b"},
+        {"t": 0.6, "kind": "branch_trip", "branch": "two"},
+    ], stop=2)
+    assert swing.completed() and swing.events_applied == 3
+    assert min(swing.series("b.vmag")) < 1e-3
+    assert max(swing.series("G.omega")) > 1.001
+
+    with pytest.raises(ValueError, match="nowhere"):
+        m.simulate([{"t": 1, "kind": "fault", "node": "nowhere"}])
+    with pytest.raises(ValueError, match="event"):
+        m.simulate([{"t": 1, "kind": "earthquake"}])

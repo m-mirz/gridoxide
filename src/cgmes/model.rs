@@ -21,6 +21,10 @@
 //!   its `CurrentLimit`s: permanent ones and, with their `acceptableDuration`, temporary ones.
 //! - **Areas** are the `ControlArea`s for interchange. A `TieFlow` names where an area ends, and its
 //!   nodes are what is connected up to there. One without any has no nodes to find and is left out.
+//! - **What machines do over time** is read from the DY profile, by `cgmes/dynamics.rs`. A
+//!   `PowerElectronicsConnection` is a constant current, a `StaticVarCompensator` a constant
+//!   admittance and an `ExternalNetworkInjection` an infinite bus. Loads have the exponents of their
+//!   `LoadResponseCharacteristic`.
 //! - **HVDC**: the `DCNode`s, what is between them, and the converters between two of them and an AC
 //!   node. A converter whose control [`Model`] has no like of keeps its stated power. Its reactive
 //!   power is its `q`, also where it has a `targetQpcc`, which is for another place.
@@ -31,6 +35,7 @@ use super::limits::{self, Bounds};
 use super::measurements::add_measurements;
 use super::*;
 use crate::measurement_file::Place;
+use crate::model::dynamics::{EnergySource, GeneratorDynamics};
 use crate::model::{
     Area, Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Infeed,
     InfeedLevel, Limit, Line, Load, Model, Node, Shunt, Switch, TapChanger, TapControl, TapStep,
@@ -392,12 +397,26 @@ impl<'a> Reader<'a> {
                     name: name(e),
                     in_service,
                     infeed,
+                    exponents: self.exponents(e),
                     ..Load::new(node, value(p), value(q))
                 };
                 self.model.loads.insert(id, load);
             }
         }
         Ok(())
+    }
+
+    /// How a load follows its voltage. The characteristic is relative to the nominal voltage, but
+    /// the power a load has in the SSH is the one at its operating point.
+    fn exponents(&self, e: &Element) -> Option<[f64; 2]> {
+        let response = e.get_ref("EnergyConsumer.LoadResponse")?;
+        let response = self.ds.entries.get(response)?;
+        let of = |power: &str| {
+            let attr = format!("LoadResponseCharacteristic.{power}VoltageExponent");
+            response.get_f64(&attr).unwrap_or(0.0)
+        };
+        (response.get_bool("LoadResponseCharacteristic.exponentModel") == Some(true))
+            .then(|| [of("p"), of("q")])
     }
 
     /// What a motor feeds into a short circuit.
@@ -450,6 +469,7 @@ impl<'a> Reader<'a> {
     /// hold one node at different voltages decides.
     fn generators(&mut self) -> Result<(), CgmesError> {
         let machines_of = self.machines_of_units()?;
+        let mut data = super::dynamics::DynamicData::new(self.ds, self.model.base_mva);
         let mut assumed: BTreeMap<String, usize> = BTreeMap::new();
         for (class, p, q, q_min, q_max) in [
             (
@@ -516,6 +536,19 @@ impl<'a> Reader<'a> {
                     "ExternalNetworkInjection" => network(e),
                     _ => None,
                 };
+                g.dynamics = match class {
+                    "SynchronousMachine" => {
+                        g.rated_mva = given(e, "RotatingMachine.ratedS").filter(|s| *s > 0.0);
+                        g.source = (e.get_ref("RotatingMachine.GeneratingUnit"))
+                            .and_then(|unit| source(self.ds.entries.get(unit)?));
+                        g.x_transient = given(e, "SynchronousMachine.satDirectTransX");
+                        (data.of(e))
+                            .map(|unit| GeneratorDynamics::SynchronousMachine(Box::new(unit)))
+                    }
+                    "ExternalNetworkInjection" => Some(GeneratorDynamics::InfiniteBus),
+                    "StaticVarCompensator" => Some(GeneratorDynamics::ConstantAdmittance),
+                    _ => Some(GeneratorDynamics::ConstantCurrent),
+                };
                 if let Some((holds, kv)) = self.held_voltage(e, class, in_service)? {
                     g.voltage = Some(kv);
                     g.voltage_node = (holds != g.node).then_some(holds);
@@ -543,6 +576,7 @@ impl<'a> Reader<'a> {
                 self.model.generators.insert(id, g);
             }
         }
+        self.model.notes.extend(data.notes());
         for (note, count) in assumed {
             self.model.notes.push(format!("{count} machine(s): {note}"));
         }
@@ -1757,6 +1791,18 @@ impl<'a> Reader<'a> {
         }
         Ok(())
     }
+}
+
+/// What drives the machines of a generating unit.
+fn source(unit: &Element) -> Option<EnergySource> {
+    Some(match unit.type_name() {
+        "HydroGeneratingUnit" => EnergySource::Hydro,
+        "NuclearGeneratingUnit" => EnergySource::Nuclear,
+        "ThermalGeneratingUnit" => EnergySource::Thermal,
+        "WindGeneratingUnit" => EnergySource::Wind,
+        "SolarGeneratingUnit" => EnergySource::Solar,
+        _ => return None,
+    })
 }
 
 /// A value where `0` means it was not given. Exports routinely write zeros for short-circuit data they

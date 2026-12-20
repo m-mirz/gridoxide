@@ -25,8 +25,7 @@ use crate::dc::{DcBus, DcBusRole, DcLine, DcSolveStatus, injected_currents, solv
 use crate::network::ShuntAdm;
 use crate::types::{Bus, BusType, Line, RegulatingMachine, Transformer};
 
-#[cfg(feature = "dynamics")]
-pub mod dynamics;
+mod dynamics;
 pub mod gridox;
 mod limits;
 pub mod measurements;
@@ -81,9 +80,6 @@ pub enum CgmesError {
     Measurement(String),
     /// An OPF cannot be set up on the model: no costs, or nothing to dispatch.
     Opf(String),
-    /// A dynamic system cannot be built on the model: machines without dynamic data, or an
-    /// operating point that is not one.
-    Dynamics(String),
     /// The documents give a model that cannot be.
     Model(crate::model::ModelError),
 }
@@ -139,9 +135,7 @@ impl std::fmt::Display for CgmesError {
             CgmesError::DcNetworkDidNotConverge => {
                 write!(f, "DC network solve did not converge")
             }
-            CgmesError::Measurement(what) | CgmesError::Opf(what) | CgmesError::Dynamics(what) => {
-                f.write_str(what)
-            }
+            CgmesError::Measurement(what) | CgmesError::Opf(what) => f.write_str(what),
             CgmesError::Model(e) => write!(f, "{e}"),
         }
     }
@@ -3721,21 +3715,6 @@ fn equipment_terminals(ds: &CimDataset) -> HashMap<&str, Vec<&str>> {
             (equipment, terminals.into_iter().map(|(_, t)| t).collect())
         })
         .collect()
-}
-
-/// Whether the SSH has `element` hold a voltage.
-#[cfg(feature = "dynamics")]
-fn regulates_voltage(ds: &CimDataset, element: &Element) -> bool {
-    element.get_bool("RegulatingCondEq.controlEnabled") == Some(true)
-        && element
-            .get_ref("RegulatingCondEq.RegulatingControl")
-            .and_then(|rc| get(ds, rc, "RegulatingControl"))
-            .is_some_and(|rc| {
-                rc.get_bool("RegulatingControl.enabled") == Some(true)
-                    && rc
-                        .get_ref("RegulatingControl.mode")
-                        .is_some_and(|m| m.ends_with(".voltage"))
-            })
 }
 
 fn equipment_in_service(in_service: Option<bool>, normally_in_service: Option<bool>) -> bool {

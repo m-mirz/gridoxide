@@ -28,11 +28,10 @@
 //! cutoff, and it is handled the same way: the oracle checks each side and
 //! never straddles.
 
-use serde::{Deserialize, Serialize};
-
 use std::cell::Cell;
 
-use super::{Control, InitError, LimitState, Limits};
+use super::{Control, InitError, LimitState, Limiting};
+use crate::model::dynamics::{Limits, SexsParams};
 
 /// The IEEE simplified excitation system, `SEXS`.
 ///
@@ -68,23 +67,6 @@ pub struct Sexs {
     limit: Cell<LimitState>,
     /// Latched by [`Control::initialize`], never read from a file.
     v_ref: f64,
-}
-
-/// [`Sexs`]'s parameters. Per unit on the machine's own base, and
-/// dimensionless besides the time constants, so nothing here needs converting.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SexsParams {
-    /// Regulator gain. Large — 100 to 400 is ordinary.
-    pub k: f64,
-    /// Lead time constant, seconds. Zero is allowed (no lead).
-    pub ta: f64,
-    /// Lag time constant, seconds.
-    pub tb: f64,
-    /// Exciter time constant, seconds.
-    pub te: f64,
-    /// Field-voltage ceiling and floor. Unbounded when absent.
-    #[serde(default)]
-    pub limits: Limits,
 }
 
 const SEXS_STATES: [&str; 2] = ["avr_lead", "efd"];

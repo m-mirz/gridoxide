@@ -81,9 +81,9 @@
 //! it can be.
 
 use num_complex::Complex;
-use serde::{Deserialize, Serialize};
 
 use super::{DynamicModel, InitError};
+use crate::model::dynamics::{GenClsParams, GenRoundParams, GenSalientParams, GenTransientParams};
 
 /// The four blocks a machine contributes, plus its two input sensitivities.
 #[derive(Clone, Debug)]
@@ -340,23 +340,6 @@ pub struct GenCls {
     /// full form needs them apart rather than as one impedance.
     ra: f64,
     xdp: f64,
-}
-
-/// [`GenCls`]'s parameters as a data file states them: on the machine's own MVA
-/// rating, which is not the network's.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct GenClsParams {
-    /// Inertia constant, seconds, on `mbase`.
-    pub h: f64,
-    /// Damping coefficient, per unit on `mbase`. Often zero.
-    pub d: f64,
-    /// Armature resistance, per unit on `mbase`. Often zero.
-    pub ra: f64,
-    /// Transient reactance `x'_d`, per unit on `mbase`.
-    pub xdp: f64,
-    /// The machine's own MVA rating, in the same units as the network's
-    /// `s_base`.
-    pub mbase: f64,
 }
 
 const GENCLS_STATES: [&str; 2] = ["delta", "omega"];
@@ -650,26 +633,6 @@ pub struct GenTransient {
     omega_base: f64,
     y: Complex<f64>,
     speed_voltages: bool,
-}
-
-/// [`GenTransient`]'s parameters, on the machine's own MVA rating.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct GenTransientParams {
-    pub h: f64,
-    pub d: f64,
-    pub ra: f64,
-    /// Synchronous reactances.
-    pub xd: f64,
-    pub xq: f64,
-    /// Transient reactances. Must be strictly below the synchronous ones — a
-    /// machine whose transient reactance exceeds its synchronous one has a
-    /// negative field time constant in disguise.
-    pub xdp: f64,
-    pub xqp: f64,
-    /// Open-circuit transient time constants, seconds.
-    pub td0p: f64,
-    pub tq0p: f64,
-    pub mbase: f64,
 }
 
 const GENTRANSIENT_STATES: [&str; 4] = ["delta", "omega", "eqp", "edp"];
@@ -1068,34 +1031,6 @@ pub struct GenRound {
     omega_base: f64,
     y: Complex<f64>,
     speed_voltages: bool,
-}
-
-/// [`GenRound`]'s parameters, on the machine's own MVA rating.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct GenRoundParams {
-    pub h: f64,
-    pub d: f64,
-    pub ra: f64,
-    pub xd: f64,
-    pub xq: f64,
-    pub xdp: f64,
-    pub xqp: f64,
-    /// Subtransient reactances. Below the transient ones, and both above the
-    /// leakage reactance — the ordering `x_l < x'' < x' < x` is what makes the
-    /// interpolation coefficients lie in `[0, 1]`, and a set that violates it
-    /// is not a machine.
-    pub xdpp: f64,
-    pub xqpp: f64,
-    /// Stator leakage reactance.
-    pub xl: f64,
-    pub td0p: f64,
-    pub tq0p: f64,
-    /// Open-circuit subtransient time constants, seconds. Short — tens of
-    /// milliseconds — which is what makes this model stiff and what the
-    /// integrator's backward-Euler damping was put in for.
-    pub td0pp: f64,
-    pub tq0pp: f64,
-    pub mbase: f64,
 }
 
 const GENROUND_STATES: [&str; 6] = ["delta", "omega", "eqp", "edp", "psi1d", "psi2q"];
@@ -1508,26 +1443,6 @@ pub struct GenSalient {
     omega_base: f64,
     y: Complex<f64>,
     speed_voltages: bool,
-}
-
-/// [`GenSalient`]'s parameters, on the machine's own MVA rating.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct GenSalientParams {
-    pub h: f64,
-    pub d: f64,
-    pub ra: f64,
-    pub xd: f64,
-    pub xq: f64,
-    pub xdp: f64,
-    pub xdpp: f64,
-    /// The single `q`-axis subtransient reactance. There is no `x'_q`.
-    pub xqpp: f64,
-    pub xl: f64,
-    pub td0p: f64,
-    pub td0pp: f64,
-    /// The single `q`-axis open-circuit time constant.
-    pub tq0pp: f64,
-    pub mbase: f64,
 }
 
 const GENSALIENT_STATES: [&str; 5] = ["delta", "omega", "eqp", "psi1d", "edpp"];

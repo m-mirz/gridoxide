@@ -21,11 +21,10 @@
 //! at all. Reversing them would let a valve pinned at its ceiling still
 //! "travel" at its rate limit, which is nothing.
 
-use serde::{Deserialize, Serialize};
-
 use std::cell::Cell;
 
-use super::{Control, InitError, LimitState, Limits};
+use super::{Control, InitError, LimitState, Limiting};
+use crate::model::dynamics::{Limits, Tgov1Params};
 
 /// `TGOV1`: a steam turbine-governor, the simplest model in wide use.
 ///
@@ -68,29 +67,6 @@ pub struct Tgov1 {
     held_rate: Cell<Option<f64>>,
     /// Latched by [`Control::initialize`].
     p_ref: f64,
-}
-
-/// [`Tgov1`]'s parameters.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Tgov1Params {
-    /// Droop, per unit. `0.05` is the usual setting.
-    pub r: f64,
-    /// Governor time constant, seconds.
-    pub t1: f64,
-    /// Turbine lead, seconds.
-    pub t2: f64,
-    /// Turbine lag, seconds.
-    pub t3: f64,
-    /// Turbine damping, per unit. Often zero.
-    pub dt: f64,
-    /// Valve position limits, per unit on the network base. Unbounded when
-    /// absent.
-    #[serde(default)]
-    pub limits: Limits,
-    /// Valve **rate** limits, per unit per second — how fast it may travel,
-    /// closing (`min`, negative) and opening (`max`). Unbounded when absent.
-    #[serde(default)]
-    pub rate: Limits,
 }
 
 const TGOV1_STATES: [&str; 2] = ["gov_valve", "gov_turbine"];

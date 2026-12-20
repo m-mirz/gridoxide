@@ -394,14 +394,7 @@ impl PhaseNetwork {
             let Some(at) = at.filter(|&at| g.in_service && supplied[3 * at]) else {
                 continue;
             };
-            let follows = [0, 1, 2].map(|k| {
-                let v = buses[3 * at + k].voltage_mag;
-                match g.kind {
-                    ZipKind::ConstPower => 1.0,
-                    ZipKind::ConstCurrent => v,
-                    ZipKind::ConstImpedance => v * v,
-                }
-            });
+            let follows = [0, 1, 2].map(|k| g.kind.follows(buses[3 * at + k].voltage_mag));
             let (p, q) = (g.p.phases(), g.q.phases());
             generators.insert(
                 id,

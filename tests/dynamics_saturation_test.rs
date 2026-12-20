@@ -9,18 +9,18 @@
 
 use num_complex::Complex;
 
-use gridoxide::dynamics::json::{AvrSpec, DynamicsError, MachineSpec, StepUp, UnitSpec, parse};
+use gridoxide::dynamics::json::{DynamicsError, UnitSpec, parse};
 use gridoxide::dynamics::models::load::{ExponentialLoad, ZipLoad};
-use gridoxide::dynamics::models::machine::{
-    GenRound, GenRoundParams, GenSalient, GenSalientParams, Machine, bare,
-};
-use gridoxide::dynamics::models::saturated::{
-    GenRoundSaturatedParams, GenSalientSaturatedParams, GenSaturated, Saturation,
-};
+use gridoxide::dynamics::models::machine::{GenRound, GenSalient, Machine, bare};
+use gridoxide::dynamics::models::saturated::GenSaturated;
 use gridoxide::dynamics::models::{DynamicModel, InitError, ModelJacobian, finite_difference};
 use gridoxide::dynamics::{
     DeviceSpec, DynamicsOptions, DynamicsStatus, Event, EventKind, SystemSpec, Trajectory, build,
     run_dynamics,
+};
+use gridoxide::model::dynamics::{
+    AvrSpec, GenRoundParams, GenRoundSaturatedParams, GenSalientParams, GenSalientSaturatedParams,
+    MachineSpec, Saturation, StepUp,
 };
 use gridoxide::network::{build_ybus, power_injections};
 use gridoxide::types::{Bus, BusType, Line};

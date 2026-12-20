@@ -118,6 +118,16 @@ fn line(l: &PuLine) -> (Line, [Option<Terminal>; 2]) {
     }
 }
 
+/// A solved power flow, also as the numbered buses of its [`BalancedNetwork`].
+#[derive(Clone, Debug)]
+pub struct Solved {
+    pub flow: PowerFlow<f64>,
+    /// With the voltages found. Where there is no supply they are zero.
+    pub buses: Vec<Bus>,
+    /// As tap changers left them.
+    pub transformers: Vec<Transformer>,
+}
+
 impl BalancedNetwork {
     pub fn new(model: &Model) -> Result<Self, ModelError> {
         Self::retaining(model, &HashSet::new())
@@ -852,12 +862,25 @@ impl BalancedNetwork {
         Ok(extra)
     }
 
+    /// The bus whose voltage the `k`th external grid holds, if it is in service: that of its node, or
+    /// the one behind its impedance.
+    pub fn external_grid_bus(&self, model: &Model, k: usize) -> Option<usize> {
+        let (_, grid) = model.external_grids.iter().nth(k)?;
+        match self.grid_branch[k] {
+            Some(branch) => Some(self.lines[branch].from),
+            None => {
+                let at = self.topology.bus_of_node[model.nodes.position(&grid.node)?];
+                at.filter(|_| grid.in_service)
+            }
+        }
+    }
+
     /// Solves the power flow. `model` is the one the network was made from, unchanged.
-    pub(super) fn solve(
+    pub fn solve(
         &self,
         model: &Model,
         mut options: PowerFlowOptions,
-    ) -> Result<PowerFlow<f64>, ModelError> {
+    ) -> Result<Solved, ModelError> {
         options.control_remote_voltage |= self.machines.iter().any(|m| m.at_bus != m.controls_bus);
         let mut ybus = build_ybus(self.buses.len(), &self.lines, &self.transformers);
         stamp_shunts(&mut ybus, &self.shunts);
@@ -1054,7 +1077,8 @@ impl BalancedNetwork {
             }
         }
 
-        Ok(PowerFlow {
+        let transformers = transformers.to_vec();
+        let flow = PowerFlow {
             converged: report.stats.status == SolveStatus::Converged,
             iterations: (outer.and_then(|o| o.report.as_ref()))
                 .map_or(report.stats.iterations(), |r| r.newton_iterations),
@@ -1070,6 +1094,11 @@ impl BalancedNetwork {
             areas,
             taps,
             notes,
+        };
+        Ok(Solved {
+            flow,
+            buses: report.buses,
+            transformers,
         })
     }
 
@@ -1103,12 +1132,7 @@ impl BalancedNetwork {
             let Some(at) = at.filter(|&at| g.in_service && supplied[at]) else {
                 continue;
             };
-            let v = buses[at].voltage_mag;
-            let follows = match g.kind {
-                ZipKind::ConstPower => 1.0,
-                ZipKind::ConstCurrent => v,
-                ZipKind::ConstImpedance => v * v,
-            };
+            let follows = g.kind.follows(buses[at].voltage_mag);
             let own = Flow {
                 p: g.p.total() * follows + extra * base,
                 q: g.q.total() * follows,

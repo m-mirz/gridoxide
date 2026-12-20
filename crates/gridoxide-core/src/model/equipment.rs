@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::dynamics::{EnergySource, GeneratorDynamics};
 use crate::cost::CostCurve;
 use crate::types::ZipKind;
 
@@ -456,6 +457,10 @@ pub struct Load {
     pub kind: ZipKind,
     /// What it feeds into a short circuit, as a motor does. `None`: nothing.
     pub infeed: Option<Infeed>,
+    /// The exponents by which its active and reactive power follow the voltage in a simulation over
+    /// time, from the power and the voltage at the start. `None`: 2, a constant admittance.
+    #[serde(default)]
+    pub exponents: Option<[f64; 2]>,
 }
 
 /// What a machine, or the grid beyond the model, feeds into a short circuit.
@@ -554,6 +559,17 @@ pub struct Generator {
     pub kind: ZipKind,
     /// What it feeds into a short circuit. `None`: not known, so nothing, which the result says.
     pub infeed: Option<Infeed>,
+    #[serde(default)]
+    pub rated_mva: Option<f64>,
+    #[serde(default)]
+    pub source: Option<EnergySource>,
+    /// The transient reactance of a synchronous machine, per unit of `rated_mva`. Only for one
+    /// without [`dynamics`](Self::dynamics), which is then a typical one but for this.
+    #[serde(default)]
+    pub x_transient: Option<f64>,
+    /// What it does in a simulation over time. `None`: not known.
+    #[serde(default)]
+    pub dynamics: Option<GeneratorDynamics>,
 }
 
 /// The grid beyond the model: a fixed voltage, behind an impedance where its short-circuit power is

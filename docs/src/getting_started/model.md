@@ -290,6 +290,31 @@ contingency takes the angle reference away, the largest generator left there tha
 becomes it. See [Security Analysis and the SAR](../cgmes/security_analysis.md) for CGMES's
 contingencies and results.
 
+## Simulation over time
+
+`m.simulate(events)` finds how the machines and voltages move after a disturbance, from the state a power
+flow finds. It needs the `dynamics` feature, and what each generator does:
+
+```python
+m.generators["g"].dynamics = {
+    "kind": "synchronous_machine",
+    "machine": {"model": "gen_cls", "h": 4, "d": 10, "ra": 0, "xdp": 0.3, "mbase": 80},
+    "avr": {"model": "sexs", "k": 200, "ta": 0.1, "tb": 1, "te": 0.05},
+}
+
+r = m.simulate([
+    {"t": 1.0, "kind": "fault", "node": "b"},                   # with r and x in ohm, if wanted
+    {"t": 1.1, "kind": "clear_fault", "node": "b"},
+    {"t": 1.1, "kind": "branch_trip", "branch": "line 4"},
+], stop=10)
+r.time, r.series("g.omega"), r.series("b.vmag")                 # s, and per unit
+```
+
+There are also `branch_close`, `generator_trip` and `load_step`. From CGMES the data comes from the DY
+profile. `typical_data=True` takes a typical machine where there is none. A load follows its voltage by
+its `exponents`, or is a constant admittance. See [Reading Dynamic Data](../dynamics/input.md#a-model) for
+the rest.
+
 ## Optimal power flow
 
 `m.optimal_power_flow()` finds the cheapest dispatch within the limits in the model: `p_min` to

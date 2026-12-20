@@ -54,11 +54,10 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use super::json::{AvrSpec, GovSpec, MachineSpec, UnitSpec};
-use super::models::Limits;
-use super::models::avr::SexsParams;
-use super::models::gov::Tgov1Params;
-use super::models::machine::{GenClsParams, GenRoundParams};
+use super::json::UnitSpec;
+use crate::model::dynamics::{
+    AvrSpec, GenClsParams, GenRoundParams, GovSpec, Limits, MachineSpec, SexsParams, Tgov1Params,
+};
 
 /// One record, tokenized but not yet interpreted.
 #[derive(Clone, Debug, PartialEq)]

@@ -22,14 +22,11 @@
 
 #![allow(dead_code)]
 
-use gridoxide::dynamics::json::{
-    AvrSpec, DynamicsData, DynamicsDocument, EventSpec, GovSpec, MachineSpec, UnitSpec,
-};
-use gridoxide::dynamics::models::Limits;
-use gridoxide::dynamics::models::avr::SexsParams;
-use gridoxide::dynamics::models::gov::Tgov1Params;
-use gridoxide::dynamics::models::machine::GenRoundParams;
+use gridoxide::dynamics::json::{DynamicsData, DynamicsDocument, EventSpec, UnitSpec};
 use gridoxide::json::NetworkData;
+use gridoxide::model::dynamics::{
+    AvrSpec, GenRoundParams, GovSpec, Limits, MachineSpec, SexsParams, Tgov1Params,
+};
 use gridoxide::types::{Bus, BusType, Line};
 
 pub const S_BASE: f64 = 100.0;

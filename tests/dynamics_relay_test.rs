@@ -15,11 +15,12 @@
 use num_complex::Complex;
 
 use gridoxide::dynamics::models::GeneratingUnit;
-use gridoxide::dynamics::models::machine::{GenCls, GenClsParams};
+use gridoxide::dynamics::models::machine::GenCls;
 use gridoxide::dynamics::{
     DeviceSpec, DynamicSystem, DynamicsOptions, DynamicsStatus, DynamicsWarning, Event, EventKind,
     Relay, SystemSpec, Trigger, Watch, build, run_dynamics,
 };
+use gridoxide::model::dynamics::GenClsParams;
 use gridoxide::network::{build_ybus, power_injections};
 use gridoxide::types::{Bus, BusType, Line};
 

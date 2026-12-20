@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex};
 
 pub mod balanced;
 mod dc;
+pub mod dynamics;
 mod equipment;
 mod estimation;
 mod iec;
@@ -41,7 +42,7 @@ mod short_circuit;
 mod table;
 mod topology;
 
-pub use balanced::BalancedNetwork;
+pub use balanced::{BalancedNetwork, Solved};
 pub use dc::{DcGrid, DcPoint};
 pub use equipment::{
     Area, Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Infeed,
@@ -227,7 +228,7 @@ impl Model {
     ///
     /// A solve that does not converge is not an error: [`PowerFlow::converged`] says so.
     pub fn power_flow(&self, options: PowerFlowOptions) -> Result<PowerFlow<f64>, ModelError> {
-        self.balanced()?.solve(self, options)
+        Ok(self.balanced()?.solve(self, options)?.flow)
     }
 
     /// The [`Area`]s' scheduled exports as [`PowerFlowOptions::area_interchange`] takes them, for a
@@ -367,6 +368,7 @@ impl Load {
             q: q.into(),
             kind: crate::types::ZipKind::ConstPower,
             infeed: None,
+            exponents: None,
         }
     }
 }
@@ -390,6 +392,10 @@ impl Generator {
             cost: None,
             kind: crate::types::ZipKind::ConstPower,
             infeed: None,
+            rated_mva: None,
+            source: None,
+            x_transient: None,
+            dynamics: None,
         }
     }
 }

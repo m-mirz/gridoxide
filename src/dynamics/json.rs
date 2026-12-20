@@ -26,7 +26,7 @@
 //! }
 //! ```
 //!
-//! The model parameter blocks *are* the parameter structs — [`GenTransientParams`]
+//! The model parameter blocks *are* the parameter structs — [`GenTransientParams`](crate::model::dynamics::GenTransientParams)
 //! and friends derive `Deserialize` — so the file format cannot drift away from
 //! what the models actually take. A renamed field is a compile error rather
 //! than a silently-defaulted zero.
@@ -60,16 +60,16 @@ use crate::types::Bus;
 use super::DynamicSystem;
 use super::events::{Event, EventKind, Relay};
 use super::init::{BuildError, DeviceSpec, SystemSpec, build};
-use super::models::avr::{Sexs, SexsParams, VrProportional};
-use super::models::gov::{GoverProportional, Tgov1, Tgov1Params};
+use super::models::avr::{Sexs, VrProportional};
+use super::models::gov::{GoverProportional, Tgov1};
 use super::models::load::{ExponentialLoad, ZipLoad};
-use super::models::machine::{
-    GenCls, GenClsParams, GenRound, GenRoundParams, GenSalient, GenSalientParams, GenTransient,
-    GenTransientParams, Machine,
+use super::models::machine::{GenCls, GenRound, GenSalient, GenTransient, Machine};
+use super::models::pss::Stab1;
+use super::models::saturated::GenSaturated;
+use super::models::{Control, DynamicModel, GeneratingUnit, InitError};
+use crate::model::dynamics::{
+    AvrSpec, GenRoundParams, GenSalientParams, GovSpec, MachineSpec, PssSpec, StepUp, UnitDynamics,
 };
-use super::models::pss::{Stab1, Stab1Params};
-use super::models::saturated::{GenRoundSaturatedParams, GenSalientSaturatedParams, GenSaturated};
-use super::models::{Control, DynamicModel, GeneratingUnit, InitError, Limits};
 
 /// A network document that also carries dynamic data.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -154,18 +154,6 @@ pub struct UnitSpec {
     pub step_up: Option<StepUp>,
 }
 
-/// A machine's step-up transformer: its series impedance, per unit on the
-/// machine's own MVA rating, at nominal ratio.
-///
-/// It adds to the machine's stator resistance and reactances, and puts the
-/// voltage the exciter reads on the machine's side of it.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
-pub struct StepUp {
-    #[serde(default)]
-    pub r: f64,
-    pub x: f64,
-}
-
 /// A voltage-dependent load: either `zip` or `exponents`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct LoadSpec {
@@ -184,51 +172,6 @@ pub struct LoadSpec {
     pub exponents: Option<[f64; 2]>,
     #[serde(default = "default_cutoff")]
     pub cutoff: f64,
-}
-
-/// The machine models, tagged by `"model"`.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(tag = "model", rename_all = "snake_case")]
-pub enum MachineSpec {
-    GenCls(GenClsParams),
-    GenTransient(GenTransientParams),
-    GenRound(GenRoundParams),
-    /// Fifth order: a salient-pole machine, with one `q`-axis damper.
-    GenSalient(GenSalientParams),
-    /// The two above with a saturation characteristic.
-    GenRoundSaturated(GenRoundSaturatedParams),
-    GenSalientSaturated(GenSalientSaturatedParams),
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(tag = "model", rename_all = "snake_case")]
-pub enum AvrSpec {
-    Sexs(SexsParams),
-    /// A pure gain, with no dynamics — what Dynawo's `VRProportional` is.
-    VrProportional {
-        k: f64,
-        #[serde(default)]
-        limits: Limits,
-    },
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(tag = "model", rename_all = "snake_case")]
-pub enum GovSpec {
-    Tgov1(Tgov1Params),
-    /// A pure gain, `K = 1/R`, on the **network** base — what Dynawo's
-    /// `GoverProportional` is.
-    GoverProportional {
-        k: f64,
-        #[serde(default)]
-        limits: Limits,
-    },
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(tag = "model", rename_all = "snake_case")]
-pub enum PssSpec {
-    Stab1(Stab1Params),
 }
 
 /// A scheduled disturbance, tagged by `"kind"`.
@@ -387,7 +330,18 @@ pub fn parse(text: &str) -> Result<DynamicsDocument, DynamicsError> {
     serde_json::from_str(text).map_err(|e| DynamicsError::Parse(e.to_string()))
 }
 
-impl MachineSpec {
+/// What a run makes of a [`MachineSpec`].
+trait Build: Sized {
+    fn behind(self, by: StepUp, s_base: f64) -> (Self, Complex<f64>);
+    fn build(
+        self,
+        s_base: f64,
+        f_nom: f64,
+        speed_voltages: bool,
+    ) -> Result<Box<dyn Machine>, InitError>;
+}
+
+impl Build for MachineSpec {
     /// The machine with `by` added to its stator, and `by` on the network base.
     fn behind(mut self, by: StepUp, s_base: f64) -> (Self, Complex<f64>) {
         let StepUp { r, x } = by;
@@ -441,7 +395,7 @@ impl MachineSpec {
         (self, Complex::new(r, x) * s_base / mbase)
     }
 
-    pub(crate) fn build(
+    fn build(
         self,
         s_base: f64,
         f_nom: f64,
@@ -470,33 +424,25 @@ impl MachineSpec {
     }
 }
 
-impl AvrSpec {
-    fn build(self) -> Result<Box<dyn Control>, InitError> {
-        match self {
-            AvrSpec::Sexs(p) => Ok(Box::new(Sexs::new(p)?)),
-            AvrSpec::VrProportional { k, limits } => {
-                Ok(Box::new(VrProportional::limited(k, limits)?))
-            }
+fn avr(spec: AvrSpec) -> Result<Box<dyn Control>, InitError> {
+    match spec {
+        AvrSpec::Sexs(p) => Ok(Box::new(Sexs::new(p)?)),
+        AvrSpec::VrProportional { k, limits } => Ok(Box::new(VrProportional::limited(k, limits)?)),
+    }
+}
+
+fn governor(spec: GovSpec) -> Result<Box<dyn Control>, InitError> {
+    match spec {
+        GovSpec::Tgov1(p) => Ok(Box::new(Tgov1::new(p)?)),
+        GovSpec::GoverProportional { k, limits } => {
+            Ok(Box::new(GoverProportional::limited(k, limits)?))
         }
     }
 }
 
-impl GovSpec {
-    fn build(self) -> Result<Box<dyn Control>, InitError> {
-        match self {
-            GovSpec::Tgov1(p) => Ok(Box::new(Tgov1::new(p)?)),
-            GovSpec::GoverProportional { k, limits } => {
-                Ok(Box::new(GoverProportional::limited(k, limits)?))
-            }
-        }
-    }
-}
-
-impl PssSpec {
-    fn build(self) -> Result<Box<dyn Control>, InitError> {
-        match self {
-            PssSpec::Stab1(p) => Ok(Box::new(Stab1::new(p)?)),
-        }
+fn stabilizer(spec: PssSpec) -> Result<Box<dyn Control>, InitError> {
+    match spec {
+        PssSpec::Stab1(p) => Ok(Box::new(Stab1::new(p)?)),
     }
 }
 
@@ -508,6 +454,28 @@ struct Placed {
 }
 
 impl UnitSpec {
+    /// A unit of a model, whose power is stated elsewhere.
+    pub fn new(id: String, bus: usize, dynamics: UnitDynamics) -> Self {
+        let UnitDynamics {
+            machine,
+            avr,
+            gov,
+            pss,
+            step_up,
+        } = dynamics;
+        Self {
+            id,
+            bus,
+            p: None,
+            q: None,
+            machine,
+            avr,
+            gov,
+            pss,
+            step_up,
+        }
+    }
+
     /// Builds this unit's model. Exposed so a reader that assembles a case its
     /// own way — the Dynawo one, which gets its network from IIDM — does not
     /// have to reimplement the composition.
@@ -523,9 +491,9 @@ impl UnitSpec {
         };
         let unit = GeneratingUnit::new(
             machine.build(s_base, f_nom, speed_voltages)?,
-            self.avr.map(|a| a.build()).transpose()?,
-            self.gov.map(|g| g.build()).transpose()?,
-            self.pss.map(|p| p.build()).transpose()?,
+            self.avr.map(avr).transpose()?,
+            self.gov.map(governor).transpose()?,
+            self.pss.map(stabilizer).transpose()?,
         );
         Ok(Box::new(unit.with_step_up(z)))
     }

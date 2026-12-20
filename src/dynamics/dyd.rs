@@ -64,7 +64,7 @@
 //!
 //! A Dynawo generator carries its transformer as parameters, `generator_XTfPu`
 //! and its fellows, and attaches to the high-voltage bus. Its regulator reads
-//! the stator's voltage, on the other side. [`StepUp`] is exactly that. A ratio
+//! the stator's voltage, on the other side. [`StepUp`](crate::model::dynamics::StepUp) is exactly that. A ratio
 //! off nominal is not read, and reported.
 //!
 //! # Saturation
@@ -94,10 +94,11 @@ use crate::solver::SolveStatus;
 use crate::types::{Bus, Line, Transformer};
 
 use super::init::{DeviceSpec, SystemSpec, build};
-use super::json::{AvrSpec, GovSpec, LoadSpec, MachineSpec, StepUp, UnitSpec};
-use super::models::Limits;
-use super::models::machine::{GenRoundParams, GenSalientParams};
-use super::models::saturated::{GenRoundSaturatedParams, GenSalientSaturatedParams, Saturation};
+use super::json::{LoadSpec, UnitSpec};
+use crate::model::dynamics::{
+    AvrSpec, GenRoundParams, GenRoundSaturatedParams, GenSalientParams, GenSalientSaturatedParams,
+    GovSpec, Limits, MachineSpec, Saturation, StepUp,
+};
 
 /// One `blackBoxModel` entry.
 #[derive(Clone, Debug, PartialEq)]

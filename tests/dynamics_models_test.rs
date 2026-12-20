@@ -17,20 +17,21 @@
 use num_complex::Complex;
 
 use gridoxide::dynamics::models::InitError;
-use gridoxide::dynamics::models::avr::{Sexs, SexsParams};
-use gridoxide::dynamics::models::gov::{Tgov1, Tgov1Params};
+use gridoxide::dynamics::models::avr::Sexs;
+use gridoxide::dynamics::models::gov::Tgov1;
 use gridoxide::dynamics::models::load::ZipLoad;
-use gridoxide::dynamics::models::machine::{
-    GenRound, GenRoundParams, GenSalient, GenSalientParams, GenTransient, GenTransientParams,
-    Machine,
-};
-use gridoxide::dynamics::models::pss::{Stab1, Stab1Params};
+use gridoxide::dynamics::models::machine::{GenRound, GenSalient, GenTransient, Machine};
+use gridoxide::dynamics::models::pss::Stab1;
 use gridoxide::dynamics::models::{
-    Control, DynamicModel, GeneratingUnit, Limits, ModelJacobian, finite_difference,
+    Control, DynamicModel, GeneratingUnit, ModelJacobian, finite_difference,
 };
 use gridoxide::dynamics::{
     DeviceSpec, DynamicSystem, DynamicsOptions, DynamicsStatus, Event, EventKind, SystemSpec,
     build, run_dynamics,
+};
+use gridoxide::model::dynamics::{
+    GenRoundParams, GenSalientParams, GenTransientParams, Limits, SexsParams, Stab1Params,
+    Tgov1Params,
 };
 use gridoxide::network::{build_ybus, power_injections};
 use gridoxide::types::{Bus, BusType, Line};
