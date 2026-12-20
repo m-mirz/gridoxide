@@ -273,9 +273,7 @@ impl TapChanger {
     ///
     /// Returns `false` — leaving both the changer and the transformer
     /// untouched — when the position is out of range, so a caller sweeping a
-    /// range never silently pins at an endpoint. This mirrors
-    /// `NodeBreakerNetwork::set_switch_open`, which reports the same way for
-    /// the same reason.
+    /// range never silently pins at an endpoint.
     ///
     /// Writes [`series`](Self::series) too where the changer has one, so a
     /// phase changer whose reactance varies with position stays consistent —

@@ -18,6 +18,7 @@ use crate::outerloop::{
 };
 use crate::solver::{IslandStatus, SolveStatus};
 use crate::switches::switch_admittance;
+use crate::topology::UnionFind;
 use crate::types::{
     Bus, BusType, Line, RegulatingMachine, TapChanger, Transformer, ZipKind, ZipTerm,
 };
@@ -386,10 +387,28 @@ impl BalancedNetwork {
             }
         }
 
+        // What holds a reference may be at another node of the same busbar, with a closed switch
+        // between them that stays a branch.
+        let mut across = UnionFind::new(topology.kv.len());
+        for (id, switch) in model.switches.iter().filter(|(_, s)| !s.open) {
+            let from = topology.bus(model, "switch", id, &switch.from)?;
+            let to = topology.bus(model, "switch", id, &switch.to)?;
+            if let (Some(from), Some(to)) = (from, to) {
+                across.union(from, to);
+            }
+        }
         let mut unheld = Vec::new();
         for ((id, node), at) in model.nodes.iter().zip(&topology.bus_of_node) {
             let (Some(angle), &Some(at)) = (node.reference, at) else {
                 continue;
+            };
+            let holds = |bus: usize| generates(bus) || holds_elsewhere.contains_key(&bus);
+            let busbar = across.find(at);
+            let at = match holds(at) {
+                true => at,
+                false => (0..topology.kv.len())
+                    .find(|&bus| holds(bus) && across.find(bus) == busbar)
+                    .unwrap_or(at),
             };
             if !generates(at) {
                 let Some(voltage) = holds_elsewhere.get(&at) else {
@@ -457,6 +476,31 @@ impl BalancedNetwork {
                 model.nodes.ids()[of_node.expect("a bus has a node")]
             ));
         }
+        // Where a reference has a source of its own, nothing says how that and a machine at another
+        // bus share the reactive power it takes to hold it.
+        let mut supplied = fixed_by_grid.clone();
+        supplied.extend(
+            (machines.iter())
+                .filter(|m: &&RegulatingMachine| m.at_bus == m.controls_bus)
+                .map(|m| m.at_bus),
+        );
+        machines.retain(|m: &RegulatingMachine| {
+            let holds = !supplied.contains(&m.controls_bus)
+                || m.at_bus == m.controls_bus
+                || buses[m.controls_bus].bus_type != BusType::Slack;
+            if !holds {
+                let kind = match model.generators.contains(&m.id) {
+                    true => "generator",
+                    false => "converter",
+                };
+                notes.push(format!(
+                    "{kind} \"{}\" is to hold the voltage of the angle reference from another \
+                     bus, but that has a source of its own: it feeds in its stated reactive power",
+                    m.id
+                ));
+            }
+            holds
+        });
         for id in unheld {
             notes.push(format!(
                 "node \"{id}\" is an angle reference, but no generator in service holds its voltage"

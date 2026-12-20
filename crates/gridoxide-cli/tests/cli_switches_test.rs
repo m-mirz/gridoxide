@@ -4,10 +4,17 @@
 //! the command's arguments, by driving the built binary through
 //! `CARGO_BIN_EXE_gridox` rather than calling into the library.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
-fn minigrid() -> Option<Vec<PathBuf>> {
+fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_gridox"))
+        .args(args)
+        .output()
+        .expect("failed to run the gridox binary")
+}
+
+fn run_switches(extra: &[&str]) -> Option<Output> {
     let dir = Path::new(crate::REPO)
         .join("tests/data/CGMES-Test-Configurations/v3.0/MiniGrid/MiniGrid-Merged");
     if !dir.exists() {
@@ -18,121 +25,64 @@ fn minigrid() -> Option<Vec<PathBuf>> {
         );
         return None;
     }
-    Some(
-        ["EQBD", "EQ", "SSH", "TP", "SV"]
-            .iter()
-            .map(|p| dir.join(format!("MiniGrid_{p}.xml")))
-            .filter(|p| p.exists())
-            .collect(),
-    )
+    let mut args = vec!["switches", dir.to_str().unwrap()];
+    args.extend(extra);
+    Some(run(&args))
 }
 
-fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_gridox"))
-        .args(args)
-        .output()
-        .expect("failed to run the gridox binary")
+fn stdout(out: &Output) -> String {
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-fn run_switches(extra: &[&str]) -> Option<Output> {
-    let files = minigrid()?;
-    let mut args: Vec<String> = std::iter::once("switches".to_string())
-        .chain(files.iter().map(|p| p.display().to_string()))
-        .collect();
-    args.extend(extra.iter().map(|s| s.to_string()));
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    Some(run(&refs))
+/// A disconnector MiniGrid carries real power through.
+const LOADED: &str = "_b7e79b65-8d3e-4ee9-bf05-12bf2250b12d";
+
+fn line<'a>(text: &'a str, id: &str) -> &'a str {
+    let mut lines = text.lines();
+    lines
+        .find(|l| l.starts_with(id))
+        .unwrap_or_else(|| panic!("{id} is not listed:\n{text}"))
 }
 
+/// Each with its mRID, which is what the source file has too.
 #[test]
-fn switches_lists_devices_with_their_mrids_and_state() {
+fn switches_are_listed_with_their_ids_and_state() {
     let Some(out) = run_switches(&[]) else { return };
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-
-    assert!(stdout.contains("103 connectivity node(s)"), "{stdout}");
-    assert!(
-        stdout.contains("90 switch(es) in the model, 30 retained"),
-        "{stdout}"
-    );
-    // Every listed switch is named by its CGMES mRID, which is what an operator
-    // has to hand — not by an index only gridoxide knows.
-    assert!(stdout.contains("_"), "{stdout}");
-    assert!(
-        stdout.contains("Disconnector") || stdout.contains("Breaker"),
-        "{stdout}"
-    );
-    assert!(stdout.contains("closed"), "{stdout}");
+    let text = stdout(&out);
+    let summary = "90 switches, 0 of them open, join 103 nodes to 13 buses";
+    assert!(text.contains(summary), "{text}");
+    assert_eq!(text.lines().filter(|l| l.starts_with('_')).count(), 90);
+    assert!(line(&text, LOADED).ends_with("closed"), "{text}");
     // Without --solve there are no flows to report.
-    assert!(!stdout.contains("P (MW)"), "{stdout}");
+    assert!(!text.contains("P (MW)"), "{text}");
 }
 
+/// The power through a switch, MW, of a listing with `--solve`.
+fn mw(line: &str) -> f64 {
+    let p = line.split_whitespace().rev().nth(1);
+    p.and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("{line}"))
+}
+
+/// Opening a switch that carries power is in the listing, the buses and the flow.
 #[test]
-fn solve_reports_a_flow_through_each_switch() {
+fn an_opened_switch_carries_nothing() {
     let Some(out) = run_switches(&["--solve"]) else {
         return;
     };
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("power flow: Converged"), "{stdout}");
-    assert!(stdout.contains("P (MW)"), "{stdout}");
-}
+    let text = stdout(&out);
+    assert!(text.contains("power flow: converged"), "{text}");
+    assert!(mw(line(&text, LOADED)).abs() > 1.0, "{text}");
 
-/// The retention policy is the knob that decides how big the system is, so it
-/// has to actually reach the solver.
-#[test]
-fn the_retention_policy_changes_how_much_survives() {
-    let Some(none) = run_switches(&["--retain", "none"]) else {
-        return;
-    };
-    let all = run_switches(&["--retain", "all"]).unwrap();
-    let none = String::from_utf8_lossy(&none.stdout).to_string();
-    let all = String::from_utf8_lossy(&all.stdout).to_string();
-
-    assert!(none.contains("0 retained"), "{none}");
-    assert!(all.contains("90 retained"), "{all}");
-    // `none` merges everything, so it must produce the fewest buses.
-    assert!(
-        none.contains("13 bus(es)") || none.contains("15 bus(es)"),
-        "{none}"
-    );
-    assert!(all.contains("105 bus(es)"), "{all}");
-}
-
-/// Opening a load-carrying switch must change the answer, and the listing must
-/// show the new position rather than the one the model was imported with.
-#[test]
-fn opening_a_switch_is_reflected_in_the_listing_and_the_solve() {
-    // A disconnector MiniGrid carries real power through.
-    const MRID: &str = "_b7e79b65-8d3e-4ee9-bf05-12bf2250b12d";
-    let Some(out) = run_switches(&["--open", MRID, "--solve"]) else {
-        return;
-    };
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-
-    assert!(stdout.contains(&format!("opened {MRID}")), "{stdout}");
-    assert!(stdout.contains("power flow: Converged"), "{stdout}");
-    let line = stdout
-        .lines()
-        .find(|l| l.contains(MRID))
-        .unwrap_or_else(|| panic!("the opened switch is not listed:\n{stdout}"));
-    assert!(
-        line.contains("open"),
-        "listing still shows it closed: {line}"
-    );
+    let text = stdout(&run_switches(&["--open", LOADED, "--solve"]).unwrap());
+    assert!(text.contains("90 switches, 1 of them open"), "{text}");
+    assert!(text.contains("to 14 buses"), "{text}");
+    assert!(text.contains("power flow: converged"), "{text}");
+    let opened = line(&text, LOADED);
+    assert!(opened.contains(" open "), "{opened}");
+    assert_eq!(mw(opened), 0.0, "{opened}");
 }
 
 /// Bad input is rejected with a message that says what to do, and a non-zero
@@ -141,42 +91,20 @@ fn opening_a_switch_is_reflected_in_the_listing_and_the_solve() {
 fn malformed_invocations_are_rejected() {
     let out = run(&["switches"]);
     assert_eq!(out.status.code(), Some(2));
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("<PROFILE.XML>"),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("<NETWORK>"), "{err}");
 
-    let Some(out) = run_switches(&["--retain", "nonsense"]) else {
+    let Some(out) = run_switches(&["--open", "not-an-mrid"]) else {
         return;
     };
-    assert_eq!(out.status.code(), Some(2));
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        err.contains("[possible values: none, busbar_adjacent, all]"),
-        "{err}"
-    );
-
-    let out = run_switches(&["--retain"]).unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("a value is required"));
-
-    let out = run_switches(&["--open", "not-an-mrid"]).unwrap();
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("no retained switch matches"), "{err}");
+    assert!(err.contains("there is no switch \"not-an-mrid\""), "{err}");
 }
 
 /// `--help` lists the subcommand, and its own help its flags.
 #[test]
 fn the_subcommand_is_documented_in_usage() {
-    let out = run(&["--help"]);
-    assert!(out.status.success());
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("switches"), "{stdout}");
-
-    let out = run(&["switches", "--help"]);
-    assert!(out.status.success());
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("--retain"), "{stdout}");
+    assert!(stdout(&run(&["--help"])).contains("switches"));
+    assert!(stdout(&run(&["switches", "--help"])).contains("--open"));
 }

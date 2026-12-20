@@ -89,11 +89,9 @@ impl Resolution {
     /// Resolve against branches, buses, and **other names those buses answer
     /// to**.
     ///
-    /// A bus has one index and may have several names. CGMES is where this
-    /// stops being hypothetical: the skeleton merges galvanically-joined
-    /// `TopologicalNode`s, so one bus can carry several mRIDs, and
-    /// [`bus_ids`](crate::cgmes::CgmesNetwork::bus_ids) has to pick one because
-    /// the network has one node. A CRAC written against the same model is under
+    /// A bus has one index and may have several names: closed switches join
+    /// nodes, each with its id, and `bus_ids` has to pick one because the
+    /// network has one node. A CRAC written against the same model is under
     /// no obligation to pick the same one — which document named the node is the
     /// author's business — and before this it simply failed to resolve, silently
     /// dropping a redispatch from the optimization while every margin still

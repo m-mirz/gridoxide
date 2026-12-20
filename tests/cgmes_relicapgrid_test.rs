@@ -10,18 +10,13 @@ use gridoxide::PowerFlowOptions;
 use gridoxide::cgmes::CgmesTopologyMode::{self, BusBranchFromTp, NodeBreakerFromEq};
 use gridoxide::cgmes::model::to_model;
 use gridoxide::cgmes::security::{SarHeader, read_contingencies, to_sar};
-use gridoxide::cgmes::{
-    CimDataset, cgmes_resolve_dc_converters, cgmes_to_buses_and_branches, cgmes_to_network,
-    cgmes_topological_node_bus_index, load_profiles,
-};
+use gridoxide::cgmes::{CimDataset, load_profiles};
 use gridoxide::model::{
-    BranchEnd, Curative, EndFlow, ImbalanceSharing, Model, SecurityAnalysis, SecurityOptions,
-    Table, Violation,
+    BranchEnd, ConverterControl, Curative, EndFlow, ImbalanceSharing, Model, SecurityAnalysis,
+    SecurityOptions, Table, Violation,
 };
-use gridoxide::network::{build_ybus, connected_components, stamp_shunts};
-use gridoxide::run_power_flow_analysis_from_ybus;
-use gridoxide::solver::IslandStatus;
-use gridoxide::types::{Bus, BusType};
+use gridoxide::network::{build_ybus, connected_components};
+use gridoxide::types::BusType;
 
 mod cgmes_common;
 
@@ -57,56 +52,50 @@ fn decode(paths: &[PathBuf]) -> CimDataset {
     load_profiles(&refs).expect("decoding the profiles")
 }
 
-/// Buses, with HVDC converters resolved, solved without reactive limits.
-fn solve(ds: &CimDataset) -> (Vec<Bus>, Vec<IslandStatus>) {
-    let s_base = 100e6;
-    let net = cgmes_to_network(ds, s_base).expect("conversion");
-    let mut buses = net.buses;
-    cgmes_resolve_dc_converters(ds, &mut buses, s_base).expect("converters");
-    let mut ybus = build_ybus(buses.len(), &net.lines, &net.transformers);
-    stamp_shunts(&mut ybus, &net.shunts);
-    let result = run_power_flow_analysis_from_ybus(buses, ybus);
-    let status = result.islands.iter().map(|i| i.status).collect();
-    (result.buses, status)
-}
-
 /// Espheim's 10.5 kV busbar has 34 connected terminals on nodes its TP places on no
 /// `TopologicalNode`, transformer `T2` among them, whose tap changer no CGM SSH carries.
 #[test]
 fn equipment_the_topology_leaves_out_stays_off_the_network() {
     let Some(root) = instance() else { return };
-    let (buses, status) = solve(&decode(&files(&root, &["Espheim"])));
-    assert!(!buses.is_empty());
-    assert!(
-        status
-            .iter()
-            .all(|s| matches!(s, IslandStatus::Converged | IslandStatus::NoReferenceBus))
-    );
+    let espheim = model(&decode(&files(&root, &["Espheim"])), BusBranchFromTp);
+    let left_out = |n: &String| n.contains("with a terminal at no node are left out");
+    assert!(espheim.notes.iter().any(left_out), "{:?}", espheim.notes);
+    flows(&espheim);
 }
 
+/// Espheim has five lines out of service, whose terminals say they are connected.
 #[test]
 fn equipment_out_of_service_conducts_nothing() {
     let Some(root) = instance() else { return };
     let ds = decode(&files(&root, &["Espheim"]));
-    let segments = &ds.by_type["ACLineSegment"];
-    let out = segments
-        .iter()
+    let out: HashSet<&str> = (ds.by_type["ACLineSegment"].iter())
         .filter(|m| ds.entries[*m].get_bool("Equipment.inService") == Some(false))
-        .count();
-    assert_eq!(out, 5);
-    let (_, lines, _, _) = cgmes_to_buses_and_branches(&ds, 100e6).expect("conversion");
-    assert_eq!(lines.len(), segments.len() - out);
+        .map(String::as_str)
+        .collect();
+    assert_eq!(out.len(), 5);
+    let espheim = model(&ds, BusBranchFromTp);
+    let result = espheim.power_flow(PowerFlowOptions::default()).unwrap();
+    for (id, ends) in result.lines.iter() {
+        let carries = ends.iter().any(|f| f.p != 0.0 || f.q != 0.0);
+        assert!(!(carries && out.contains(id)), "{id}");
+    }
 }
 
 #[test]
 fn the_boundary_changes_nothing() {
     let Some(root) = instance() else { return };
-    let (alone, _) = solve(&decode(&files(&root, &["Belgovia"])));
-    let (merged, _) = solve(&decode(&files(&root, &["Belgovia", "boundaryData"])));
-    assert_eq!(alone.len(), merged.len());
-    for (a, b) in alone.iter().zip(&merged) {
-        assert_eq!(a.voltage_mag, b.voltage_mag);
-    }
+    let [alone, merged] = [&["Belgovia"][..], &["Belgovia", "boundaryData"]]
+        .map(|areas| flows(&model(&decode(&files(&root, areas)), BusBranchFromTp)));
+    assert_eq!(largest_difference(&alone, &merged), 0.0);
+}
+
+/// The loads that stand in for what is beyond a boundary point, by whether they are in service.
+fn at_boundary(ds: &CimDataset, model: &Model, point: &str) -> Vec<bool> {
+    let node = (ds.by_type["TopologicalNode"].iter())
+        .find(|m| ds.entries[*m].get_str("IdentifiedObject.name") == Some(point))
+        .expect("the boundary point");
+    let here = model.loads.iter().filter(|(_, l)| l.node == *node);
+    here.map(|(_, l)| l.in_service).collect()
 }
 
 /// The IGMs meet at shared boundary nodes, each with its references and injections.
@@ -114,30 +103,19 @@ fn the_boundary_changes_nothing() {
 fn merged_igms_hold_one_reference_per_component() {
     let Some(root) = instance() else { return };
     let ds = decode(&files(&root, &["Belgovia", "Svedala", "Galia"]));
-    let net = cgmes_to_network(&ds, 100e6).expect("conversion");
+    let merged = model(&ds, BusBranchFromTp);
+    let net = merged.balanced().unwrap();
     let ybus = build_ybus(net.buses.len(), &net.lines, &net.transformers).finish();
     for component in connected_components(&ybus) {
         let references = component
             .iter()
-            .filter(|&&b| net.buses[b].bus_type == BusType::Slack && net.buses[b].voltage_mag > 0.0)
+            .filter(|&&b| net.buses[b].bus_type == BusType::Slack)
             .count();
         assert!(references <= 1, "{references} references in one component");
     }
-    // BP_SD-BO1's two injections are replaced by the tie: nothing else is on the node.
-    let index = cgmes_topological_node_bus_index(&ds).expect("index");
-    let boundary = ds.by_type["TopologicalNode"]
-        .iter()
-        .find(|m| ds.entries[*m].get_str("IdentifiedObject.name") == Some("BP_SD-BO1"))
-        .expect("the boundary point");
-    let bus = &net.buses[index[boundary]];
-    assert_eq!((bus.p_spec, bus.q_spec), (0.0, 0.0));
-
-    let (_, status) = solve(&ds);
-    assert!(
-        status
-            .iter()
-            .all(|s| matches!(s, IslandStatus::Converged | IslandStatus::NoReferenceBus))
-    );
+    // The tie replaces the two injections: nothing else is on the node.
+    assert_eq!(at_boundary(&ds, &merged, "BP_SD-BO1"), [false, false]);
+    flows(&merged);
 }
 
 fn model(ds: &CimDataset, mode: CgmesTopologyMode) -> Model {
@@ -208,48 +186,6 @@ fn where_the_switches_join_two_references_one_is_kept() {
     };
     let tp = carrying(BusBranchFromTp);
     assert!(tp > 350 && carrying(NodeBreakerFromEq) >= tp, "{tp}");
-}
-
-/// A load out of service is taken out from the switches as from the TP: each contingency of
-/// Svedala's CO gives the same violations either way where its loads are concerned.
-#[test]
-fn equipment_out_of_service_conducts_nothing_from_the_switches_either() {
-    use gridoxide::cgmes::{cgmes_to_network_with, out_of_service};
-    let Some(root) = instance() else { return };
-    let mut grid = decode(&files(&root, &["Svedala"]));
-    let load = grid
-        .by_type
-        .get("ConformLoad")
-        .and_then(|l| {
-            l.iter().find(|m| {
-                grid.entries[*m]
-                    .get_f64("EnergyConsumer.p")
-                    .is_some_and(|p| p.abs() > 1.0)
-            })
-        })
-        .expect("a load")
-        .clone();
-    let total = |grid: &CimDataset, mode| -> f64 {
-        let net = cgmes_to_network_with(grid, 100.0, mode).expect("a network");
-        net.buses.iter().map(|b| b.p_spec).sum()
-    };
-    for mode in [
-        CgmesTopologyMode::BusBranchFromTp,
-        CgmesTopologyMode::NodeBreakerFromEq,
-    ] {
-        let with = total(&grid, mode);
-        let original = grid.entries[&load].clone();
-        let out = out_of_service(&original);
-        grid.entries.insert(load.clone(), out);
-        let without = total(&grid, mode);
-        grid.entries.insert(load.clone(), original.clone());
-        let p = original.get_f64("EnergyConsumer.p").unwrap();
-        // p_spec per unit of 100 VA: p MW is p·1e4.
-        assert!(
-            ((without - with) / 1e4 - p).abs() < 1e-6,
-            "{mode:?}: {with} {without} {p}"
-        );
-    }
 }
 
 /// Curative actions after a contingency: one that changes nothing gives the contingency's own
@@ -324,73 +260,28 @@ fn curative_actions_are_solved_after_their_contingency_and_named_in_the_sar() {
 fn an_injection_facing_an_absent_igm_stays() {
     let Some(root) = instance() else { return };
     let ds = decode(&files(&root, &["Belgovia", "Svedala"]));
-    let net = cgmes_to_network(&ds, 100e6).expect("conversion");
-    let index = cgmes_topological_node_bus_index(&ds).expect("index");
-    let boundary = ds.by_type["TopologicalNode"]
-        .iter()
-        .find(|m| ds.entries[*m].get_str("IdentifiedObject.name") == Some("BP_GA-BO2"))
-        .expect("Belgovia's boundary point with Galia");
-    assert_ne!(net.buses[index[boundary]].p_spec, 0.0);
+    let merged = model(&ds, BusBranchFromTp);
+    assert_eq!(at_boundary(&ds, &merged, "BP_GA-BO2"), [true]);
 }
 
 /// Britheim's `PccTerminal` is on a line ending at the angle reference: injected there,
 /// a converter's power vanishes. Its other converter holds 300 kV at its PCC.
+///
+/// The SSH has 150 kV on the DC side, and the published state 640 kV, which is taken here.
 #[test]
 fn a_converter_injects_at_its_own_terminal_and_holds_at_its_pcc() {
     let Some(root) = instance() else { return };
     let ds = decode(&files(&root, &["Britheim"]));
-    let (solved, _) = solve(&ds);
-    let index = cgmes_topological_node_bus_index(&ds).expect("index");
-    cgmes_common::assert_matches_sv(&solved, &index, &cgmes_common::expected_voltages(&ds), 5e-3);
-}
-
-/// Sets `mrid` out of service, as a contingency does.
-fn trip(ds: &mut CimDataset, mrid: &str) {
-    let out = gridoxide::cgmes::out_of_service(&ds.entries[mrid]);
-    ds.entries.insert(mrid.to_string(), out);
-}
-
-/// The AC power each bus gets from the HVDC link, per unit: the larger of P and Q.
-fn link_injection(ds: &CimDataset) -> Vec<f64> {
-    let s_base = 100e6;
-    let net = cgmes_to_network(ds, s_base).expect("conversion");
-    let mut buses = net.buses.clone();
-    cgmes_resolve_dc_converters(ds, &mut buses, s_base).expect("converters");
-    buses
-        .iter()
-        .zip(&net.buses)
-        .map(|(with, without)| {
-            (with.p_spec - without.p_spec)
-                .abs()
-                .max((with.q_spec - without.q_spec).abs())
-        })
-        .collect()
-}
-
-/// ReliCapGrid's CO_UC7 and CO_UC8: without its converter or its line, a link transfers
-/// nothing at either end, but for the idle loss of a converter left connected (1e-5 MW).
-#[test]
-fn an_hvdc_link_transfers_nothing_without_a_converter_or_its_line() {
-    let Some(root) = instance() else { return };
-    let paths = files(&root, &["DC-Espheim-Svedala"]);
-    let mut intact = decode(&paths);
-    let carried = link_injection(&intact)
-        .iter()
-        .filter(|&&p| p > 0.05)
-        .count();
-    assert_eq!(carried, 2, "10 MW at both ends of the intact link");
-    for equipment in [
-        "_038ce404-30dc-4289-b9db-7076cb870b8e", // CsConverter DC-3P-Convert-1
-        "_be09fc02-de3f-49e4-aa84-94803bcc5d76", // DCLineSegment DC-Line-EH_SD1
-    ] {
-        let original = intact.entries[equipment].clone();
-        trip(&mut intact, equipment);
-        assert!(
-            link_injection(&intact).iter().all(|&p| p < 1e-6),
-            "{equipment} out"
-        );
-        intact.entries.insert(equipment.to_string(), original);
+    let mut model = model(&ds, BusBranchFromTp);
+    for id in model.converters.ids().to_vec() {
+        let c = model.converters.get_mut(&id).unwrap();
+        if let ConverterControl::DcVoltage { target } = &mut c.control {
+            *target = ds.entries[&id].get_f64("ACDCConverter.udc").unwrap();
+        }
     }
+    let result = model.power_flow(PowerFlowOptions::default()).unwrap();
+    let apart = cgmes_common::against_sv(&ds, &result).within(1.0);
+    assert!(apart.v < 1e-4 && apart.angle < 1e-2, "{apart:?}");
 }
 
 /// The CGM as ReliCapGrid's CI assembles it: every IGM's EQ and updated SSH, Jotunheim's

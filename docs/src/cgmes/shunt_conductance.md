@@ -90,7 +90,7 @@ bus absorbs a *reactive*-power mismatch by adjusting its own Q injection, but ha
 for an *active*-power one, so several MW too few drawn there shows up as an error in that one bus's
 angle. Against pypowsybl's own CGMES import (`scripts/bench/cross_validate_cgmes_microgrid_be.py`,
 with both tools pinned to the same reference bus), the worst angle deviation across the fixture is
-0.07° with `gch` and 0.34° without it, almost all of the difference at that substation.
+below 0.01° with `gch` and about 0.3° without it, almost all of the difference at that substation.
 
 ## Tool reference
 

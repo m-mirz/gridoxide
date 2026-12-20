@@ -1,45 +1,17 @@
-//! CGMES read into a [`Model`](gridoxide::model::Model), against [`cgmes_to_network_with`] on the
-//! same profiles: every branch's admittances, and every node's voltage.
+//! CGMES read into a [`Model`](gridoxide::model::Model): what is in it, and that changing it is
+//! changing the documents. `cgmes_sv_test.rs` has its solutions against the published ones.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use gridoxide::branch_flow::{Terminal, branch_params};
+use gridoxide::PowerFlowOptions;
 use gridoxide::cgmes::CgmesTopologyMode::{self, BusBranchFromTp, NodeBreakerFromEq};
+use gridoxide::cgmes::CimDataset;
 use gridoxide::cgmes::model::to_model;
-use gridoxide::cgmes::{CgmesNetwork, CimDataset};
-use gridoxide::cgmes::{
-    cgmes_resolve_dc_converters_with, cgmes_to_network_with, load_profiles, out_of_service,
-};
-use gridoxide::model::{ConverterControl, Model, Table};
-use gridoxide::solver::{IslandStatus, SolveStatus};
-use gridoxide::{PowerFlowOptions, RemoteControlData, TapData, run_power_flow_with_remote};
+use gridoxide::model::{ConverterControl, Model};
 use num_complex::Complex;
 
-const S_BASE: f64 = 100e6;
-
-fn data(dir: &str) -> Option<PathBuf> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data")
-        .join(dir);
-    if !dir.exists() {
-        eprintln!("skipping: {} not found", dir.display());
-        return None;
-    }
-    Some(dir)
-}
-
-fn decode(dirs: &[PathBuf]) -> CimDataset {
-    let mut paths: Vec<PathBuf> = dirs
-        .iter()
-        .flat_map(|dir| std::fs::read_dir(dir).expect("a directory of profiles"))
-        .map(|f| f.expect("a directory entry").path())
-        .filter(|p| p.extension().is_some_and(|x| x == "xml"))
-        .collect();
-    paths.sort();
-    let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
-    load_profiles(&refs).expect("decoding the profiles")
-}
+mod cgmes_common;
+use cgmes_common::{data, decode};
 
 fn merge_ssh(ds: &mut CimDataset, objects: &str) {
     let ssh = format!(
@@ -48,254 +20,8 @@ fn merge_ssh(ds: &mut CimDataset, objects: &str) {
     ds.merge(CimDataset::decode_str(&ssh).expect("an SSH"));
 }
 
-/// What a comparison found, so that a test can say how much it covered.
-#[derive(Debug, Default)]
-struct Compared {
-    branches: usize,
-    half_open: usize,
-    voltages: usize,
-    converged: bool,
-}
-
-/// What a `Y` block has in siemens at the ends' own voltages, whatever the per-unit bases.
-fn siemens(y: [Complex<f64>; 4], u: [f64; 2]) -> [Complex<f64>; 4] {
-    let s = S_BASE;
-    [
-        y[0] * s / (u[0] * u[0]),
-        y[1] * s / (u[0] * u[1]),
-        y[2] * s / (u[1] * u[0]),
-        y[3] * s / (u[1] * u[1]),
-    ]
-}
-
-fn compare(name: &str, ds: &CimDataset, mode: CgmesTopologyMode) -> Compared {
-    let mut net = cgmes_to_network_with(ds, S_BASE, mode).unwrap_or_else(|e| panic!("{name}: {e}"));
-    let mut model = to_model(ds, mode).unwrap_or_else(|e| panic!("{name}: {e}"));
-    // The network has none: they are compared on their own.
-    model.converters = Table::default();
-    let mut compared = Compared::default();
-    compare_branches(name, &mut net, &model, &mut compared);
-    compare_voltages(name, ds, &net, &model, &mut compared);
-    compared
-}
-
-fn compare_branches(name: &str, net: &mut CgmesNetwork, model: &Model, compared: &mut Compared) {
-    let balanced = model.balanced().unwrap_or_else(|e| panic!("{name}: {e}"));
-    let theirs = branch_params(&net.lines, &net.transformers);
-    let ours = branch_params(&balanced.lines, &balanced.transformers);
-    // A leg of a three-winding transformer has its end's id there, and is compared by the solution.
-    let mut ends: HashMap<&str, [Option<(usize, Terminal)>; 2]> = HashMap::new();
-    ends.extend(
-        model
-            .lines
-            .ids()
-            .iter()
-            .map(String::as_str)
-            .zip(balanced.line_ends.iter().copied()),
-    );
-    ends.extend(
-        (model.transformers.ids().iter().map(String::as_str))
-            .zip(balanced.transformer_ends.iter().copied()),
-    );
-    let mut legs = 0;
-    for (flat, id) in net.branch_ids.iter().enumerate() {
-        let Some(of) = ends.remove(id.as_str()) else {
-            legs += 1;
-            continue;
-        };
-        compared.branches += 1;
-        let Some((at, _)) = of[0].or(of[1]) else {
-            // Open at both ends, which only a transformer is in the other network.
-            let t = &net.transformers[flat - net.lines.len()];
-            assert_eq!((t.from_status, t.to_status), (0, 0), "{name}: {id}");
-            continue;
-        };
-        if of.contains(&None) {
-            // A line open at one end is all its shunt there in the other network, and here half of
-            // it with the other half behind the line's impedance. For the voltages, the other takes
-            // ours.
-            if let Some(line) = net.lines.get_mut(flat) {
-                let (theirs, ours) = (line.clone(), &balanced.lines[at]);
-                assert_eq!(
-                    (theirs.from, ours.from),
-                    (theirs.to, ours.to),
-                    "{name}: {id}"
-                );
-                let (a, b) = (theirs.b_shunt, ours.b_shunt);
-                assert!(
-                    (a - b).abs() <= 0.02 * a.abs(),
-                    "{name}: {id}: {a} there, {b} here"
-                );
-                (line.b_shunt, line.g_shunt) = (ours.b_shunt, ours.g_shunt);
-                compared.half_open += 1;
-            }
-            continue;
-        }
-        let y = |p: &gridoxide::branch_flow::BranchParams, buses: &[gridoxide::types::Bus]| {
-            siemens(p.y, [buses[p.from].u_rated, buses[p.to].u_rated])
-        };
-        let a = y(&theirs[flat], &net.buses);
-        let b = y(&ours[at], &balanced.buses);
-        let scale = a.iter().map(|y| y.norm()).fold(0.0, f64::max);
-        for (a, b) in a.iter().zip(&b) {
-            assert!(
-                (a - b).norm() <= 1e-9 * scale,
-                "{name}: branch {id}: {a} S there, {b} S here"
-            );
-        }
-    }
-    let three: usize = model
-        .transformers3
-        .iter()
-        .map(|(_, t)| t.nodes.iter().filter(|n| !n.ends_with("(no node)")).count())
-        .sum();
-    assert_eq!(legs, three, "{name}: legs of three-winding transformers");
-    let rest: Vec<_> = ends.iter().filter(|(_, e)| **e != [None; 2]).collect();
-    assert!(rest.is_empty(), "{name}: only in the model: {rest:?}");
-}
-
-fn compare_voltages(
-    name: &str,
-    ds: &CimDataset,
-    net: &CgmesNetwork,
-    model: &Model,
-    compared: &mut Compared,
-) {
-    let options = PowerFlowOptions {
-        control_remote_voltage: true,
-        ..Default::default()
-    };
-    let report = run_power_flow_with_remote(
-        net.buses.clone(),
-        &net.lines,
-        &net.transformers,
-        &net.shunts,
-        TapData::none(),
-        RemoteControlData {
-            machines: &net.voltage_control.machines,
-        },
-        options.clone(),
-    );
-    let result = model
-        .power_flow(options)
-        .unwrap_or_else(|e| panic!("{name}: {e}"));
-    let theirs = report.stats.status == SolveStatus::Converged;
-    assert_eq!(
-        theirs, result.converged,
-        "{name}: converged there, and here"
-    );
-    compared.converged = result.converged;
-    if !theirs {
-        return;
-    }
-    let mut dead: HashSet<usize> = report
-        .islands
-        .iter()
-        .filter(|i| i.status == IslandStatus::NoReferenceBus)
-        .flat_map(|i| i.bus_indices.iter().copied())
-        .collect();
-    dead.extend(
-        (report.buses.iter())
-            .filter(|b| b.voltage_mag == 0.0)
-            .map(|b| b.idx),
-    );
-    // The SV's islands say what is dead there, and a machine alone on such a node comes back as a
-    // reference of its own. Here it has none.
-    let islands = ds.by_type.get("TopologicalIsland");
-    let alive: HashSet<&str> = (islands.into_iter().flatten())
-        .flat_map(|id| ds.entries[id].get_refs("TopologicalIsland.TopologicalNodes"))
-        .map(|tn| tn.as_ref())
-        .collect();
-    if !alive.is_empty() {
-        dead.extend(
-            net.node_bus
-                .iter()
-                .filter(|(tn, _)| !alive.contains(tn.as_str()))
-                .map(|(_, bus)| *bus),
-        );
-    }
-    // Several nodes may be one bus there, so each terminal is looked up.
-    let mut apart: BTreeMap<&str, f64> = BTreeMap::new();
-    for (terminal, bus) in &net.terminal_bus {
-        if dead.contains(bus) || report.buses[*bus].u_rated == 0.0 {
-            continue;
-        }
-        let t = &ds.entries[terminal];
-        let cn = t.get_ref("Terminal.ConnectivityNode");
-        let tn = t.get_ref("Terminal.TopologicalNode").or_else(|| {
-            ds.entries
-                .get(cn?)?
-                .get_ref("ConnectivityNode.TopologicalNode")
-        });
-        let node = [cn, tn]
-            .into_iter()
-            .flatten()
-            .find_map(|node| Some((node, result.voltages.get(node)?)));
-        let Some((node, here)) = node else {
-            let equipment = t.get_ref("Terminal.ConductingEquipment");
-            panic!("{name}: no voltage at terminal {terminal} of {equipment:?}");
-        };
-        let there = &report.buses[*bus];
-        let a = Complex::from_polar(there.voltage_mag * there.u_rated / 1e3, there.voltage_ang);
-        let b = Complex::from_polar(here.kv, here.angle.to_radians());
-        apart.insert(node, (a - b).norm() / (there.u_rated / 1e3));
-    }
-    compared.voltages = apart.len();
-    let (node, worst) = apart
-        .iter()
-        .max_by(|a, b| a.1.total_cmp(b.1))
-        .unwrap_or_else(|| panic!("{name}: no voltage to compare"));
-    assert!(*worst < 1e-8, "{name}: node {node} is {worst} pu apart");
-}
-
 fn conformity(dir: &str) -> Option<PathBuf> {
     data(&format!("CGMES-Test-Configurations/v3.0/{dir}"))
-}
-
-#[test]
-fn the_conformity_grids_are_what_the_network_reader_makes_of_them() {
-    for (dir, branches) in [
-        ("MicroGrid/MicroGid-BaseCase/MicroGrid-BaseCase-Merged", 19),
-        ("MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged", 19),
-        ("MicroGrid/MicroGrid-Type2/MicroGrid-Type2-Merged", 27),
-        ("MiniGrid/MiniGrid-Merged", 11),
-        ("SmallGrid/SmallGrid-Merged", 194),
-        ("Svedala/Svedala-Merged", 141),
-        ("PowerFlow/PowerFlow", 2),
-        ("PST/PST_PhaseTapChangerTable_Type3", 2),
-        ("PST/PST_PhaseTapChangerLinear_Type1", 2),
-        ("PST/PST_PhaseTapChangerLinear_Type2", 2),
-    ] {
-        let Some(path) = conformity(dir) else { return };
-        let ds = decode(&[path]);
-        for mode in [BusBranchFromTp, NodeBreakerFromEq] {
-            let compared = compare(dir, &ds, mode);
-            assert!(compared.converged, "{dir} {mode:?}");
-            assert_eq!(compared.branches, branches, "{dir} {mode:?}");
-        }
-    }
-}
-
-/// Its 201 nodes without supply would leave Newton's method a start it does not get away from.
-#[test]
-fn realgrid_is_what_the_network_reader_makes_of_it() {
-    let Some(path) = conformity("RealGrid/RealGrid-Merged") else {
-        return;
-    };
-    let compared = compare("RealGrid", &decode(&[path]), BusBranchFromTp);
-    assert!(compared.converged);
-    assert!(compared.half_open > 500, "{compared:?}");
-    assert!(compared.voltages > 6000, "{compared:?}");
-}
-
-#[test]
-fn the_cases_with_dynamics_are_what_the_network_reader_makes_of_them() {
-    for case in ["ieee14", "kundur13"] {
-        let Some(path) = data(&format!("benchmark-grids/cgmes-dynamics/{case}")) else {
-            return;
-        };
-        assert!(compare(case, &decode(&[path]), CgmesTopologyMode::Auto).converged);
-    }
 }
 
 fn relicapgrid(areas: &[&str]) -> Option<CimDataset> {
@@ -308,12 +34,10 @@ fn relicapgrid(areas: &[&str]) -> Option<CimDataset> {
 /// Each IGM of ReliCapGrid, and all of them merged, where one angle reference is kept of those that
 /// meet and the injections at the boundaries between them go.
 ///
-/// Espheim is compared from the TP only, alone and merged: its switches connect a machine the SV has
-/// on a dead node, which the network reader then has as a second angle reference
-/// (`where_the_switches_join_two_references_one_is_kept`), and the model does not.
-/// Jotunheim is converters, which are left out here.
+/// Espheim's switches connect a machine the SV has on a dead node. From them too the model has one
+/// reference per connected part.
 #[test]
-fn relicapgrid_is_what_the_network_reader_makes_of_it() {
+fn relicapgrid_is_solved_alone_and_merged() {
     let igms = [
         "Belgovia",
         "Britheim",
@@ -326,29 +50,40 @@ fn relicapgrid_is_what_the_network_reader_makes_of_it() {
         "DC-Espheim-Svedala",
         "DC-Nordheim-Galia",
     ];
-    for igm in igms {
-        let Some(ds) = relicapgrid(&[igm]) else {
+    let mut cases: Vec<&[&str]> = igms.iter().map(std::slice::from_ref).collect();
+    cases.push(&igms);
+    for areas in cases {
+        let Some(ds) = relicapgrid(areas) else {
             return;
         };
-        assert!(compare(igm, &ds, BusBranchFromTp).converged, "{igm}");
-        if !["Espheim", "Jotunheim"].contains(&igm) {
-            assert!(compare(igm, &ds, NodeBreakerFromEq).converged, "{igm}");
+        for mode in [BusBranchFromTp, NodeBreakerFromEq] {
+            let model = to_model(&ds, mode).unwrap();
+            let result = model.power_flow(PowerFlowOptions::default()).unwrap();
+            assert!(result.converged, "{areas:?} {mode:?}");
+            if areas.len() > 1 && mode == BusBranchFromTp {
+                let unused = |(_, l): &(&str, &gridoxide::model::Load)| !l.in_service;
+                assert!(model.loads.iter().filter(unused).count() >= 29);
+            }
         }
     }
-    let merged = relicapgrid(&igms).expect("the submodule is there");
-    assert!(compare("merged", &merged, BusBranchFromTp).converged);
-    let model = to_model(&merged, BusBranchFromTp).unwrap();
-    let unused = |(_, l): &(&str, &gridoxide::model::Load)| !l.in_service;
-    assert!(model.loads.iter().filter(unused).count() >= 29);
+}
 
-    let without_espheim: Vec<&str> = (igms.into_iter()).filter(|i| *i != "Espheim").collect();
-    let merged = relicapgrid(&without_espheim).expect("the submodule is there");
-    assert!(compare("merged", &merged, NodeBreakerFromEq).converged);
-
-    // From Espheim's switches the model has one reference per connected part, and solves.
-    let espheim = to_model(&relicapgrid(&["Espheim"]).unwrap(), NodeBreakerFromEq).unwrap();
-    let result = espheim.power_flow(PowerFlowOptions::default()).unwrap();
-    assert!(result.converged);
+/// Reading a grid twice gives the same model, with everything in the same order.
+#[test]
+fn a_grid_is_read_the_same_twice() {
+    for dir in [
+        "Svedala/Svedala-Merged",
+        "MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged",
+    ] {
+        let Some(path) = conformity(dir) else { return };
+        let read = || to_model(&decode(std::slice::from_ref(&path)), NodeBreakerFromEq).unwrap();
+        let (a, b) = (read(), read());
+        assert!(a.nodes.iter().eq(b.nodes.iter()), "{dir}");
+        assert!(a.switches.iter().eq(b.switches.iter()), "{dir}");
+        assert!(a.lines.iter().eq(b.lines.iter()), "{dir}");
+        assert!(a.transformers.iter().eq(b.transformers.iter()), "{dir}");
+        assert!(a.generators.iter().eq(b.generators.iter()), "{dir}");
+    }
 }
 
 /// The largest difference of two solutions at a node, per unit, and how many nodes only one has.
@@ -477,59 +212,6 @@ fn a_tap_position_is_changed_in_the_model() {
     assert!((flow(&model) - before).abs() > 1.0);
 }
 
-/// Moved to hold what their controls say, the tap changers end where the network reader's do.
-#[test]
-fn tap_changers_hold_what_they_do_with_the_network_reader() {
-    for (dir, controls) in [
-        ("Svedala/Svedala-Merged", 11),
-        ("PST/PST_PhaseTapChangerTable_Type3", 1),
-        ("PST/PST_PhaseTapChangerLinear_Type1", 1),
-        ("PST/PST_PhaseTapChangerLinear_Type2", 1),
-        ("SmallGrid/SmallGrid-Merged", 0),
-        // Its only control is switched off.
-        ("PowerFlow/PowerFlow", 0),
-    ] {
-        let Some(path) = conformity(dir) else { return };
-        let ds = decode(&[path]);
-        let options = || PowerFlowOptions {
-            control_taps: true,
-            max_outer_iter: 60,
-            ..Default::default()
-        };
-        let net = cgmes_to_network_with(&ds, S_BASE, BusBranchFromTp).unwrap();
-        let there = gridoxide::run_power_flow(
-            net.buses.clone(),
-            &net.lines,
-            &net.transformers,
-            &net.shunts,
-            gridoxide::TapData {
-                changers: &net.tap_changers,
-                regulation: &net.regulation,
-            },
-            options(),
-        );
-        let mut there: Vec<(i32, i32, String)> = (there.outer.iter().flat_map(|o| &o.taps))
-            .map(|c| {
-                (
-                    c.initial_position,
-                    c.final_position,
-                    format!("{:?}", c.outcome),
-                )
-            })
-            .collect();
-        let model = to_model(&ds, BusBranchFromTp).unwrap();
-        let here = model.power_flow(options()).unwrap();
-        assert!(here.converged && here.iterations > 0, "{dir}");
-        let mut here: Vec<(i32, i32, String)> = (here.taps.iter())
-            .map(|t| (t.before, t.position, format!("{:?}", t.outcome)))
-            .collect();
-        there.sort();
-        here.sort();
-        assert_eq!(here.len(), controls, "{dir}");
-        assert_eq!(here, there, "{dir}");
-    }
-}
-
 /// MicroGrid's `GeneratingUnit`s, `VoltageLevel`s and `CurrentLimit`s as the limits of what they are
 /// for.
 #[test]
@@ -605,47 +287,37 @@ fn dc_links_are_in_their_published_state() {
     }
 }
 
-/// Where the return is earthed at both ends, which is all the network reader has, the converters
-/// inject there what they do here, also with a link's line out.
+/// ReliCapGrid's CO_UC7 and CO_UC8: without its converter or its line a link transfers nothing at
+/// either end.
 #[test]
-fn earthed_dc_links_are_those_of_the_network_reader() {
-    let read = || relicapgrid(&["DC-Espheim-Svedala"]);
-    let (Some(link), Some(mut open)) = (read(), read()) else {
+fn a_dc_link_transfers_nothing_without_a_converter_or_its_line() {
+    let Some(ds) = relicapgrid(&["DC-Espheim-Svedala"]) else {
         return;
     };
-    let line = open.by_type["DCLineSegment"][0].clone();
-    let out = out_of_service(&open.entries[&line]);
-    open.entries.insert(line, out);
-    let mut cases = vec![("link", link), ("link without its line", open)];
-    if let Some(dir) = conformity("MicroGrid/MicroGrid-Type2/MicroGrid-Type2-HVDC-MAS") {
-        let boundary = dir.join("../MicroGrid-Type2-BD-MAS");
-        cases.push(("MicroGrid", decode(&[dir, boundary])));
-    }
-    for (name, ds) in cases {
-        let net = cgmes_to_network_with(&ds, S_BASE, BusBranchFromTp).unwrap();
-        let mut with = net.buses.clone();
-        cgmes_resolve_dc_converters_with(&ds, &mut with, S_BASE, BusBranchFromTp).unwrap();
-        let model = to_model(&ds, BusBranchFromTp).unwrap();
+    let intact = to_model(&ds, BusBranchFromTp).unwrap();
+    let carried = |model: &Model| {
         let result = model.power_flow(PowerFlowOptions::default()).unwrap();
-        let mut here = vec![Complex::new(0.0, 0.0); with.len()];
-        for (id, c) in result.converters.iter() {
-            let at = net.node_bus[&model.converters.get(id).unwrap().node];
-            here[at] -= Complex::new(c.p, c.q) / 100.0;
-        }
-        for (k, here) in here.iter().enumerate() {
-            let there = Complex::new(
-                with[k].p_spec - net.buses[k].p_spec,
-                with[k].q_spec - net.buses[k].q_spec,
-            );
-            assert!((here - there).norm() < 1e-7, "{name}: {here}, {there}");
-        }
-        let carries = here.iter().filter(|s| s.re.abs() > 0.05).count();
-        assert_eq!(
-            carries,
-            if name.contains("without") { 0 } else { 2 },
-            "{name}"
-        );
-    }
+        let converters = result.converters.iter();
+        let p: Vec<f64> = converters.map(|(_, c)| c.p.abs().max(c.q.abs())).collect();
+        (
+            p.iter().filter(|p| **p > 5.0).count(),
+            p.into_iter().fold(0.0, f64::max),
+        )
+    };
+    assert_eq!(carried(&intact).0, 2);
+    let mut open = intact.clone();
+    let line = open
+        .dc_lines
+        .get_mut("_be09fc02-de3f-49e4-aa84-94803bcc5d76");
+    line.expect("DC-Line-EH_SD1").in_service = false;
+    // But for the idle loss of a converter left connected.
+    assert!(carried(&open).1 < 1e-4, "{}", carried(&open).1);
+    let mut out = intact.clone();
+    let converter = out
+        .converters
+        .get_mut("_038ce404-30dc-4289-b9db-7076cb870b8e");
+    converter.expect("DC-3P-Convert-1").in_service = false;
+    assert!(carried(&out).1 < 1e-4, "{}", carried(&out).1);
 }
 
 /// The areas with how many nodes are in each and what it is to export, and how many are in none.

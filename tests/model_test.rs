@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use gridoxide::linear::DcApproximation;
 use gridoxide::matpower::{self, MatpowerCase};
 use gridoxide::model::{
-    Area, Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Line, Load,
-    Model, ModelError, Node, Power, PowerFlow, Switch, TapChanger, TapControl, TapStep,
-    Transformer, Transformer3, Winding, ZeroSequence,
+    Area, BalancedNetwork, Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid,
+    Generator, Line, Load, Model, ModelError, Node, Power, PowerFlow, Switch, TapChanger,
+    TapControl, TapStep, Transformer, Transformer3, Winding, ZeroSequence,
 };
 use gridoxide::opf::ac::AcOpfOptions;
 use gridoxide::opf::dc::{DcOpf, DcOpfOptions};
@@ -1448,4 +1448,90 @@ fn a_transformer_with_three_windings_is_inside_its_area() {
         model.power_flow(options()),
         Err(ModelError::Invalid(_))
     ));
+}
+
+/// The angle reference is a busbar's node, and the generator that holds it is at another one behind a
+/// closed switch. With the switch a branch, the generator is the reference all the same, and not the
+/// first one there is.
+#[test]
+fn a_reference_is_held_across_a_kept_switch() {
+    let mut model = Model::default();
+    for id in ["other", "busbar", "machine", "load"] {
+        model.nodes.insert(id, Node::new(110.0));
+    }
+    model.nodes.get_mut("busbar").unwrap().reference = Some(5.0);
+    let coupler = Switch {
+        name: None,
+        from: "busbar".into(),
+        to: "machine".into(),
+        open: false,
+    };
+    model.switches.insert("coupler", coupler);
+    model
+        .lines
+        .insert("a", Line::new("busbar", "load", 1.0, 10.0));
+    model
+        .lines
+        .insert("b", Line::new("other", "load", 1.0, 10.0));
+    model.loads.insert("load", Load::new("load", 60.0, 10.0));
+    for (id, node, p) in [("first", "other", 20.0), ("second", "machine", 40.0)] {
+        let mut g = Generator::new(node, p, 0.0);
+        g.voltage = Some(112.0);
+        model.generators.insert(id, g);
+    }
+    let merged = model.power_flow(Default::default()).unwrap();
+    let keep = ["coupler"].into_iter().collect();
+    let kept = BalancedNetwork::retaining(&model, &keep).unwrap();
+    assert_eq!(kept.notes, Vec::<String>::new());
+    let kept = kept.solve(&model, Default::default()).unwrap().flow;
+    for (id, v) in merged.voltages.iter() {
+        let here = kept.voltages.get(id).unwrap();
+        assert!((here.angle - v.angle).abs() < 1e-3, "{id}: {here:?} {v:?}");
+    }
+    assert!((kept.voltages.get("machine").unwrap().angle - 5.0).abs() < 1e-9);
+
+    // With it open, nothing at the busbar holds it.
+    model.switches.get_mut("coupler").unwrap().open = true;
+    let open = BalancedNetwork::retaining(&model, &keep).unwrap();
+    assert!(
+        open.notes
+            .iter()
+            .any(|n| n.contains("\"busbar\" is an angle reference"))
+    );
+}
+
+/// The angle reference is a node that a machine holds from another one. The machine supplies all the
+/// reactive power that takes: at the reference itself there is nothing that could.
+///
+/// With a generator at the reference too, nothing says how they share it, and the machine feeds in
+/// what it is stated to.
+#[test]
+fn a_machine_holds_the_reference_from_afar() {
+    let mut model = Model::default();
+    for id in ["machine", "grid"] {
+        model.nodes.insert(id, Node::new(110.0));
+    }
+    model.nodes.get_mut("grid").unwrap().reference = Some(0.0);
+    model
+        .lines
+        .insert("a", Line::new("machine", "grid", 1.0, 10.0));
+    model.loads.insert("load", Load::new("grid", 60.0, 25.0));
+    let mut g = Generator::new("machine", 60.0, 5.0);
+    g.voltage = Some(112.0);
+    g.voltage_node = Some("grid".into());
+    model.generators.insert("g", g);
+    let flow = model.power_flow(Default::default()).unwrap();
+    assert!(flow.converged);
+    assert!((flow.voltages.get("grid").unwrap().kv - 112.0).abs() < 1e-9);
+    let [_, to] = flow.lines.get("a").unwrap();
+    assert!((to.q + 25.0).abs() < 0.1, "{to:?}");
+    assert!(flow.generators.get("g").unwrap().q > 25.0);
+
+    let mut other = Generator::new("grid", 0.0, 0.0);
+    other.voltage = Some(112.0);
+    model.generators.insert("other", other);
+    let flow = model.power_flow(Default::default()).unwrap();
+    assert!(flow.converged);
+    assert!(flow.notes.iter().any(|n| n.contains("a source of its own")));
+    assert!((flow.generators.get("g").unwrap().q - 5.0).abs() < 1e-6);
 }

@@ -51,47 +51,21 @@ fn matpower(name: &str) -> Option<Network> {
     })
 }
 
-fn cgmes_realgrid() -> Option<Network> {
-    let d = root().join("CGMES-Test-Configurations/v3.0/RealGrid/RealGrid-Merged");
-    let files: Vec<PathBuf> = ["EQ", "SSH", "TP", "SV"]
-        .iter()
-        .map(|p| d.join(format!("RealGrid_{p}.xml")))
-        .collect();
-    let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-    let ds = gridoxide::cgmes::load_profiles(&refs).ok()?;
-    let (buses, lines, transformers, shunts) =
-        gridoxide::cgmes::cgmes_to_buses_and_branches(&ds, 100e6).ok()?;
-    Some(Network {
-        name: "RealGrid (CGMES)".into(),
-        buses,
-        lines,
-        transformers,
-        shunts,
-    })
-}
-
-/// Every switch retained as a stiff branch: the Jacobian's rows then span
+/// A CGMES grid, if wanted with every switch kept as a stiff branch: the Jacobian's rows then span
 /// the switch admittance and the ordinary ones.
-fn cgmes_node_breaker(dir: &str, prefix: &str) -> Option<Network> {
-    use gridoxide::switches::SwitchTreatment;
-    use gridoxide::topology::RetentionPolicy;
-    let d = root().join("CGMES-Test-Configurations/v3.0").join(dir);
-    let files: Vec<PathBuf> = ["EQBD", "EQ", "SSH", "TP", "SV"]
-        .iter()
-        .map(|p| d.join(format!("{prefix}_{p}.xml")))
-        .filter(|p| p.exists())
-        .collect();
-    let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-    let ds = gridoxide::cgmes::load_profiles(&refs).ok()?;
-    let net = gridoxide::cgmes::cgmes_node_breaker_to_buses_and_branches(
-        &ds,
-        100e6,
-        &RetentionPolicy::RetainAll,
-        SwitchTreatment::Regularize,
-    )
-    .ok()?;
+fn cgmes(name: &str, switches: bool) -> Option<Network> {
+    let dir = format!("CGMES-Test-Configurations/v3.0/{name}/{name}-Merged");
+    let model = gridoxide::load::model(&[root().join(dir)], &Default::default()).ok()?;
+    let kept = match switches {
+        true => model.switches.ids().iter().map(String::as_str).collect(),
+        false => Default::default(),
+    };
+    let net = gridoxide::model::BalancedNetwork::retaining(&model, &kept).ok()?;
     Some(Network {
-        name: format!("{prefix} node-breaker, all switches"),
+        name: format!(
+            "{name} (CGMES){}",
+            if switches { ", all switches" } else { "" }
+        ),
         buses: net.buses,
         lines: net.lines,
         transformers: net.transformers,
@@ -168,9 +142,9 @@ fn main() {
         matpower("case2848rte"),
         matpower("case6495rte"),
         matpower("case6515rte"),
-        cgmes_realgrid(),
-        cgmes_node_breaker("MiniGrid/MiniGrid-Merged", "MiniGrid"),
-        cgmes_node_breaker("SmallGrid/SmallGrid-Merged", "SmallGrid"),
+        cgmes("RealGrid", false),
+        cgmes("MiniGrid", true),
+        cgmes("SmallGrid", true),
         pgm_stiff_source("transmission-case", 1e10),
         pgm_stiff_source("transmission-case", 1e20),
         pgm_stiff_source("transmission-case", 1e30),

@@ -244,9 +244,8 @@ pub(crate) fn classify(buses: &[Bus], components: &[Vec<usize>]) -> Vec<Classifi
             // against, and a neighbouring `PQ` bus then gets an identically
             // zero angle equation: `H_ii = −Q_i − V_i²B_ii`, whose two terms
             // cancel exactly when the only neighbour sits at zero volts. That
-            // is a structurally singular row, and it is how this surfaced —
-            // Svedala's node-breaker import produces such pairs, because the
-            // finer partition stops merging a dead node into a live one.
+            // is a structurally singular row. A grid whose switches stay
+            // branches has such pairs, a dead node behind a live one.
             let slack_indices: Vec<usize> = members
                 .iter()
                 .copied()
@@ -268,8 +267,7 @@ pub(crate) fn classify(buses: &[Bus], components: &[Vec<usize>]) -> Vec<Classifi
 
 /// For every component with no `Slack` bus of its own, pins every member
 /// bus to a fixed, zero-injection placeholder (`V = 0`, no P/Q) rather than
-/// solving it as an ordinary PQ region — mirrors `cgmes.rs`'s existing
-/// de-energized-bus handling exactly. Deliberately does **not** auto-promote
+/// solving it as an ordinary PQ region. Deliberately does **not** auto-promote
 /// any PV/PQ bus in such a component to `Slack`: there is no principled way
 /// to fabricate a reference voltage/angle for a genuinely sourceless
 /// island, and every unit/sign-convention bug this project has actually
@@ -1270,9 +1268,8 @@ mod tests {
     /// gets an identically zero angle row: `H_ii = −Q_i − V_i²B_ii`, whose
     /// terms cancel exactly when the only neighbour sits at zero volts.
     ///
-    /// This is not hypothetical. It made Svedala's node-breaker import report
-    /// `Singular`, and SmallGrid's fail under `RetainAll` — which looked like
-    /// a switch-count ceiling, and was not.
+    /// Grids whose switches stay branches have such pairs: Svedala and
+    /// SmallGrid were singular for it.
     #[test]
     fn a_de_energized_placeholder_is_not_a_reference_bus() {
         let buses = vec![

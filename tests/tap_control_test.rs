@@ -12,19 +12,19 @@
 //!    catches a sign error in `∂V/∂ρ` — which is otherwise entirely plausible
 //!    in the output, since the voltage still moves.
 //! 3. **Against the conformity fixtures' own data.** See
-//!    `svedalas_published_solution_violates_its_own_deadbands` for why this is
+//!    `svedala_brings_every_controller_into_its_deadband` for why this is
 //!    weaker evidence than it looks.
 
-use std::path::{Path, PathBuf};
-
 use gridoxide::PowerFlowOptions;
-use gridoxide::cgmes::{CgmesNetwork, cgmes_to_network, load_profiles};
+use gridoxide::model::{Model, PowerFlow, TapControl, TapResult};
 use gridoxide::outerloop::{ControllerOutcome, RegulationMode, TapRegulation};
 use gridoxide::solver::SolveStatus;
 use gridoxide::types::{Bus, BusType, Line, TapChanger, Transformer};
 use gridoxide::{PowerFlowReport, TapData, run_power_flow};
 
 use num_complex::Complex;
+
+mod cgmes_common;
 
 // ---------------------------------------------------------------------------
 // 1. Analytic
@@ -298,213 +298,131 @@ fn control_taps_off_changes_nothing() {
 // 2 & 3. The conformity fixtures
 // ---------------------------------------------------------------------------
 
-fn fixture(dir: &str) -> Option<CgmesNetwork> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/CGMES-Test-Configurations/v3.0")
-        .join(dir);
-    if !dir.exists() {
-        return None;
-    }
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .expect("configuration directory")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "xml"))
-        .collect();
-    paths.sort();
-    let refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
-    let ds = load_profiles(&refs).expect("failed to decode CGMES profiles");
-    Some(cgmes_to_network(&ds, 100e6).expect("conversion failed"))
+fn fixture(dir: &str) -> Option<Model> {
+    use gridoxide::cgmes::{CgmesTopologyMode::BusBranchFromTp, model::to_model};
+    let ds = cgmes_common::conformity(&[dir])?;
+    Some(to_model(&ds, BusBranchFromTp).expect("a model"))
 }
 
-fn solve_fixture(net: &CgmesNetwork, control_taps: bool) -> PowerFlowReport {
-    run_power_flow(
-        net.buses.clone(),
-        &net.lines,
-        &net.transformers,
-        &net.shunts,
-        TapData {
-            changers: &net.tap_changers,
-            regulation: &net.regulation,
-        },
-        PowerFlowOptions {
-            control_taps,
-            max_outer_iter: 60,
-            tol: 1e-8,
-            max_iter: 30,
-            ..Default::default()
-        },
-    )
-}
-
-/// **Why a fixed-point gate does not apply to Svedala**, recorded as an
-/// assertion so it cannot quietly stop being true.
-///
-/// The tempting argument is that since Svedala's SSH tap positions equal its
-/// SV ones, a converged tap loop must leave all eleven where it found them.
-/// That premise is wrong: the fixture's *own published solution* sits 2–5% away
-/// from the targets its own SSH declares, against half-deadbands of 1–2%. So
-/// the published state does not satisfy the controls the document records, and
-/// a loop that left those taps alone would be the defective one.
-///
-/// This says nothing bad about the fixture — a conformity model exists to
-/// exercise a profile's classes, not to be a converged operating point — but it
-/// does mean Svedala cannot serve as evidence that the loop leaves correct taps
-/// alone. `no_control_means_no_movement` carries that instead.
-#[test]
-fn svedalas_published_solution_violates_its_own_deadbands() {
-    let Some(net) = fixture("Svedala/Svedala-Merged") else {
-        eprintln!("skipping: Svedala fixture not checked out");
-        return;
+fn solve_fixture(model: &Model, control_taps: bool) -> PowerFlow<f64> {
+    let options = PowerFlowOptions {
+        control_taps,
+        max_outer_iter: 60,
+        tol: 1e-8,
+        max_iter: 30,
+        ..Default::default()
     };
-    let base = solve_fixture(&net, false);
-    assert_eq!(base.stats.status, SolveStatus::Converged);
+    let flow = model.power_flow(options).expect("a power flow");
+    assert!(flow.converged);
+    flow
+}
 
-    let mut outside = 0;
-    for r in &net.regulation {
-        let v = base.buses[r.controlled_bus].voltage_mag;
-        if (v - r.target).abs() > r.deadband / 2.0 {
-            outside += 1;
+fn controls(model: &Model) -> Vec<(&str, &TapControl)> {
+    let controls = model.transformers.iter();
+    controls
+        .filter_map(|(id, t)| Some((id, t.tap.as_ref()?.control.as_ref()?)))
+        .filter(|(_, control)| control.enabled())
+        .collect()
+}
+
+/// How far what a control holds is from its target, and how far it may be.
+fn off_target(flow: &PowerFlow<f64>, control: &TapControl) -> (f64, f64) {
+    match control {
+        TapControl::Voltage {
+            node,
+            target,
+            deadband,
+            ..
+        } => {
+            let kv = flow.voltages.get(node).expect("a voltage").kv;
+            ((kv - target).abs(), deadband / 2.0)
+        }
+        TapControl::ActivePower {
+            branch,
+            end,
+            target,
+            deadband,
+            ..
+        } => {
+            let line = flow.lines.get(branch).map(|f| f[*end].p);
+            let p = line.or_else(|| flow.transformers.get(branch).map(|f| f[*end].p));
+            ((p.expect("a flow") - target).abs(), deadband / 2.0)
         }
     }
-    assert_eq!(
-        outside,
-        net.regulation.len(),
-        "every one of Svedala's controls should be violated at the published positions"
-    );
 }
 
-/// Svedala's eleven voltage controllers all reach their deadbands, and the
-/// solve still converges. This is the feature working at real scale: 2–5%
-/// away before, inside a 1–2% half-deadband after.
+fn at_positions(model: &Model, taps: &[TapResult]) -> Model {
+    let mut model = model.clone();
+    for tap in taps {
+        let t = model.transformers.get_mut(&tap.transformer).unwrap();
+        t.tap.as_mut().unwrap().position = tap.position;
+    }
+    model
+}
+
+/// Svedala's published solution is 2 to 5% from the targets its own SSH has, against half-deadbands
+/// of 1 to 2%, so its controls move, and reach their deadbands.
+///
+/// Each position is confirmed by a sweep of that changer's range with the others as they were left,
+/// which catches a loop that moves the wrong way and still ends somewhere plausible.
 #[test]
 fn svedala_brings_every_controller_into_its_deadband() {
-    let Some(net) = fixture("Svedala/Svedala-Merged") else {
-        eprintln!("skipping: Svedala fixture not checked out");
+    let Some(model) = fixture("Svedala/Svedala-Merged") else {
         return;
     };
-    let report = solve_fixture(&net, true);
-    assert_eq!(report.stats.status, SolveStatus::Converged);
-    let outer = report.outer.as_ref().expect("loops ran");
-    assert!(
-        outer.report.as_ref().unwrap().converged,
-        "{:?}",
-        outer.report
-    );
-
-    assert_eq!(outer.taps.len(), 11);
-    for c in &outer.taps {
-        assert_eq!(
-            c.outcome,
-            ControllerOutcome::InDeadband,
-            "controller {} on {}",
-            c.id,
-            c.transformer
-        );
+    let controls = controls(&model);
+    assert_eq!(controls.len(), 11);
+    let published = solve_fixture(&model, false);
+    for (id, control) in &controls {
+        let (off, allowed) = off_target(&published, control);
+        assert!(off > allowed, "{id}");
     }
-    // Checked against the *state*, not against the loop's own verdict.
-    for r in &net.regulation {
-        let v = report.buses[r.controlled_bus].voltage_mag;
-        assert!(
-            (v - r.target).abs() <= r.deadband / 2.0,
-            "bus {} at {v} against target {} ± {}",
-            r.controlled_bus,
-            r.target,
-            r.deadband / 2.0
-        );
-    }
-    // Every position stayed in range, which `set_position` guarantees but is
-    // worth asserting at the level a caller reads.
-    for (i, c) in outer.changers.iter().enumerate() {
-        let Some(c) = c else { continue };
-        assert!(
-            c.position >= c.low && c.position <= c.high(),
-            "transformer {i}"
-        );
-    }
-}
 
-/// The sweep check (§8.2) at real scale: at the positions the loop chose, each
-/// controller is inside its deadband, and an exhaustive sweep of that
-/// controller's own range — every other tap held where the loop left it —
-/// confirms the position it picked is one that satisfies the control.
-///
-/// This is what catches a sign error in `∂V/∂ρ`: a loop that moved the tap the
-/// wrong way would still change the voltage, still terminate, and still look
-/// plausible — but it would land on a position the sweep says is worse.
-#[test]
-fn every_chosen_position_is_confirmed_by_a_sweep() {
-    let Some(net) = fixture("Svedala/Svedala-Merged") else {
-        eprintln!("skipping: Svedala fixture not checked out");
-        return;
-    };
-    let report = solve_fixture(&net, true);
-    let outer = report.outer.as_ref().expect("loops ran");
-    let settled = &outer.transformers;
-    let changers = &outer.changers;
+    let held = solve_fixture(&model, true);
+    assert_eq!(held.taps.len(), 11);
+    let moved = at_positions(&model, &held.taps);
+    for (id, control) in &controls {
+        let tap = held.taps.iter().find(|t| t.transformer == *id).unwrap();
+        assert_eq!(tap.outcome, ControllerOutcome::InDeadband, "{id}");
+        let (off, allowed) = off_target(&held, control);
+        assert!(off <= allowed, "{id}: {off}");
 
-    for r in &net.regulation {
-        let chosen = changers[r.transformer]
+        let (low, high) = model
+            .transformers
+            .get(id)
+            .unwrap()
+            .tap
             .as_ref()
-            .expect("a controlled transformer has a table");
-        let mut acceptable = Vec::new();
-        for p in chosen.low..=chosen.high() {
-            let mut t = settled.clone();
-            let mut c = chosen.clone();
-            assert!(c.set_position(&mut t[r.transformer], p));
-            let probe = run_power_flow(
-                net.buses.clone(),
-                &net.lines,
-                &t,
-                &net.shunts,
-                TapData::none(),
-                PowerFlowOptions {
-                    tol: 1e-8,
-                    max_iter: 30,
-                    ..Default::default()
-                },
-            );
-            if probe.stats.status != SolveStatus::Converged {
-                continue;
-            }
-            let v = probe.buses[r.controlled_bus].voltage_mag;
-            if (v - r.target).abs() <= r.deadband / 2.0 {
-                acceptable.push(p);
-            }
-        }
-        assert!(
-            acceptable.contains(&chosen.position),
-            "transformer {} landed on {}, but a sweep says only {acceptable:?} satisfy the control",
-            r.transformer,
-            chosen.position
-        );
+            .unwrap()
+            .range();
+        assert!((low..=high).contains(&tap.position), "{id}");
+        let mut probe = moved.clone();
+        let acceptable: Vec<i32> = (low..=high)
+            .filter(|position| {
+                let t = probe.transformers.get_mut(id).unwrap();
+                t.tap.as_mut().unwrap().position = *position;
+                let (off, allowed) = off_target(&solve_fixture(&probe, false), control);
+                off <= allowed
+            })
+            .collect();
+        assert!(acceptable.contains(&tap.position), "{id}: {acceptable:?}");
     }
 }
 
-/// A tap changer with no enabled control must never move, whatever the
-/// voltages do. This is the fixed-point evidence Svedala cannot give.
-///
-/// Two halves, because they fail differently. A fixture with no live control at
-/// all configures no tap loop — SmallGrid has ten tables and no controls,
-/// PowerFlow has one table whose control is switched off — so the check there
-/// is that no loop is even built. A control that exists but is disabled has to
-/// be checked against a loop that *is* running, which the analytic case does.
+/// A tap changer without a control, or with one switched off, does not move.
 #[test]
 fn no_control_means_no_movement() {
+    // SmallGrid's and MiniGrid's have none, and PowerFlow's is switched off.
     for name in [
         "SmallGrid/SmallGrid-Merged",
         "PowerFlow/PowerFlow",
         "MiniGrid/MiniGrid-Merged",
     ] {
-        let Some(net) = fixture(name) else { continue };
-        assert!(net.regulation.is_empty(), "{name}: fixture assumption");
-        let report = solve_fixture(&net, true);
-        assert!(
-            report.outer.is_none(),
-            "{name}: with nothing to control, no outer loop should be configured at all"
-        );
+        let Some(model) = fixture(name) else { continue };
+        assert!(controls(&model).is_empty(), "{name}");
+        assert!(solve_fixture(&model, true).taps.is_empty(), "{name}");
     }
 
-    // A control that is present and switched off, against a loop that ran.
     let (buses, lines, transformers, changers) = two_bus(3);
     let mut regulation = voltage_control(1.0, 1e-6);
     regulation[0].enabled = false;
@@ -524,18 +442,12 @@ fn no_control_means_no_movement() {
     );
 }
 
-/// The phase shifters, and the two honest endings a discrete control has.
-///
-/// Type 1 starts inside its deadband and must not move — the fixed-point case
-/// for the active-power loop. Types 2 and 3 ask for zero flow within 5e-4 pu on
-/// a shifter whose closest position leaves 0.11 pu, so **no position satisfies
-/// them**: the right answer is to move to the best one and report
-/// `Closest`, not to stop somewhere and claim success. An earlier draft
-/// relabelled it `InDeadband`, which reported a flow 200 times the tolerance as
-/// converged.
+/// Type 1 starts inside its deadband and does not move. Types 2 and 3 ask for no flow on a shifter
+/// whose closest position leaves 11 MW, so no position satisfies them: they go to the best one, as a
+/// sweep says, and it is reported as [`ControllerOutcome::Closest`].
 #[test]
 fn the_pst_fixtures_reach_the_best_position_their_table_offers() {
-    for (name, expect_move, expected) in [
+    for (name, moves, outcome) in [
         (
             "PST/PST_PhaseTapChangerLinear_Type1",
             false,
@@ -552,53 +464,37 @@ fn the_pst_fixtures_reach_the_best_position_their_table_offers() {
             ControllerOutcome::Closest,
         ),
     ] {
-        let Some(net) = fixture(name) else { continue };
-        assert_eq!(net.regulation.len(), 1, "{name}");
-        let before = net.tap_changers[0].as_ref().unwrap().position;
-
-        let report = solve_fixture(&net, true);
-        assert_eq!(report.stats.status, SolveStatus::Converged, "{name}");
-        let outer = report.outer.as_ref().expect("loops ran");
-        let after = outer.changers[0].as_ref().unwrap().position;
-        assert_eq!(outer.taps.len(), 1, "{name}");
-        assert_eq!(outer.taps[0].outcome, expected, "{name}");
-        assert_eq!(after != before, expect_move, "{name}: {before} -> {after}");
-
-        // Whatever it reported, the position it chose must be the one an
-        // exhaustive sweep says is closest to the target — measured from the
-        // returned state rather than taken from the loop's own verdict.
-        let r = &net.regulation[0];
-        let RegulationMode::ActivePower { branch, terminal } = r.mode else {
-            panic!("{name}: expected an active-power control");
+        let Some(mut model) = fixture(name) else {
+            continue;
         };
-        let flow_at = |p: i32| -> Option<f64> {
-            let mut t = net.transformers.clone();
-            let mut c = net.tap_changers[0].clone().unwrap();
-            c.set_position(&mut t[0], p);
-            let probe = run_power_flow(
-                net.buses.clone(),
-                &net.lines,
-                &t,
-                &net.shunts,
-                TapData::none(),
-                PowerFlowOptions {
-                    tol: 1e-10,
-                    max_iter: 40,
-                    ..Default::default()
-                },
-            );
-            (probe.stats.status == SolveStatus::Converged).then(|| {
-                let params = gridoxide::branch_flow::branch_params(&net.lines, &t);
-                let v = gridoxide::branch_flow::bus_voltages(&probe.buses);
-                gridoxide::branch_flow::terminal_flow(&params[branch], terminal, &v).0
-            })
+        let flow = solve_fixture(&model, true);
+        let [tap] = flow.taps.as_slice() else {
+            panic!("{name}: {:?}", flow.taps);
         };
-        let changer = net.tap_changers[0].as_ref().unwrap();
-        let best = (changer.low..=changer.high())
-            .filter_map(|p| flow_at(p).map(|f| (p, (f - r.target).abs())))
+        assert_eq!(tap.outcome, outcome, "{name}");
+        assert_eq!(tap.position != tap.before, moves, "{name}: {tap:?}");
+
+        let [(id, control)] = controls(&model)[..] else {
+            panic!("{name}: one control");
+        };
+        let (id, control) = (id.to_string(), control.clone());
+        let (low, high) = model
+            .transformers
+            .get(&id)
+            .unwrap()
+            .tap
+            .as_ref()
+            .unwrap()
+            .range();
+        let mut off = |position: i32| {
+            let t = model.transformers.get_mut(&id).unwrap();
+            t.tap.as_mut().unwrap().position = position;
+            off_target(&solve_fixture(&model, false), &control).0
+        };
+        let best = (low..=high)
+            .map(|position| (position, off(position)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
-            .expect("some position solves")
-            .0;
-        assert_eq!(after, best, "{name}: landed on {after}, sweep says {best}");
+            .unwrap();
+        assert_eq!(tap.position, best.0, "{name}");
     }
 }

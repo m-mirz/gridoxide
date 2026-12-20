@@ -1,25 +1,22 @@
-//! Every MATPOWER case in benchmark-grids, solved twice: as [`matpower::read`] reads it, and
-//! converted to CGMES by cimoxide-import and read back through [`cgmes_to_network_with`].
+//! Every MATPOWER case in benchmark-grids, solved twice: as a [`Model`] read from the case, and
+//! from the CGMES that cimoxide-import converts it to.
 //!
 //! Both are the same network, and both go through the same Newton solver, so the answers must
 //! agree to rounding. That makes this a test of gridoxide's two readers, which tolerances
 //! against a published solution are too loose to be: any difference is one of them reading
-//! something differently. It found two in the CGMES reader (the slack's magnitude, and a
-//! machine's reactive power sign), fixed in #42.
+//! something differently.
 //!
 //! Both topologies are read: the `TopologicalNode`s of the TP, and the breakers of the EQ, which
-//! the converter puts at every branch end. Each solve starts from the case's own voltages, which
-//! the converter writes to the SV: three RTE cases don't converge from a flat start, by either
-//! path.
+//! the converter puts at every branch end. Each solve starts from the case's own voltages: three
+//! RTE cases don't converge from a flat start, by either path.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use gridoxide::cgmes::{CgmesTopologyMode, CimDataset, cgmes_to_network_with, load_profiles};
-use gridoxide::network::ShuntAdm;
-use gridoxide::solver::SolveStatus;
-use gridoxide::types::{Bus, BusType, Line, Transformer};
-use gridoxide::{PowerFlowInit, PowerFlowOptions, PowerFlowReport, TapData, matpower};
+use gridoxide::cgmes::{CgmesTopologyMode, CimDataset, load_profiles, model::to_model};
+use gridoxide::model::{Model, PowerFlow};
+use gridoxide::types::BusType;
+use gridoxide::{PowerFlowInit, PowerFlowOptions, matpower};
 
 /// Per bus, on |V| in per-unit and on the angle from the reference in radians. The two paths
 /// agree to 3e-12 on every case; this leaves room for the larger cases' rounding.
@@ -80,31 +77,20 @@ fn options() -> PowerFlowOptions {
     }
 }
 
-/// Starts each bus where `at` says it was: the angle everywhere, the magnitude where it isn't
-/// held.
-fn start(buses: &mut [Bus], at: impl IntoIterator<Item = (usize, f64, f64)>) {
-    for (bus, vm, va_deg) in at {
-        if buses[bus].bus_type == BusType::PQ {
-            buses[bus].voltage_mag = vm;
+/// Solves from each node's `(pu, degrees)`: the angle everywhere, the magnitude where it isn't held.
+fn solve<'a>(model: &Model, from: impl Iterator<Item = (&'a str, (f64, f64))>) -> PowerFlow<f64> {
+    let mut network = (*model.balanced().expect("a network")).clone();
+    for (node, (pu, degrees)) in from {
+        let at = model.nodes.position(node).expect("a node");
+        if let Some(bus) = network.topology.bus_of_node[at] {
+            let bus = &mut network.buses[bus];
+            if bus.bus_type == BusType::PQ {
+                bus.voltage_mag = pu;
+            }
+            bus.voltage_ang = degrees.to_radians();
         }
-        buses[bus].voltage_ang = va_deg.to_radians();
     }
-}
-
-fn solve(
-    buses: Vec<Bus>,
-    lines: &[Line],
-    transformers: &[Transformer],
-    shunts: &[ShuntAdm],
-) -> PowerFlowReport {
-    gridoxide::run_power_flow(
-        buses,
-        lines,
-        transformers,
-        shunts,
-        TapData::none(),
-        options(),
-    )
+    network.solve(model, options()).expect("a solve").flow
 }
 
 /// Each MATPOWER bus number's `TopologicalNode`, which the converter describes as
@@ -123,143 +109,86 @@ fn nodes(ds: &CimDataset) -> HashMap<i64, String> {
         .collect()
 }
 
-/// Each `TopologicalNode`'s `SvVoltage`, in kV and degrees.
-fn sv(ds: &CimDataset) -> HashMap<String, (f64, f64)> {
-    ds.by_type["SvVoltage"]
-        .iter()
-        .filter_map(|id| {
-            let sv = &ds.entries[id];
-            Some((
-                sv.get_ref("SvVoltage.TopologicalNode")?.to_string(),
-                (sv.get_f64("SvVoltage.v")?, sv.get_f64("SvVoltage.angle")?),
-            ))
-        })
-        .collect()
-}
-
-/// The largest difference per bus between two solves, on |V| and on the angle from each one's
-/// reference.
-fn difference(a: &[Bus], b: &[Bus], pairs: &[(usize, usize)], reference: (usize, usize)) -> f64 {
-    let angle =
-        |buses: &[Bus], bus: usize, at: usize| buses[bus].voltage_ang - buses[at].voltage_ang;
-    pairs
-        .iter()
-        .map(|&(i, j)| {
-            let dv = (a[i].voltage_mag - b[j].voltage_mag).abs();
-            let da = (angle(a, i, reference.0) - angle(b, j, reference.1)).abs();
-            dv.max(da)
-        })
-        .fold(0.0, f64::max)
-}
-
 /// Solves one case both ways and returns what failed, if anything.
 fn check(path: &Path) -> Option<String> {
     let case = name(path);
     let stem = path.file_stem().unwrap().to_string_lossy();
     let text = std::fs::read_to_string(path).expect("read case");
-    let direct = matpower::read(path).expect("matpower::read");
+    let direct = matpower::to_model(&matpower::parse(&text).expect("parse")).expect("a model");
 
-    // The case's Vm and Va, by bus number: the direct side's start.
+    // The case's Vm and Va, by bus number: where both start.
     let parsed = cimimport::matpower::parse::parse(&text).expect("parse");
     let given: HashMap<i64, (f64, f64)> = parsed
         .bus
         .iter()
         .map(|row| (row[0] as i64, (row[7], row[8])))
         .collect();
-    let mut buses = direct.buses.clone();
-    start(
-        &mut buses,
-        direct.bus_numbers.iter().enumerate().map(|(k, &n)| {
-            let (vm, va) = given[&(n as i64)];
-            (k, vm, va)
-        }),
-    );
-    let solved = solve(buses, &direct.lines, &direct.transformers, &direct.shunts);
-    let reference = direct
-        .buses
-        .iter()
-        .position(|b| b.bus_type == BusType::Slack)
-        .expect("a reference bus");
+    let number = |id: &str| matpower::bus_of_id(id).expect("a bus") as i64;
+    let ids = || direct.nodes.ids().iter().map(String::as_str);
+    let solved = solve(&direct, ids().map(|id| (id, given[&number(id)])));
 
     let converted = cimimport::matpower(&case, &text, &Default::default()).expect("convert");
-    let paths: Vec<PathBuf> = {
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join("matpower-via-cgmes")
-            .join(stem.as_ref());
-        std::fs::create_dir_all(&dir).expect("create dir");
-        converted
-            .files
-            .iter()
-            .map(|(file, xml)| {
-                let path = dir.join(file);
-                std::fs::write(&path, xml).expect("write profile");
-                path
-            })
-            .collect()
-    };
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("matpower-via-cgmes")
+        .join(stem.as_ref());
+    std::fs::create_dir_all(&dir).expect("create dir");
+    let paths: Vec<PathBuf> = (converted.files.iter())
+        .map(|(file, xml)| {
+            let path = dir.join(file);
+            std::fs::write(&path, xml).expect("write profile");
+            path
+        })
+        .collect();
     let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
     let ds = load_profiles(&refs).expect("decode the converted profiles");
     let node = nodes(&ds);
-    let sv = sv(&ds);
+    let number_of: HashMap<&str, i64> = node.iter().map(|(n, tn)| (tn.as_str(), *n)).collect();
 
     let mut failed = Vec::new();
     let expect_solved = !UNSOLVABLE.contains(&stem.as_ref());
-    if (solved.stats.status == SolveStatus::Converged) != expect_solved {
-        failed.push(format!("direct: {:?}", solved.stats.status));
+    if solved.converged != expect_solved {
+        failed.push(format!("direct: converged {}", solved.converged));
     }
     for mode in [
         CgmesTopologyMode::BusBranchFromTp,
         CgmesTopologyMode::NodeBreakerFromEq,
     ] {
-        let net = cgmes_to_network_with(&ds, direct.base_mva * 1e6, mode).expect("read CGMES");
-        let bus_of = |n: u64| net.node_bus[&node[&(n as i64)]];
-        // The CGMES side starts from the SV.
-        let mut buses = net.buses.clone();
-        start(
-            &mut buses,
-            direct.bus_numbers.iter().map(|&n| {
-                let bus = bus_of(n);
-                let (kv, deg) = sv[&node[&(n as i64)]];
-                (bus, kv * 1e3 / net.buses[bus].u_rated, deg)
-            }),
-        );
-        let through = solve(buses, &net.lines, &net.transformers, &net.shunts);
-        if through.stats.status != solved.stats.status {
-            failed.push(format!(
-                "{mode:?}: {:?} where the direct solve is {:?}",
-                through.stats.status, solved.stats.status
-            ));
+        let mut model = to_model(&ds, mode).expect("read CGMES");
+        // Both stop at the same mismatch in MVA.
+        model.base_mva = direct.base_mva;
+        // The node itself, or the one its `ConnectivityNode` is on.
+        let bus_of: HashMap<&str, i64> = (model.nodes.ids().iter())
+            .filter_map(|id| {
+                let tn = ds.entries[id].get_ref("ConnectivityNode.TopologicalNode");
+                Some((id.as_str(), *number_of.get(tn.unwrap_or(id))?))
+            })
+            .collect();
+        let through = solve(&model, bus_of.iter().map(|(id, n)| (*id, given[n])));
+        if through.converged != solved.converged {
+            failed.push(format!("{mode:?}: converged {}", through.converged));
             continue;
         }
         if !expect_solved {
             continue;
         }
-        let pairs: Vec<(usize, usize)> = direct
-            .bus_numbers
-            .iter()
-            .enumerate()
-            .map(|(k, &n)| (k, bus_of(n)))
-            .collect();
-        let d = difference(
-            &solved.buses,
-            &through.buses,
-            &pairs,
-            (reference, bus_of(direct.bus_numbers[reference])),
-        );
+        // The angles are from each one's reference.
+        let mut apart: Vec<(f64, f64)> = Vec::new();
+        for (id, there) in through.voltages.iter() {
+            let here = solved.voltages.get(&format!("bus {}", bus_of[id]));
+            let here = here.expect("a voltage");
+            apart.push((
+                (there.pu - here.pu).abs(),
+                (there.angle - here.angle).to_radians(),
+            ));
+        }
+        assert!(apart.len() >= solved.voltages.len(), "{case} {mode:?}");
+        let turned = apart[0].1;
+        let d = (apart.iter())
+            .map(|(v, angle)| v.max((angle - turned).abs()))
+            .fold(0.0, f64::max);
         if d >= AGREE {
             failed.push(format!("{mode:?}: differs by {d:.2e}"));
         }
-    }
-
-    // How far from solved the case was saved: reported, not failed.
-    if expect_solved {
-        let saved = direct
-            .bus_numbers
-            .iter()
-            .enumerate()
-            .map(|(k, &n)| (given[&(n as i64)].0 - solved.buses[k].voltage_mag).abs())
-            .fold(0.0, f64::max);
-        eprintln!("{case}: saved {saved:.1e} pu from its solution");
     }
     (!failed.is_empty()).then(|| format!("{case}: {}", failed.join("; ")))
 }

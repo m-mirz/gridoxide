@@ -637,33 +637,19 @@ pub struct CgmesSecurityArgs {
     pub generated_at: Option<String>,
 }
 
-/// List a CGMES model's switching devices, read from EQ+SSH rather than merged
-/// away at import.
-///
-/// Needs the `cgmes` feature.
+/// List a grid's switches: what they join, whether they are open and, with
+/// `--solve`, the power through each.
 #[derive(Args)]
 pub struct SwitchesArgs {
-    /// The model's profiles
-    #[arg(required = true, value_name = "PROFILE.XML")]
-    pub profiles: Vec<String>,
-    /// Which switches survive as elements
-    #[arg(long, value_enum, default_value_t = Retain::BusbarAdjacent)]
-    pub retain: Retain,
-    /// Open this switch (label or index) before solving
-    #[arg(long, value_name = "MRID")]
-    pub open: Option<String>,
-    /// Run a power flow and report each switch's own flow
+    /// The grid: a directory of CGMES profiles or the profiles themselves, or a file of another format
+    #[arg(required = true, value_name = "NETWORK")]
+    pub network: Vec<String>,
+    /// Open this switch first. May be repeated
+    #[arg(long, value_name = "ID")]
+    pub open: Vec<String>,
+    /// Run a power flow and report what flows through each
     #[arg(long)]
     pub solve: bool,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-pub enum Retain {
-    #[value(name = "none")]
-    MergeAll,
-    #[value(name = "busbar_adjacent")]
-    BusbarAdjacent,
-    All,
 }
 
 #[cfg(test)]

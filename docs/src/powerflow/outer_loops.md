@@ -147,6 +147,11 @@ deriving it now would be building the general thing on a sample of one.
 `solve(control_remote_voltage=True)`) because turning it on changes answers. The default is wrong
 rather than merely conservative, and that is stated here rather than left to be discovered.
 
+The bus it holds can be the slack bus. Its \(|V|\) is then fixed whatever the machine does, and what
+the loop drives to zero instead is the reactive power the slack supplies: nothing but the machine is
+there to hold it. Where the slack bus has a source of its own, nothing decides how the two share the
+reactive power, and a [model](../getting_started/model.md) lets the machine feed in its stated one.
+
 The controller can be at the slack bus: its set-point moves like any other's, and the angle stays the
 reference. It cannot where an external grid fixes that bus's voltage. A [model](../getting_started/model.md)
 then lets the machine feed in its stated reactive power, and says so in its notes.

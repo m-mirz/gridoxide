@@ -32,7 +32,7 @@ The GPU batch power flow carries NVTX ranges (`batch.*`) for Nsight Systems: see
 | §7 | State estimation — both gridoxide methods against both power-grid-model methods |
 | §8 | DC (Bθ) power flow against the AC solve, and the cost of a PTDF/LODF column |
 | §9 | AC N-1 contingency screening: factorization reuse across an outage sweep |
-| §10 | Node-breaker topology import, and what retaining switches costs |
+| §10 | What retaining switches costs |
 
 ## The two benchmark shapes
 

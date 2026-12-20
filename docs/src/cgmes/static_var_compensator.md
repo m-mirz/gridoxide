@@ -63,9 +63,7 @@ that wrote `inductiveRating` positive would give that bus `q_min > 0`, quite pos
 `q_min > q_max`, and [`ReactiveLimits`](../powerflow/q_limits.md) would then clamp against an
 inverted band. That failure is silent: the solve still converges, at the wrong reactive dispatch.
 
-`tests/cgmes_voltage_control_test.rs`'s `no_summed_band_is_inverted_or_empty` catches it for the
-fixtures in the tree, which is coverage rather than a guard — the importer itself would still
-accept such a file.
+No fixture has one.
 
 ### 1b. FullGrid's ratings are filler, and it is worth knowing which fixtures are
 

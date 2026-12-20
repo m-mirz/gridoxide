@@ -39,6 +39,16 @@
 //! bus it happens to be holding — which is the more correct bound as well as
 //! the easier one.
 //!
+//! # Holding the reference
+//!
+//! The controlled bus may be the slack. Its magnitude is then fixed whatever the
+//! machine does, so it says nothing about the machine. What does is the slack's
+//! own reactive power: the bus is held by the machine alone where the slack
+//! supplies none. The loop drives that to zero, over the controller's own
+//! admittance so that it counts as a voltage. The caller leaves such a machine
+//! out where something at the slack bus supplies it, as the two would share the
+//! reactive power in a way nothing decides.
+//!
 //! # The step
 //!
 //! `Δ|V|_controller = gain · (target − |V|_controlled)`, with `gain` starting at
@@ -52,6 +62,7 @@
 //! deriving it for one case would be building the general thing on a sample of
 //! one.
 
+use crate::network::{effective_injection, power_injections};
 use crate::types::{Bus, BusType, RegulatingMachine};
 
 use super::{Invalidates, OuterLoop, OuterLoopContext, OuterLoopStatus};
@@ -322,6 +333,10 @@ impl OuterLoop for RemoteVoltageControl {
     fn check(&mut self, ctx: &mut OuterLoopContext<'_, '_>) -> OuterLoopStatus {
         let half = self.deadband / 2.0;
         let mut moved = false;
+        let is_slack = |bus: usize| ctx.net.buses[bus].bus_type == BusType::Slack;
+        let of_slack = (self.controllers.iter())
+            .any(|c| is_slack(c.controlled_bus))
+            .then(|| power_injections(ctx.net.buses, ctx.net.ybus).1);
 
         for c in &mut self.controllers {
             // A machine that ran out of reactive capability is no longer
@@ -338,8 +353,16 @@ impl OuterLoop for RemoteVoltageControl {
                 continue;
             }
 
-            let reached = ctx.net.buses[c.controlled_bus].voltage_mag;
-            let error = c.target - reached;
+            let controlled = &ctx.net.buses[c.controlled_bus];
+            let (target, reached) = match &of_slack {
+                Some(q) if controlled.bus_type == BusType::Slack => {
+                    let supplied = q[c.controlled_bus] - effective_injection(controlled).1;
+                    let own = ctx.net.ybus.get(c.controller_bus, c.controller_bus).norm();
+                    (0.0, -supplied / own.max(f64::MIN_POSITIVE))
+                }
+                _ => (c.target, controlled.voltage_mag),
+            };
+            let error = target - reached;
             if error.abs() <= half {
                 c.outcome = RemoteOutcome::Held;
                 continue;

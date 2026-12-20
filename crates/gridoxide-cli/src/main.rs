@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use gridoxide::PowerFlowOptions;
 use gridoxide::ac_sensitivity::{AcSensitivity, Function, Variable};
-use gridoxide::branch_flow::Terminal;
+use gridoxide::branch_flow::{Terminal, branch_params, terminal_flow};
 use gridoxide::linear::{DcApproximation, DcOptions, DcSensitivity, dc_branches, dc_power_flow};
 use gridoxide::network::{build_ybus, stamp_shunts};
 use gridoxide::pgm::{PgmInput, pgm_to_buses_and_branches};
@@ -2132,139 +2132,71 @@ fn run_dc(a: &args::DcArgs) -> Result<(), String> {
     Ok(())
 }
 
-/// Lists a CGMES model's switching devices, and optionally solves with them
-/// retained as real elements.
+/// `gridox switches <network>... [--open <id>] [--solve]`
 ///
-/// This is the one command that reads a CGMES model at all — every other mode
-/// takes power-grid-model JSON. It exists because a switch is only visible in
-/// the node-breaker view, and that view is what `--retain` selects.
-#[cfg(feature = "cgmes")]
+/// With `--solve` every switch stays a branch instead of joining its nodes, so each has a flow.
 fn run_switches(a: &args::SwitchesArgs) -> Result<(), String> {
-    use gridoxide::cgmes::{cgmes_node_breaker_to_buses_and_branches, load_profiles};
-    use gridoxide::switches::SwitchTreatment;
-    use gridoxide::topology::{RetentionPolicy, SwitchIdx};
+    use gridoxide::model::BalancedNetwork;
 
-    let paths = &a.profiles;
-    let (policy, retain) = match a.retain {
-        args::Retain::MergeAll => (RetentionPolicy::MergeAll, "none"),
-        args::Retain::BusbarAdjacent => {
-            (RetentionPolicy::RetainAdjacentToBusbar, "busbar_adjacent")
-        }
-        args::Retain::All => (RetentionPolicy::RetainAll, "all"),
-    };
-    let open = a.open.clone();
-    let solve = a.solve;
-
-    let path_refs: Vec<&std::path::Path> = paths
-        .iter()
-        .map(|p| std::path::Path::new(p.as_str()))
-        .collect();
-    let ds = load_profiles(&path_refs).map_err(|e| format!("decoding CGMES profiles: {e}"))?;
-    let mut net =
-        cgmes_node_breaker_to_buses_and_branches(&ds, 100e6, &policy, SwitchTreatment::Regularize)
-            .map_err(|e| format!("converting CGMES model: {e}"))?;
-
-    if let Some(wanted) = &open {
-        let target = net
-            .view
-            .retained()
-            .iter()
-            .map(|r| r.switch)
-            .find(|s| &net.switch_label(*s) == wanted || s.0.to_string() == *wanted)
-            .ok_or_else(|| {
-                format!("--open: no retained switch matches {wanted:?} (try --retain all)")
-            })?;
-        if !net.set_switch_open(target, true) {
-            return Err(format!(
-                "--open: switch {wanted} is degenerate, so its position is moot"
-            ));
-        }
-        println!("opened {}\n", net.switch_label(target));
+    let paths: Vec<std::path::PathBuf> = a.network.iter().map(Into::into).collect();
+    let mut model = gridoxide::load::model(&paths, &Default::default())?;
+    for id in &a.open {
+        let switch = model.switches.get_mut(id);
+        switch
+            .ok_or_else(|| format!("--open: there is no switch \"{id}\""))?
+            .open = true;
     }
-
+    let open = model.switches.iter().filter(|(_, s)| s.open).count();
     println!(
-        "{} bus(es) from {} connectivity node(s); retain = {retain}",
-        net.buses.len(),
-        net.view.n_nodes()
-    );
-    let stamped = net.switch_branches();
-    let degenerate = gridoxide::switches::degenerate_switches(&net.view).len();
-    println!(
-        "{} switch(es) in the model, {} retained, {stamped_len} stamped as branches{}",
-        net.topology.switches.len(),
-        net.view.retained().len(),
-        if degenerate > 0 {
-            format!(" ({degenerate} degenerate — both ends already one bus)")
-        } else {
-            String::new()
-        },
-        stamped_len = stamped.len(),
+        "{} switches, {open} of them open, join {} nodes to {} buses",
+        model.switches.len(),
+        model.nodes.len(),
+        gridoxide::model::Topology::new(&model)
+            .map_err(|e| e.to_string())?
+            .kv
+            .len()
     );
 
-    let flows = if solve {
-        let mut ybus = build_ybus(net.buses.len(), &net.lines, &net.transformers);
-        stamp_shunts(&mut ybus, &net.shunts);
-        let report = gridoxide::run_power_flow_analysis_from_ybus(net.buses.clone(), ybus);
+    // By place in `Model::switches`. One whose nodes others join as well has no flow of its own.
+    let mut flows = vec![None; model.switches.len()];
+    if a.solve {
+        let all = model.switches.ids().iter().map(String::as_str).collect();
+        let network = BalancedNetwork::retaining(&model, &all).map_err(|e| e.to_string())?;
+        let solved = (network.solve(&model, Default::default())).map_err(|e| e.to_string())?;
         println!(
-            "\npower flow: {:?} in {} iteration(s)",
-            report.stats.status,
-            report.stats.iterations()
+            "power flow: {} in {} iteration(s)",
+            match solved.flow.converged {
+                true => "converged",
+                false => "did not converge",
+            },
+            solved.flow.iterations
         );
-        let v = gridoxide::branch_flow::bus_voltages(&report.buses);
-        Some(
-            stamped
-                .iter()
-                .map(|(s, _)| net.switch_flow(*s, &v).unwrap_or((0.0, 0.0)))
-                .collect::<Vec<_>>(),
-        )
-    } else {
-        None
-    };
+        let branches = branch_params(&network.lines, &solved.transformers);
+        let v = gridoxide::branch_flow::bus_voltages(&solved.buses);
+        for (flow, branch) in flows.iter_mut().zip(&network.switch_branch) {
+            *flow = branch.map(|k| terminal_flow(&branches[k], Terminal::From, &v));
+        }
+    }
 
-    println!();
     print!(
-        "{:<40} {:<28} {:>6} {:>6} {:>7} {:>7}",
-        "mrid", "kind", "bus", "bus", "state", "branch"
+        "\n{:<40} {:<40} {:<40} {:>6}",
+        "switch", "from", "to", "state"
     );
-    if flows.is_some() {
-        print!(" {:>12}", "P (MW)");
+    if a.solve {
+        print!(" {:>12} {:>12}", "P (MW)", "Q (MVAr)");
     }
     println!();
-    for (n, (switch, branch)) in stamped.iter().enumerate() {
-        let r = net
-            .view
-            .retained()
-            .iter()
-            .find(|r| r.switch == *switch)
-            .expect("stamped");
-        print!(
-            "{:<40} {:<28} {:>6} {:>6} {:>7} {:>7}",
-            net.switch_label(*switch),
-            net.switch_kind(*switch)
-                .map(|k| format!("{k:?}"))
-                .unwrap_or_default(),
-            r.buses[0].0,
-            r.buses[1].0,
-            if net.is_switch_open(*switch).unwrap_or(false) {
-                "open"
-            } else {
-                "closed"
-            },
-            branch,
-        );
-        if let Some(flows) = &flows {
-            print!(" {:>12.3}", flows[n].0 * 100.0);
+    for ((id, switch), flow) in model.switches.iter().zip(&flows) {
+        let state = if switch.open { "open" } else { "closed" };
+        print!("{id:<40} {:<40} {:<40} {state:>6}", switch.from, switch.to);
+        match flow {
+            Some((p, q)) => print!(" {:>12.3} {:>12.3}", p * model.base_mva, q * model.base_mva),
+            None if a.solve => print!(" {:>12} {:>12}", "-", "-"),
+            None => {}
         }
         println!();
     }
-
-    let _ = SwitchIdx(0);
     Ok(())
-}
-
-#[cfg(not(feature = "cgmes"))]
-fn run_switches(_: &args::SwitchesArgs) -> Result<(), String> {
-    Err("this build has no CGMES support; rebuild with `cargo build --features cgmes`".to_string())
 }
 
 /// `gridox cgmes-security <profiles>... --contingencies <co>...`

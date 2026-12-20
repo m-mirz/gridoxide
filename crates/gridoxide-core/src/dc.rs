@@ -35,8 +35,7 @@ pub enum DcBusRole {
     /// power flows OUT of this bus into the network (generation-like),
     /// negative means it's drawn FROM the network (load-like) — the
     /// opposite of CGMES's own SSH "load sign convention" on
-    /// `ACDCConverter.p`, so callers wiring in CGMES data negate it, exactly
-    /// as `cgmes.rs` already does for every AC injection.
+    /// `ACDCConverter.p`.
     FixedP { p_spec: f64 },
     /// Net current injection into the DC network held fixed
     /// (`pPccControl=dcCurrent`) — a row that's linear in the unknown
@@ -122,17 +121,6 @@ fn nodal_injections(g: &[Vec<f64>], buses: &[DcBus]) -> Vec<f64> {
     (0..buses.len())
         .map(|i| (0..buses.len()).map(|j| g[i][j] * buses[j].voltage).sum())
         .collect()
-}
-
-/// The net current injected into the network at each bus (`S[i]` above),
-/// computed from `buses`' current (typically post-solve) voltages — the
-/// per-bus DC current `Idc`, in the same units as `DcLine::r`/`DcBus::voltage`
-/// combine to produce (kA, given resistance in Ω and voltage in kV). Used by
-/// CGMES conversion to translate a solved DC bus's state back into a
-/// converter's own AC-side power via its loss curve.
-pub fn injected_currents(buses: &[DcBus], lines: &[DcLine]) -> Vec<f64> {
-    let (g, _) = build_conductance(buses, lines);
-    nodal_injections(&g, buses)
 }
 
 /// Solves a small resistive DC network for the unknown bus voltages, given

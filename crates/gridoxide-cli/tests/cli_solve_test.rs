@@ -282,7 +282,7 @@ fn area_interchange_without_areas_is_refused() {
 /// `--dispatch` attributes each voltage-controlled bus's reactive power to the
 /// individual machines holding it.
 ///
-/// The physics is gated in `cgmes_dispatch_test.rs` against RealGrid's own
+/// The physics is gated in `cgmes_sv_test.rs` against RealGrid's own
 /// published per-terminal solution; what is checked here is that the flag
 /// reaches it and that the shares it prints are self-consistent.
 #[test]
