@@ -7,10 +7,7 @@ use gridoxide::PowerFlowOptions;
 use gridoxide::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
 use gridoxide::cgmes::CgmesTopologyMode::NodeBreakerFromEq;
 use gridoxide::cgmes::model::to_model;
-use gridoxide::constrained::{ConstrainedSwitch, solve_constrained};
 use gridoxide::model::{BalancedNetwork, Model};
-use gridoxide::network::{build_ybus, stamp_shunts};
-use gridoxide::solver::SolveStatus;
 
 mod cgmes_common;
 use cgmes_common::conformity;
@@ -131,39 +128,4 @@ fn a_kept_switch_is_opened() {
         moved = moved.max((solved.flow.voltages.get(id).unwrap().angle - v.angle).abs());
     }
     assert!(moved > 1e-3, "{moved}");
-}
-
-/// Switches as exact equalities give what the stiff branches do, in as many iterations.
-#[test]
-fn constrained_switches_give_the_same_solution() {
-    for name in GRIDS {
-        let Some((_, model)) = grid(name) else {
-            return;
-        };
-        let network = all_kept(&model);
-        let stiff = network.solve(&model, Default::default()).unwrap();
-        // The switches are the last of the transformers.
-        let n = network.lines.len();
-        let mut of_switches: Vec<usize> = network.switch_branch.iter().flatten().copied().collect();
-        of_switches.sort();
-        let first = of_switches[0] - n;
-        assert_eq!(first + of_switches.len(), network.transformers.len());
-        let (transformers, switches) = network.transformers.split_at(first);
-        let switches: Vec<ConstrainedSwitch> = (switches.iter())
-            .map(|s| ConstrainedSwitch {
-                from: s.from,
-                to: s.to,
-                open: s.from_status == 0,
-            })
-            .collect();
-        let mut ybus = build_ybus(network.buses.len(), &network.lines, transformers);
-        stamp_shunts(&mut ybus, &network.shunts);
-        let mut buses = network.buses.clone();
-        let solution = solve_constrained(&mut buses, &ybus.finish(), &switches, 1e-6, 30);
-        assert_eq!(solution.stats.status, SolveStatus::Converged, "{name}");
-        for (exact, stiff) in buses.iter().zip(&stiff.buses) {
-            let apart = (exact.voltage_mag - stiff.voltage_mag).abs();
-            assert!(apart < 1e-3, "{name}: {apart}");
-        }
-    }
 }

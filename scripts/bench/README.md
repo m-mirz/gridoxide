@@ -920,17 +920,15 @@ case.
 
 ## 10. What retaining switches costs
 
-The AC unknown count under a [constrained](../../docs/src/cgmes/node_breaker.md#the-exact-alternative)
-formulation is roughly `2·buses + 2·retained` — two per non-slack bus, two per retained switch. As
-stiff branches they cost the buses alone.
+The AC unknown count is roughly two per bus, and a retained switch keeps the buses at its ends apart.
 
 | Config | None retained | All retained |
 |---|---|---|
-| MiniGrid | 13 buses, ~26 unknowns | 103 buses, 90 switches, ~386 |
-| SmallGrid | 167 buses, ~334 | 1,369 buses, 1,266 switches, ~5,270 |
-| Svedala | 228 buses, ~456 | 1,179 buses, 1,464 switches, ~5,286 |
+| MiniGrid | 13 buses, ~26 unknowns | 103 buses, 90 switches, ~206 |
+| SmallGrid | 167 buses, ~334 | 1,369 buses, 1,266 switches, ~2,738 |
+| Svedala | 228 buses, ~456 | 1,179 buses, 1,464 switches, ~2,358 |
 
-Retaining all is a ~16x blowup on SmallGrid, so none is the default, and a campaign should name the
+Retaining all is an 8x blowup on SmallGrid, so none is the default, and a campaign should name the
 switches it operates.
 
 The buses themselves are a partition of the nodes, so there is no tolerance in comparing them with the

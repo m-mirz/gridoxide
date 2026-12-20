@@ -82,18 +82,8 @@ An angle reference may be at a busbar's node and the machine that holds its volt
 closed switch between them. The machine's bus is the reference then, whether or not the switch stays a
 branch.
 
-### The exact alternative
-
-`constrained::solve_constrained` puts no admittance in the matrix at all. A closed switch's flow becomes
-an unknown and the physics becomes two exact equations, \\(θ_i = θ_j\\) and \\(V_i = V_j\\) — approach
-3 of [Ideal Switches and Zero-Impedance Branches](../powerflow/zero_impedance_branches.md). It takes
-the switches apart from the branches, as `ConstrainedSwitch`es.
-
-It is not the faster or the more robust of the two. It gives one
-thing a stiff branch cannot: an honest answer where the flow is genuinely undetermined. A loop of closed
-switches has a free parameter in it — the network does not decide how a bus coupler splits current
-with a parallel one — and `solution.indeterminate` names those switches instead of reporting the split
-that the chosen stiffness happens to produce.
+Where closed switches form a loop, the network does not decide how the current splits between them, as
+between a bus coupler and a parallel one. The flows reported there are what the equal reactances give.
 
 ## State estimation
 

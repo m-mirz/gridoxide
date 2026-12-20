@@ -9,7 +9,7 @@
 //! [`PersistentSolver::invalidate_admittances`](crate::solver::PersistentSolver::invalidate_admittances).
 //!
 //! The number of them does not harm the solution: `docs/src/cgmes/node_breaker.md` has real grids
-//! with every switch kept. [`constrained`](crate::constrained) is the exact alternative.
+//! with every switch kept.
 
 use num_complex::Complex;
 

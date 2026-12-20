@@ -68,8 +68,6 @@ mod cgmes_sv_test;
 #[cfg(feature = "cgmes")]
 #[path = "cgmes_switches_test.rs"]
 mod cgmes_switches_test;
-#[path = "constrained_switch_test.rs"]
-mod constrained_switch_test;
 #[path = "continuation_events_test.rs"]
 mod continuation_events_test;
 #[path = "continuation_test.rs"]
