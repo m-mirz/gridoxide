@@ -31,13 +31,13 @@ __all__ = [
 ]
 
 # CGMES input needs the `cgmes` feature, which the published wheels carry from the
-# release after 0.4.0. `hasattr(gridoxide, "security_analysis")` is the check.
+# release after 0.4.0. `hasattr(gridoxide, "read_contingencies")` is the check.
 try:
-    from ._gridoxide import SecurityAnalysis, security_analysis  # noqa: F401
+    from ._gridoxide import read_contingencies  # noqa: F401
 except ImportError:
     pass
 else:
-    __all__ += ["SecurityAnalysis", "security_analysis"]
+    __all__ += ["read_contingencies"]
 
 # The optimal power flow entry points need the `opf` feature compiled in, so
 # they are not present in every build. Exported when they are, absent when they

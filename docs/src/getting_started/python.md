@@ -343,9 +343,9 @@ python -m gridoxide.matpower case14.m case14.json    # also writes case14.opf.js
 
 ### Security analysis
 
-`gridoxide.security_analysis(profiles, co_files)` solves a model's base case and each contingency of its CO files,
-holds each terminal's current against its limits and writes a SAR: see
-[Security Analysis and the SAR](../cgmes/security_analysis.md).
+`Model.security_analysis` solves [a model](./model.md#security-analysis) and each contingency, and holds what flows
+against the limits. `gridoxide.read_contingencies` reads the contingencies from CGMES's CO files, and the result's
+`to_sar` writes a SAR: see [Security Analysis and the SAR](../cgmes/security_analysis.md).
 
 ## Backends available from Python
 

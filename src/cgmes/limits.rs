@@ -1,6 +1,9 @@
-//! What CGMES says a machine can produce and a node's voltage may be.
+//! What CGMES says a machine can produce, a branch carry and a node's voltage be.
+
+use std::collections::HashMap;
 
 use super::{CimDataset, Element, by_type, equipment_terminals, get};
+use crate::model::{Limit, TemporaryLimit};
 
 /// The active power a `SynchronousMachine` can produce, MW, or why that is not known. `share` is
 /// how many machines in service its `GeneratingUnit` has, whose range is theirs together.
@@ -106,6 +109,82 @@ fn curve_envelope(ds: &CimDataset, curve: &str) -> Option<(f64, f64)> {
         .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
 }
 
+/// A `CurrentLimit` at one terminal.
+pub(super) struct TerminalLimit<'a> {
+    pub mrid: &'a str,
+    pub terminal: &'a str,
+    /// Permanent or temporary, never a power.
+    pub kind: Limit,
+}
+
+/// Every `CurrentLimit` by mRID: its `value`, which the SSH gives, else its `normalValue`. One on an
+/// equipment is for all of its terminals. One of zero, which exports write for a limit they do not
+/// have, is none.
+///
+/// A limit is temporary if its type is a TATL or has an `acceptableDuration`, unless that type is a
+/// PATL or of infinite duration.
+pub(super) fn current_limits(ds: &CimDataset) -> Vec<TerminalLimit<'_>> {
+    let terminals_of = equipment_terminals(ds);
+    let mut mrids: Vec<&String> = by_type(ds, "CurrentLimit").iter().collect();
+    mrids.sort();
+    let mut found = Vec::new();
+    for mrid in mrids {
+        let Some(limit) = get(ds, mrid, "CurrentLimit") else {
+            continue;
+        };
+        let Some(amps) = limit
+            .get_f64("CurrentLimit.value")
+            .or(limit.get_f64("CurrentLimit.normalValue"))
+            .filter(|amps| *amps > 0.0)
+        else {
+            continue;
+        };
+        let of = limit
+            .get_ref("OperationalLimit.OperationalLimitType")
+            .and_then(|t| get(ds, t, "OperationalLimitType"));
+        let duration = of.and_then(|t| t.get_f64("OperationalLimitType.acceptableDuration"));
+        let is = |kind: &str| {
+            of.and_then(|t| t.get_ref("OperationalLimitType.kind"))
+                .is_some_and(|k| k.rsplit('.').next() == Some(kind))
+        };
+        let permanent = is("patl")
+            || of.and_then(|t| t.get_bool("OperationalLimitType.isInfiniteDuration")) == Some(true);
+        let kind = if !permanent && (is("tatl") || duration.is_some()) {
+            Limit::Temporary(TemporaryLimit { amps, duration })
+        } else {
+            Limit::Current(amps)
+        };
+        let set = limit
+            .get_ref("OperationalLimit.OperationalLimitSet")
+            .and_then(|s| get(ds, s, "OperationalLimitSet"));
+        found.extend(
+            set.map_or_else(Vec::new, |set| terminals_of_set(set, &terminals_of))
+                .into_iter()
+                .map(|terminal| TerminalLimit {
+                    mrid,
+                    terminal,
+                    kind,
+                }),
+        );
+    }
+    found
+}
+
+/// The terminals an `OperationalLimitSet` is for: the one it names, or all of its equipment.
+fn terminals_of_set<'a>(
+    set: &'a Element,
+    terminals_of: &HashMap<&str, Vec<&'a str>>,
+) -> Vec<&'a str> {
+    match set.get_ref("OperationalLimitSet.Terminal") {
+        Some(t) => vec![t],
+        None => set
+            .get_ref("OperationalLimitSet.Equipment")
+            .and_then(|e| terminals_of.get(e))
+            .cloned()
+            .unwrap_or_default(),
+    }
+}
+
 /// The tightest bounds found for one bus, kV.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Bounds {
@@ -164,14 +243,7 @@ pub(super) fn terminal_voltage_limits(ds: &CimDataset) -> Vec<(&str, Option<f64>
             (Some("operationalVoltageLimit") | None, Some("high")) => (None, Some(value)),
             _ => continue,
         };
-        let terminals = match set.get_ref("OperationalLimitSet.Terminal") {
-            Some(t) => vec![t],
-            None => set
-                .get_ref("OperationalLimitSet.Equipment")
-                .and_then(|e| terminals_of.get(e))
-                .cloned()
-                .unwrap_or_default(),
-        };
+        let terminals = terminals_of_set(set, &terminals_of);
         limits.extend(terminals.into_iter().map(|t| (t, low, high)));
     }
     limits

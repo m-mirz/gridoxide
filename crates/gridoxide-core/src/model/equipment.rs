@@ -111,7 +111,7 @@ pub struct Node {
     pub v_min: Option<f64>,
     pub v_max: Option<f64>,
     /// The angle held here, degrees, where this node is the angle reference. It is one while a
-    /// generator that holds its voltage is in service at it.
+    /// generator in service holds its voltage, or is at it and holds another node's.
     pub reference: Option<f64>,
     /// The [`Area`] it is in, by id. A node where areas meet may be in none.
     pub area: Option<String>,
@@ -170,6 +170,16 @@ pub struct ZeroSequence {
     pub b: f64,
 }
 
+/// A current above the permanent limit that a branch may carry for a while.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemporaryLimit {
+    /// A.
+    pub amps: f64,
+    /// Seconds. `None` where it is not said.
+    pub duration: Option<f64>,
+}
+
 /// A line or cable: a series impedance, with half of its shunt admittance at each end.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -196,6 +206,9 @@ pub struct Line {
     /// Current allowed at each end for good, A. Where `rating_mva` is given too, both hold.
     #[serde(default)]
     pub rating_a: [Option<f64>; 2],
+    /// What may flow at each end for a while.
+    #[serde(default)]
+    pub temporary_a: [Vec<TemporaryLimit>; 2],
     /// Limits on the angle at `from` less the one at `to`, degrees.
     pub angle_min: Option<f64>,
     pub angle_max: Option<f64>,
@@ -369,6 +382,9 @@ pub struct Transformer {
     /// Current allowed at each end for good, A. Where `rating_mva` is given too, both hold.
     #[serde(default)]
     pub rating_a: [Option<f64>; 2],
+    /// What may flow at each end for a while.
+    #[serde(default)]
+    pub temporary_a: [Vec<TemporaryLimit>; 2],
     /// Limits on the angle at `from` less the one at `to`, degrees.
     pub angle_min: Option<f64>,
     pub angle_max: Option<f64>,
@@ -414,6 +430,9 @@ pub struct Transformer3 {
     /// Current allowed at each winding for good, A.
     #[serde(default)]
     pub rating_a: [Option<f64>; 3],
+    /// What may flow at each end for a while.
+    #[serde(default)]
+    pub temporary_a: [Vec<TemporaryLimit>; 3],
 }
 
 fn constant_power() -> ZipKind {
@@ -523,6 +542,9 @@ pub struct Generator {
     pub voltage_node: Option<String>,
     pub p_min: Option<f64>,
     pub p_max: Option<f64>,
+    /// Whether it takes up a share of an imbalance, by its `p_max`.
+    #[serde(default = "yes")]
+    pub participates: bool,
     pub q_min: Option<f64>,
     pub q_max: Option<f64>,
     /// Cost per hour over the output in MW.

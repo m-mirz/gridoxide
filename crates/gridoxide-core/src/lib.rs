@@ -1,8 +1,8 @@
 //! gridoxide's solvers, without any file format.
 //!
 //! - The network model: [`types`], [`network`] (the Y-bus and island
-//!   classification), [`topology`], [`branch_flow`], [`jacobian`],
-//!   [`ratings`] and [`json`], gridoxide's own network document.
+//!   classification), [`topology`], [`branch_flow`], [`jacobian`]
+//!   and [`json`], gridoxide's own network document.
 //! - The grid as equipment, to load once, change and analyse: [`model`].
 //! - Power flow: [`run_power_flow`], Newton-Raphson ([`solver`]) with its
 //!   outer loops ([`outerloop`]) or one of the direct methods in [`linear`],
@@ -37,7 +37,6 @@ pub mod model;
 pub mod network;
 pub mod outerloop;
 pub mod qv;
-pub mod ratings;
 pub mod roots;
 pub mod scenario;
 pub mod se;

@@ -151,6 +151,7 @@ pub fn to_model(input: &PgmInput, frequency: f64) -> Result<Model, ModelError> {
                 generator_unit: false,
                 rating_mva: None,
                 rating_a: [None; 2],
+                temporary_a: Default::default(),
                 angle_min: None,
                 angle_max: None,
             },
@@ -470,5 +471,6 @@ fn three_winding(t: &PgmThreeWindingTransformer) -> Transformer3 {
             _ => None,
         },
         rating_a: [None; 3],
+        temporary_a: Default::default(),
     }
 }

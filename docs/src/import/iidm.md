@@ -33,7 +33,7 @@ has its name and how many there were.
   are taken, since the model has one pair.
 - **Areas** are those of the type `ControlArea`, with the voltage levels they list. The file states
   what an area imports (`interchangeTarget`), the model what it exports.
-- **Current limits** are the permanent ones, for each end.
+- **Current limits** are the permanent and the temporary ones, for each end.
 
 The angle reference is chosen, as the one a file may have is in an extension: the bus with the largest
 generation, of those where a generator holds the voltage. `notes` says which it is.
@@ -55,7 +55,6 @@ solved as one.
 
 - **HVDC**: `hvdcLine` and the converter stations, so what they transfer is missing.
 - **Extensions**, such as the slack and reference terminals.
-- **Temporary limits.**
 - **Shunt admittances that differ between the ends** of a line, other than above. Half of their sum is
   taken at each end, and `notes` has how many lines that was done for.
 

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use gridoxide::PowerFlowOptions;
 use gridoxide::iidm;
-use gridoxide::model::{Model, TapChanger, TapControl};
+use gridoxide::model::{Model, TapChanger, TapControl, TemporaryLimit};
 use gridoxide::types::Bus;
 
 mod openrao;
@@ -285,6 +285,17 @@ fn both_limit_spellings_are_read_for_each_end() {
     assert!(old.iter().flatten().any(Option::is_some));
     let new = ratings("network_with_dangling_lines.xiidm");
     assert!(new.iter().any(|[a, b]| a.is_some() != b.is_some()));
+}
+
+/// One without a duration is for what may flow without end.
+#[test]
+fn temporary_limits_keep_their_duration() {
+    let line = read("network_one_voltage_level.xiidm");
+    let line = line.lines.get("CJ").expect("a line");
+    assert_eq!(line.rating_a, [Some(931.0); 2]);
+    let limit = |amps, duration| TemporaryLimit { amps, duration };
+    let second = vec![limit(1640.0, None), limit(2000.0, Some(60.0))];
+    assert_eq!(line.temporary_a, [Vec::new(), second]);
 }
 
 #[test]

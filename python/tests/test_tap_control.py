@@ -19,7 +19,7 @@ CONFIGS = Path(__file__).resolve().parent.parent.parent / "tests/data/CGMES-Test
 
 
 def profiles(name):
-    if not hasattr(gridoxide, "security_analysis"):
+    if not hasattr(gridoxide, "read_contingencies"):
         pytest.skip("built without the cgmes feature")
     directory = CONFIGS / name
     if not directory.exists():

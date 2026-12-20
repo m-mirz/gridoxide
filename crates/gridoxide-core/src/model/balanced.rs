@@ -1,19 +1,21 @@
 //! A model as the network of a balanced analysis: one equivalent phase, in per unit.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use num_complex::Complex;
 
 use super::topology::{Branches, LegOf, PuLine, Topology, grid_impedance};
 use super::{
-    ConverterFlow, DcGrid, Ends, Flow, Generator, Model, ModelError, PowerFlow, Table, TapControl,
-    TapResult, Voltage,
+    ConverterFlow, DcGrid, Ends, Flow, Generator, ImbalanceSharing, Model, ModelError, PowerFlow,
+    Table, TapControl, TapResult, Voltage,
 };
 use crate::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
 use crate::network::{ShuntAdm, build_ybus, without_supply};
 use crate::network::{effective_injection, half_open_branch_shunt};
 use crate::network::{power_injections, stamp_shunts};
-use crate::outerloop::{AreaDefinition, AreaInterchange, RegulationMode, TapRegulation};
+use crate::outerloop::{
+    AreaDefinition, AreaInterchange, RegulationMode, SlackDistribution, TapRegulation,
+};
 use crate::solver::{IslandStatus, SolveStatus};
 use crate::switches::switch_admittance;
 use crate::types::{
@@ -219,6 +221,14 @@ impl BalancedNetwork {
         }
         let mut held: Vec<Option<Held>> = (0..topology.kv.len()).map(|_| None).collect();
         let mut machines = Vec::new();
+        let mut fixed_by_grid = HashSet::new();
+        for (id, grid) in model.external_grids.iter() {
+            if grid.in_service && grid_impedance(id, grid, base)?.is_none() {
+                fixed_by_grid.extend(topology.bus(model, "external grid", id, &grid.node)?);
+            }
+        }
+        // By bus, what a generator there that holds the voltage of another one starts with.
+        let mut holds_elsewhere: HashMap<usize, f64> = HashMap::new();
         for (id, g) in model.generators.iter() {
             let at = topology.bus(model, "generator", id, &g.node)?;
             let s = Complex::new(g.p.total(), g.q.total()) / base;
@@ -246,7 +256,17 @@ impl BalancedNetwork {
                 ));
                 continue;
             };
+            if bus != at && fixed_by_grid.contains(&at) {
+                notes.push(format!(
+                    "generator \"{id}\" is to hold the voltage of node \"{holds}\", but an external \
+                     grid fixes that of its own: it feeds in its stated reactive power"
+                ));
+                continue;
+            }
             let voltage = kv / topology.kv[bus];
+            if bus != at {
+                holds_elsewhere.entry(at).or_insert(voltage);
+            }
             let (q_min, q_max) = (
                 g.q_min.map_or(f64::NEG_INFINITY, |q| q / base),
                 g.q_max.map_or(f64::INFINITY, |q| q / base),
@@ -361,12 +381,15 @@ impl BalancedNetwork {
             let (Some(angle), &Some(at)) = (node.reference, at) else {
                 continue;
             };
-            if generates(at) {
-                buses[at].bus_type = BusType::Slack;
-                buses[at].voltage_ang = angle.to_radians();
-            } else {
-                unheld.push(id);
+            if !generates(at) {
+                let Some(voltage) = holds_elsewhere.get(&at) else {
+                    unheld.push(id);
+                    continue;
+                };
+                buses[at].voltage_mag = *voltage;
             }
+            buses[at].bus_type = BusType::Slack;
+            buses[at].voltage_ang = angle.to_radians();
         }
 
         let (mut lines, mut line_ends) = (Vec::new(), vec![[None; 2]; model.lines.len()]);
@@ -713,6 +736,34 @@ impl BalancedNetwork {
         q
     }
 
+    /// [`Model::slack_distribution`].
+    pub(super) fn slack_distribution(
+        &self,
+        model: &Model,
+        sharing: ImbalanceSharing,
+    ) -> Result<Option<SlackDistribution>, ModelError> {
+        match sharing {
+            ImbalanceSharing::Reference => Ok(None),
+            ImbalanceSharing::Equal => Ok(Some(SlackDistribution::uniform(&self.buses))),
+            ImbalanceSharing::Capability => {
+                let mut weights = vec![0.0; self.buses.len()];
+                for (id, g) in model.generators.iter() {
+                    let at = self.topology.bus(model, "generator", id, &g.node)?;
+                    if let Some(at) = at.filter(|_| g.in_service) {
+                        weights[at] += capability(g);
+                    }
+                }
+                if weights.iter().all(|w| *w == 0.0) {
+                    return Err(ModelError::Missing {
+                        what: "sharing the imbalance by capability needs p_max, which is",
+                        elements: vec!["every generator in service that participates".into()],
+                    });
+                }
+                Ok(Some(SlackDistribution::from_weights(weights)))
+            }
+        }
+    }
+
     /// [`Model::area_interchange`].
     pub(super) fn area_definition(&self, model: &Model) -> Result<AreaDefinition, ModelError> {
         let base = model.base_mva;
@@ -768,15 +819,20 @@ impl BalancedNetwork {
     }
 
     /// What each generator feeds in beyond its set-point, per unit, after an outer loop moved
-    /// the buses' active power by `shift`: by output, or alike where none has any. What a bus
-    /// without one has is left in `shift`.
-    fn shared(&self, model: &Model, shift: &mut [f64]) -> Result<Vec<f64>, ModelError> {
+    /// the buses' active power by `shift`: by their `weight`, or alike where none has any. What a
+    /// bus without one has is left in `shift`.
+    fn shared(
+        &self,
+        model: &Model,
+        shift: &mut [f64],
+        weight: impl Fn(&Generator) -> f64,
+    ) -> Result<Vec<f64>, ModelError> {
         let mut extra = vec![0.0; model.generators.len()];
         let mut at_bus: Vec<Vec<(usize, f64)>> = vec![Vec::new(); shift.len()];
         for (k, (id, g)) in model.generators.iter().enumerate() {
             let at = self.topology.bus(model, "generator", id, &g.node)?;
             if let Some(at) = at.filter(|&at| g.in_service && shift[at] != 0.0) {
-                at_bus[at].push((k, if dispatched(g) { g.p.total() } else { 0.0 }));
+                at_bus[at].push((k, weight(g)));
             }
         }
         for (shift, generators) in shift.iter_mut().zip(at_bus) {
@@ -887,7 +943,12 @@ impl BalancedNetwork {
         });
         let moved_by = outer_shift.filter(|s| s.len() == buses.len());
         let mut left = moved_by.cloned().unwrap_or(vec![0.0; buses.len()]);
-        let extra = self.shared(model, &mut left)?;
+        let by_area = outer.is_some_and(|o| o.area.is_some());
+        let extra = self.shared(model, &mut left, |g| match by_area {
+            true if dispatched(g) => g.p.total(),
+            true => 0.0,
+            false => capability(g),
+        })?;
         let rest: Vec<Complex<f64>> = self
             .buses
             .iter()
@@ -1113,6 +1174,14 @@ impl BalancedNetwork {
 /// Whether an area may move a generator: one that feeds in a set power.
 fn dispatched(g: &Generator) -> bool {
     g.in_service && g.kind == ZipKind::ConstPower && g.p.total() > 0.0
+}
+
+/// How much a generator can be asked for, MW.
+fn capability(g: &Generator) -> f64 {
+    let p_max = g
+        .p_max
+        .filter(|p| g.participates && *p > 0.0 && p.is_finite());
+    p_max.unwrap_or(0.0)
 }
 
 pub(super) fn ends_of<E, T: Copy, const N: usize>(

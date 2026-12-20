@@ -61,8 +61,8 @@ m.loads[by_name["Load A"]].p = 250
 ```
 
 - **Limits** of machines come from their `GeneratingUnit`s and capability curves, those of nodes from
-  their `VoltageLimit`s or voltage levels, and those of branches from their permanent
-  `CurrentLimit`s. Temporary ones are not read.
+  their `VoltageLimit`s or voltage levels, and those of branches from their
+  `CurrentLimit`s, the permanent and the temporary ones.
 - **Costs** and angle limits come from a [`.gridox.json` file](../cgmes/gridox_json.md) in the
   directory, as CGMES has no place for them.
 
@@ -100,8 +100,8 @@ nominal voltage is taken to be at 1 kV, so its voltages read as per unit.
 - **Nodes joined by lines** are solved on one voltage base, also where their nominal voltages differ,
   as 380 and 400 kV do at a border: a line has no ratio, so 1.0 per unit has to be the same kV at both
   its ends. Results are per unit of each node's own nominal voltage.
-- **The angle reference** is a node whose `reference` has an angle, while a generator there holds its
-  voltage, or an external grid.
+- **The angle reference** is a node whose `reference` has an angle, while a generator there holds a
+  voltage, its own or another node's, or an external grid.
 - **An external grid** is a fixed voltage behind the impedance its `short_circuit_mva` gives, or at
   the node itself if that is `None`.
 - **Lists and dicts** read from an element cannot be changed in place. Set the field as a whole:
@@ -265,6 +265,30 @@ names what was taken where data is missing, and `corrections` has the standard's
 `method="sources"` has every external grid behind its own voltage instead, with line charging and shunts,
 as power-grid-model does. It takes a list of faults that are there at the same time. Machines feed
 nothing. See [The Short-Circuit Problem](../short_circuit/index.md) for both.
+
+## Security analysis
+
+`m.security_analysis()` solves the grid as it is and after each contingency, and holds what flows
+against the limits of the branches: `rating_a` at each end, `temporary_a` and `rating_mva`.
+
+```python
+m.lines["line 4"].rating_a = [600, 600]
+m.lines["line 4"].temporary_a = [[{"amps": 750, "duration": 900}], []]      # 750 A for 15 minutes
+
+a = m.security_analysis()                               # each branch out in turn
+a = m.security_analysis({"both": ["line 4", "gen 2"]})  # or what goes out together
+a.violations        # [{"contingency": "both", "branch": "line 7", "end": 0, "percent": 112.4, ...}]
+a.worst_flows       # by (branch, end), the highest flow after any contingency
+a.stalled           # the contingencies whose power flow did not converge
+```
+
+An outage of a generator leaves the others to make up for it. `sharing` says how: by their `p_max`
+(`"capability"`), by what is at the angle reference (`"reference"`), or by every bus where a generator
+holds a voltage alike (`"equal"`). One whose `participates` is `False` takes no share by capability.
+Limits do not stop a share, and `past_limits` has the generators that went past theirs. If the
+contingency takes the angle reference away, the largest generator left there that holds a voltage
+becomes it. See [Security Analysis and the SAR](../cgmes/security_analysis.md) for CGMES's
+contingencies and results.
 
 ## Optimal power flow
 

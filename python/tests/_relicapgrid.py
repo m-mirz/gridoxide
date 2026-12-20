@@ -11,7 +11,7 @@ import pytest
 import gridoxide
 
 cimoxide = pytest.importorskip("cimoxide")
-if not hasattr(gridoxide, "security_analysis"):
+if not hasattr(gridoxide, "read_contingencies"):
     pytest.skip("built without the cgmes feature", allow_module_level=True)
 
 ROOT = Path(__file__).resolve().parents[2] / "tests/data/relicapgrid/Instance"

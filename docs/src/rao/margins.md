@@ -25,8 +25,7 @@ P_{pu} \;=\; \frac{\sqrt{3}\; U_{rated}\; I}{S_{base}}, \qquad\qquad
 I \;=\; \frac{P_{MW}\cdot 10^{6}}{\sqrt{3}\; U}
 \\]
 
-with \\(U\\) line-to-line, in volts. `ratings::current_to_power_pu` exists as a named function purely
-so that \\(\sqrt{3}\\) has one home.
+with \\(U\\) line-to-line, in volts.
 
 `percentImax` is a fraction and **not** a percentage, despite the name — `1.0` means 100%, as the
 reference's own `ThresholdAdder` javadoc states. Reading it as a percentage makes every such

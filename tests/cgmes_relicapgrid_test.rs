@@ -3,12 +3,20 @@
 //! the submodule. What each case's data contains, and which of them agree with their
 //! SV, is pinned case by case in cimoxide's `scripts/relicapgrid/test_power_flow.py`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use gridoxide::PowerFlowOptions;
+use gridoxide::cgmes::CgmesTopologyMode::{self, BusBranchFromTp, NodeBreakerFromEq};
+use gridoxide::cgmes::model::to_model;
+use gridoxide::cgmes::security::{SarHeader, read_contingencies, to_sar};
 use gridoxide::cgmes::{
     CimDataset, cgmes_resolve_dc_converters, cgmes_to_buses_and_branches, cgmes_to_network,
     cgmes_topological_node_bus_index, load_profiles,
+};
+use gridoxide::model::{
+    BranchEnd, Curative, EndFlow, ImbalanceSharing, Model, SecurityAnalysis, SecurityOptions,
+    Table, Violation,
 };
 use gridoxide::network::{build_ybus, connected_components, stamp_shunts};
 use gridoxide::run_power_flow_analysis_from_ybus;
@@ -132,173 +140,81 @@ fn merged_igms_hold_one_reference_per_component() {
     );
 }
 
-/// `security_analysis::solve`, the base case as the analysis solves it, is the plain solve
-/// when the reference takes the imbalance, and says what sharing it does instead.
-#[test]
-fn the_analysis_solves_its_base_case_as_the_importer_does() {
-    use gridoxide::security_analysis::{ImbalanceSharing, SecurityOptions, solve as solve_state};
-    let Some(root) = instance() else { return };
-    let ds = decode(&files(&root, &["Belgovia"]));
-    let (plain, _) = solve(&ds);
-    let options = SecurityOptions {
-        sharing: ImbalanceSharing::Reference,
-        ..Default::default()
-    };
-    let state = solve_state(&ds, &options).expect("a state");
-    assert!(state.converged());
-    assert!(state.shift_mw.is_empty());
-    for (a, b) in plain.iter().zip(&state.buses) {
-        assert!((a.voltage_mag - b.voltage_mag).abs() < 1e-9);
-        assert!((a.voltage_ang - b.voltage_ang).abs() < 1e-9);
-    }
-    assert_eq!(
-        state.bus_of,
-        cgmes_topological_node_bus_index(&ds).expect("index")
-    );
-    assert!(!state.flows.is_empty());
-
-    let shared = solve_state(&ds, &SecurityOptions::default()).expect("a state");
-    assert!(shared.converged());
-    assert_eq!(shared.shift_mw.len(), shared.buses.len());
-    assert!(shared.shift_mw.iter().any(|mw| *mw != 0.0));
+fn model(ds: &CimDataset, mode: CgmesTopologyMode) -> Model {
+    to_model(ds, mode).expect("a model")
 }
 
-/// The base case solved, the reference taking the imbalance, from the TP or from the switches.
-fn state_in(
-    ds: &CimDataset,
-    topology: gridoxide::cgmes::CgmesTopologyMode,
-) -> gridoxide::security_analysis::State {
-    use gridoxide::security_analysis::{ImbalanceSharing, SecurityOptions, solve};
-    let options = SecurityOptions {
-        sharing: ImbalanceSharing::Reference,
-        topology,
-        ..Default::default()
-    };
-    solve(ds, &options).expect("a state")
+/// What its branches carry, the reference taking the imbalance.
+fn flows(model: &Model) -> BTreeMap<BranchEnd, EndFlow> {
+    let result = model.power_flow(PowerFlowOptions::default()).expect("data");
+    assert!(result.converged);
+    result.end_flows(model)
 }
 
-/// The largest difference in voltage, p.u., between two states at the `TopologicalNode`s both
-/// solved.
-fn largest_difference(
-    a: &gridoxide::security_analysis::State,
-    b: &gridoxide::security_analysis::State,
-) -> f64 {
-    let mut most = 0f64;
-    for (node, &i) in &a.bus_of {
-        if let Some(&j) = b.bus_of.get(node)
-            && a.buses[i].voltage_mag > 0.0
-            && b.buses[j].voltage_mag > 0.0
-        {
-            most = most.max((a.buses[i].voltage_mag - b.buses[j].voltage_mag).abs());
-        }
-    }
-    most
+/// The largest difference in MVA.
+fn largest_difference(a: &BTreeMap<BranchEnd, EndFlow>, b: &BTreeMap<BranchEnd, EndFlow>) -> f64 {
+    assert!(!a.is_empty() && a.keys().eq(b.keys()));
+    (a.iter().map(|(at, f)| (f.p - b[at].p).hypot(f.q - b[at].q))).fold(0.0, f64::max)
 }
 
 /// The buses from the switches as the SSH sets them are those of the TP wherever the two
-/// agree, and so is the answer: a boundary point, in no voltage level, takes its
-/// `TopologicalNode`'s nominal voltage, as the TP path does.
+/// agree, and so is the answer.
 #[test]
 fn the_switches_give_what_the_tp_gives_where_they_agree() {
-    use gridoxide::cgmes::CgmesTopologyMode::{BusBranchFromTp, NodeBreakerFromEq};
     let Some(root) = instance() else { return };
     for area in ["Belgovia", "Britheim", "Galia", "Svedala"] {
         let ds = decode(&files(&root, &[area]));
-        let (tp, switches) = (
-            state_in(&ds, BusBranchFromTp),
-            state_in(&ds, NodeBreakerFromEq),
-        );
-        assert!(tp.converged() && switches.converged(), "{area}");
-        assert!(
-            largest_difference(&tp, &switches) < 1e-6,
-            "{area}: {}",
-            largest_difference(&tp, &switches)
-        );
-        assert!(
-            !switches.flows.is_empty(),
-            "{area}: terminal flows from the switches"
-        );
+        let [tp, switches] =
+            [BusBranchFromTp, NodeBreakerFromEq].map(|mode| flows(&model(&ds, mode)));
+        let most = largest_difference(&tp, &switches);
+        assert!(most < 1e-3, "{area}: {most} MVA");
     }
 }
 
-/// The SSH opening a breaker splits a bus from the switches, and the answer follows; the TP,
-/// written for the switches as they were, does not see it.
+/// Opening a breaker splits a bus, and the answer follows.
 #[test]
-fn a_breaker_opened_in_the_data_changes_the_network_from_the_switches_only() {
-    use gridoxide::cgmes::CgmesTopologyMode::{BusBranchFromTp, NodeBreakerFromEq};
+fn an_opened_breaker_changes_the_network_from_the_switches() {
     let Some(root) = instance() else { return };
-    let mut ds = decode(&files(&root, &["Svedala"]));
-    let before = state_in(&ds, NodeBreakerFromEq);
-    let tp_before = state_in(&ds, BusBranchFromTp);
-    let topology = gridoxide::cgmes::cgmes_node_breaker_topology(&ds).expect("switches");
-    let mut breakers: Vec<&String> = topology
-        .topology
-        .switches
-        .iter()
-        .zip(&topology.switch_mrids)
-        .filter(|(s, _)| {
-            s.kind == gridoxide::topology::model::SwitchKind::Breaker && !s.open && s.in_service
-        })
-        .map(|(_, m)| m)
-        .collect();
-    breakers.sort();
-    let set = |ds: &mut CimDataset, breaker: &str, open: bool| {
-        let ssh = format!(
-            r##"<rdf:RDF xmlns:cim="http://iec.ch/TC57/CIM100#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><cim:Breaker rdf:about="#{breaker}"><cim:Switch.open>{open}</cim:Switch.open></cim:Breaker></rdf:RDF>"##
-        );
-        ds.merge(CimDataset::decode_str(&ssh).expect("an SSH"));
-    };
-    let mut split = 0;
-    for breaker in breakers.iter().take(10) {
-        set(&mut ds, breaker, true);
-        let after = state_in(&ds, NodeBreakerFromEq);
-        let tp_after = state_in(&ds, BusBranchFromTp);
-        set(&mut ds, breaker, false);
-        assert!(after.converged(), "{breaker}");
-        assert_eq!(
-            largest_difference(&tp_before, &tp_after),
-            0.0,
-            "{breaker}: the TP moved"
-        );
-        if after.buses.len() > before.buses.len() {
-            split += 1;
-            assert!(
-                largest_difference(&before, &after) > 0.0
-                    || after.islands.len() > before.islands.len(),
-                "{breaker}"
-            );
-        }
+    let mut model = model(&decode(&files(&root, &["Svedala"])), NodeBreakerFromEq);
+    let before = flows(&model);
+    let buses = model.balanced().unwrap().buses.len();
+    let closed = model.switches.iter().filter(|(_, s)| !s.open);
+    let mut closed: Vec<String> = closed.map(|(id, _)| id.to_string()).collect();
+    closed.sort();
+    let (mut split, mut moved) = (0, 0);
+    for id in closed.iter().take(20) {
+        model.switches.get_mut(id).unwrap().open = true;
+        split += usize::from(model.balanced().unwrap().buses.len() > buses);
+        moved += usize::from(largest_difference(&before, &flows(&model)) > 1.0);
+        model.switches.get_mut(id).unwrap().open = false;
     }
-    assert!(split >= 5, "{split} of 10 breakers split a bus");
-    // Closed again, it is the network it was.
-    assert_eq!(
-        largest_difference(&before, &state_in(&ds, NodeBreakerFromEq)),
-        0.0
+    assert!(
+        split >= 10 && moved >= 5,
+        "{split} split a bus, {moved} moved a flow"
     );
+    assert_eq!(largest_difference(&before, &flows(&model)), 0.0);
 }
 
 /// Espheim's TP leaves 34 connected terminals of its 10.5 kV busbar on no `TopologicalNode`
-/// (see `equipment_the_topology_leaves_out_stays_off_the_network`); its switches connect them,
-/// and with them two of the TP's components, each with its angle reference.
+/// (see `equipment_the_topology_leaves_out_stays_off_the_network`). Its switches connect them, and
+/// with them two of the TP's components, each with its angle reference: one is kept.
 #[test]
-fn where_the_tp_and_the_switches_disagree_two_references_meet() {
-    use gridoxide::cgmes::CgmesTopologyMode::{BusBranchFromTp, NodeBreakerFromEq};
+fn where_the_switches_join_two_references_one_is_kept() {
     let Some(root) = instance() else { return };
     let ds = decode(&files(&root, &["Espheim"]));
-    let tp = state_in(&ds, BusBranchFromTp);
-    let switches = state_in(&ds, NodeBreakerFromEq);
-    let count = |s: &gridoxide::security_analysis::State, status: IslandStatus| {
-        s.islands.iter().filter(|i| i.status == status).count()
+    let carrying = |mode| {
+        let flows = flows(&model(&ds, mode));
+        flows.values().filter(|f| f.amps > 0.0).count()
     };
-    assert_eq!(count(&tp, IslandStatus::AmbiguousReferenceBus), 0);
-    assert_eq!(count(&switches, IslandStatus::AmbiguousReferenceBus), 1);
+    let tp = carrying(BusBranchFromTp);
+    assert!(tp > 350 && carrying(NodeBreakerFromEq) >= tp, "{tp}");
 }
 
 /// A load out of service is taken out from the switches as from the TP: each contingency of
 /// Svedala's CO gives the same violations either way where its loads are concerned.
 #[test]
 fn equipment_out_of_service_conducts_nothing_from_the_switches_either() {
-    use gridoxide::cgmes::{CgmesTopologyMode, cgmes_to_network_with, out_of_service};
+    use gridoxide::cgmes::{cgmes_to_network_with, out_of_service};
     let Some(root) = instance() else { return };
     let mut grid = decode(&files(&root, &["Svedala"]));
     let load = grid
@@ -336,167 +252,71 @@ fn equipment_out_of_service_conducts_nothing_from_the_switches_either() {
     }
 }
 
-/// Curative actions after a contingency: a breaker an action leaves as it is gives the
-/// contingency's own violations, now after the action, each with a RemedialActionApplied in the
-/// SAR; a change the object has no field for is said so and not made.
+/// Curative actions after a contingency: one that changes nothing gives the contingency's own
+/// violations again, each with a RemedialActionApplied in the SAR, and stopping the largest machine
+/// others.
 #[test]
 fn curative_actions_are_solved_after_their_contingency_and_named_in_the_sar() {
-    use gridoxide::cgmes::CgmesTopologyMode;
-    use gridoxide::security_analysis::{
-        Change, Curative, ImbalanceSharing, SarHeader, SecurityOptions, run, run_with_curative,
-    };
     let Some(root) = instance() else { return };
-    let mut grid = decode(&files(&root, &["Svedala"]));
-    let co: Vec<PathBuf> = std::fs::read_dir(root.join("Svedala/NetworkCode/cimxml"))
-        .expect("Svedala's network codes")
-        .map(|f| f.expect("an entry").path())
-        .filter(|p| {
-            p.file_name()
-                .is_some_and(|n| n.to_string_lossy() == "Svedala_CO.xml")
-        })
-        .collect();
-    let contingencies = decode(&co);
+    let grid = decode(&files(&root, &["Svedala"]));
+    let co = decode(&[root.join("Svedala/NetworkCode/cimxml/Svedala_CO.xml")]);
+    let contingencies = read_contingencies(&co).expect("all outOfService");
+    let model = model(&grid, NodeBreakerFromEq);
     let options = SecurityOptions {
         sharing: ImbalanceSharing::Reference,
-        topology: CgmesTopologyMode::NodeBreakerFromEq,
         ..Default::default()
     };
-    let plain = run(&mut grid, &contingencies, &options).expect("an analysis");
-    // A contingency with violations, and a breaker closed in the grid.
-    let violated = plain
-        .violations
-        .iter()
+    let run = |curative: &Table<Curative>| {
+        model
+            .security_analysis(&contingencies, curative, options)
+            .expect("an analysis")
+    };
+    let plain = run(&Table::default());
+    let violated = (plain.violations.iter())
         .find_map(|v| v.contingency.clone())
         .expect("a contingency violating a limit");
-    let topology = gridoxide::cgmes::cgmes_node_breaker_topology(&grid).expect("switches");
-    let breaker = topology
-        .topology
-        .switches
-        .iter()
-        .zip(&topology.switch_mrids)
-        .find(|(s, _)| {
-            s.kind == gridoxide::topology::model::SwitchKind::Breaker && !s.open && s.in_service
-        })
-        .map(|(_, m)| m.clone())
-        .expect("a closed breaker");
-    let action = "_a-curative-action".to_string();
-    let curative = HashMap::from([(
-        violated.clone(),
-        vec![Curative {
-            action: action.clone(),
-            changes: vec![
-                Change {
-                    object: breaker.clone(),
-                    property: "Switch.open".into(),
-                    value: "false".into(),
-                },
-                Change {
-                    object: breaker.clone(),
-                    property: "ACLineSegment.r".into(),
-                    value: "1".into(),
-                },
-            ],
-        }],
-    )]);
-    let with =
-        run_with_curative(&mut grid, &contingencies, &curative, &options).expect("an analysis");
-    assert_eq!(with.solved, plain.solved);
-    assert_eq!(with.curative_solved, 1);
-    assert!(with.curative_stalled.is_empty());
-    assert_eq!(with.not_applied.len(), 1, "{:?}", with.not_applied);
-    let of = |a: &gridoxide::security_analysis::SecurityAnalysis,
-              applied: bool|
-     -> Vec<(String, String, String)> {
-        a.violations
-            .iter()
-            .filter(|v| {
-                v.contingency.as_deref() == Some(violated.as_str())
-                    && v.applied.is_empty() != applied
-            })
-            .map(|v| {
-                (
-                    v.terminal.clone(),
-                    v.limit.mrid.clone(),
-                    format!("{:.3}", v.flow.amps),
-                )
-            })
+    let after = |model: Model| {
+        let mut curative = Table::default();
+        let actions = vec!["_a-curative-action".to_string()];
+        curative.insert(violated.as_str(), Curative { actions, model });
+        run(&curative)
+    };
+    let of = |a: &SecurityAnalysis, applied: bool| -> Vec<(BranchEnd, f64)> {
+        (a.violations.iter())
+            .filter(|v| v.contingency.as_ref() == Some(&violated))
+            .filter(|v| v.applied.is_empty() != applied)
+            .map(|v| (v.at.clone(), v.flow.amps))
             .collect()
     };
-    assert_eq!(
-        of(&with, true),
-        of(&plain, false),
-        "the same state, after the action"
-    );
-    assert_eq!(of(&with, false), of(&plain, false));
-    assert!(
-        with.violations
-            .iter()
-            .filter(|v| !v.applied.is_empty())
-            .all(|v| v.applied == [action.clone()])
-    );
-    // The grid is as it was.
-    assert_eq!(grid.entries[&breaker].get_str("Switch.open"), Some("false"));
+    let same = after(model.clone());
+    assert_eq!((same.solved, same.curative_solved), (plain.solved, 1));
+    assert_eq!(of(&same, true), of(&plain, false));
+    assert_eq!(of(&same, false), of(&plain, false));
 
-    // The largest machine stopped: the state after differs, and the grid is as it was.
-    let machine = grid.by_type["SynchronousMachine"]
-        .iter()
-        .max_by(|a, b| {
-            let p = |m: &String| {
-                grid.entries[m]
-                    .get_f64("RotatingMachine.p")
-                    .unwrap_or(0.0)
-                    .abs()
-            };
-            p(a).total_cmp(&p(b))
-        })
-        .expect("a machine")
-        .clone();
-    let p = grid.entries[&machine]
-        .get_str("RotatingMachine.p")
-        .map(str::to_string);
-    let stop = HashMap::from([(
-        violated.clone(),
-        vec![Curative {
-            action: action.clone(),
-            changes: vec![Change {
-                object: machine.clone(),
-                property: "RotatingMachine.p".into(),
-                value: "0".into(),
-            }],
-        }],
-    )]);
-    let stopped =
-        run_with_curative(&mut grid, &contingencies, &stop, &options).expect("an analysis");
+    let mut stopped = model.clone();
+    let largest = (model.generators.iter())
+        .max_by(|a, b| a.1.p.total().total_cmp(&b.1.p.total()))
+        .map(|(id, _)| id)
+        .expect("a machine");
+    stopped.generators.get_mut(largest).unwrap().p = 0.0.into();
+    let stopped = after(stopped);
     assert_eq!(stopped.curative_solved + stopped.curative_stalled.len(), 1);
     if stopped.curative_solved == 1 {
-        assert_ne!(
-            of(&stopped, true),
-            of(&plain, false),
-            "stopping the machine changes the flows"
-        );
+        assert_ne!(of(&stopped, true), of(&plain, false));
     }
-    assert_eq!(
-        grid.entries[&machine]
-            .get_str("RotatingMachine.p")
-            .map(str::to_string),
-        p
-    );
-    let sar = with
-        .to_sar(&SarHeader {
-            title: "t".into(),
-            description: "d".into(),
-            publisher: "https://example.org/p".into(),
-            is_version_of: "https://example.org/m".into(),
-            rights_holder: "r".into(),
-            generated_at: "2026-11-13T00:00:00Z".into(),
-        })
-        .expect("a SAR");
-    let applied = CimDataset::decode_str(&sar).expect("it decodes");
-    let found = applied
-        .by_type
-        .get("nc:RemedialActionApplied")
-        .map_or(0, Vec::len);
-    assert_eq!(found, of(&with, true).len());
+
+    let header = SarHeader {
+        title: "t".into(),
+        description: "d".into(),
+        publisher: "https://example.org/p".into(),
+        is_version_of: "https://example.org/m".into(),
+        rights_holder: "r".into(),
+        generated_at: "2026-11-13T00:00:00Z".into(),
+    };
+    let sar = to_sar(&same, &grid, &co, &header).expect("a SAR");
+    let sar = CimDataset::decode_str(&sar).expect("it decodes");
+    let found = (sar.by_type.get("nc:RemedialActionApplied")).map_or(0, Vec::len);
+    assert_eq!(found, of(&same, true).len());
 }
 
 /// One injection facing an IGM not loaded still stands in for it.
@@ -629,55 +449,46 @@ fn co_files(root: &Path) -> Vec<PathBuf> {
 }
 
 /// ReliCapGrid's whole security analysis, by who takes the imbalance. BO-TR2_3, behind the CGM's
-/// one reference, is what that choice moves most.
+/// one reference, is what that choice moves most. Two contingencies are of what the model does not have: two busbar
+/// sections, and a transformer the TP has on no node.
 #[test]
 fn security_analysis_of_the_cgm() {
-    use gridoxide::security_analysis::{
-        ImbalanceSharing, SecurityOptions, read_contingencies, run,
-    };
-
     let Some(root) = instance() else { return };
-    let mut grid = decode(&cgm(&root));
-    let contingencies = decode(&co_files(&root));
-    assert_eq!(
-        read_contingencies(&contingencies)
-            .expect("all outOfService")
-            .len(),
-        325
-    );
+    let model = model(&decode(&cgm(&root)), BusBranchFromTp);
+    let contingencies = read_contingencies(&decode(&co_files(&root))).expect("all outOfService");
+    assert_eq!(contingencies.len(), 325);
     for (sharing, solved, stalled, base, after) in [
-        (ImbalanceSharing::Capability, 303, 22, 13, 3984),
-        (ImbalanceSharing::Reference, 312, 13, 17, 5228),
-        (ImbalanceSharing::Equal, 287, 38, 21, 5978),
+        (ImbalanceSharing::Capability, 301, 22, 11, 3364),
+        (ImbalanceSharing::Reference, 310, 13, 17, 5168),
+        (ImbalanceSharing::Equal, 285, 38, 19, 5390),
     ] {
         let options = SecurityOptions {
             sharing,
             ..Default::default()
         };
-        let analysis = run(&mut grid, &contingencies, &options).expect("the base case solves");
-        let in_base = analysis
-            .violations
-            .iter()
-            .filter(|v| v.contingency.is_none())
-            .count();
+        let analysis = model
+            .security_analysis(&contingencies, &Table::default(), options)
+            .expect("the base case solves");
+        let (in_base, after_one): (Vec<&Violation>, Vec<_>) =
+            (analysis.violations.iter()).partition(|v| v.contingency.is_none());
         assert_eq!(analysis.solved, solved, "{sharing:?}");
         assert_eq!(analysis.stalled.len(), stalled, "{sharing:?}");
-        assert_eq!(in_base, base, "{sharing:?}");
-        assert_eq!(analysis.violations.len() - in_base, after, "{sharing:?}");
+        assert_eq!(analysis.absent.len(), 2, "{sharing:?}");
+        assert_eq!(
+            (in_base.len(), after_one.len()),
+            (base, after),
+            "{sharing:?}"
+        );
         // The worst flows hold every violation after a contingency, and lines within their
         // limits after every one besides.
-        let after_one = || {
-            analysis
-                .violations
-                .iter()
-                .filter(|v| v.contingency.is_some())
-        };
-        for v in after_one() {
-            let worst = &analysis.worst[&v.terminal];
-            assert!(worst.flow.amps >= v.flow.amps, "{sharing:?} {}", v.terminal);
+        for v in &after_one {
+            assert!(
+                analysis.worst[&v.at].flow.amps >= v.flow.amps,
+                "{sharing:?} {:?}",
+                v.at
+            );
         }
-        let violating: std::collections::HashSet<&str> =
-            after_one().map(|v| v.terminal.as_str()).collect();
+        let violating: HashSet<&BranchEnd> = after_one.iter().map(|v| &v.at).collect();
         assert!(analysis.worst.len() > violating.len(), "{sharing:?}");
         if sharing == ImbalanceSharing::Capability {
             assert!(analysis.past_limits.is_empty());

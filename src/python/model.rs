@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use super::compiled::CompiledModel;
 use super::estimation::{self, PyObservability, PyStateEstimation};
+use super::security::{self, PySecurityAnalysis};
 use crate::PowerFlowOptions;
 use crate::model::{
     Fault, Flow, IecNetwork, Model, ModelError, PowerFlow, ShortCircuit, ShortCircuitMethod,
@@ -687,6 +688,33 @@ impl PyModel {
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
             Ok(Py::new(py, PyOptimalPowerFlow::new(py, result)?)?.into_any())
         }
+    }
+
+    /// Solves the grid as it is and after each contingency, and holds what flows against the limits
+    /// of the lines and transformers: `rating_a`, `temporary_a` and `rating_mva`.
+    ///
+    /// `contingencies` is a dict of an id for each to a list of the ids of what goes out of service:
+    /// branches, generators, loads, nodes, switches or DC equipment. Without it, each line and
+    /// each transformer in service goes out alone.
+    ///
+    /// `sharing` is who takes up what the schedule lacks: `"capability"`, the generators in service
+    /// whose `participates` is true, by their `p_max`; `"reference"`, what is at the angle
+    /// reference; or `"equal"`, every bus where a generator holds a voltage, alike.
+    ///
+    /// Raises `ValueError` if the base case does not converge.
+    #[pyo3(signature = (contingencies=None, *, sharing="capability", enforce_q_limits=false, tol=None, max_iter=None))]
+    fn security_analysis(
+        &self,
+        py: Python<'_>,
+        contingencies: Option<&Bound<'_, PyDict>>,
+        sharing: &str,
+        enforce_q_limits: bool,
+        tol: Option<f64>,
+        max_iter: Option<usize>,
+    ) -> PyResult<PySecurityAnalysis> {
+        let options = security::options(sharing, enforce_q_limits, tol, max_iter)?;
+        let contingencies = contingencies.map(security::contingencies).transpose()?;
+        py.detach(|| PySecurityAnalysis::solve(&lock(&self.model), contingencies, options))
     }
 
     /// The currents of a short circuit, and what feeds it.

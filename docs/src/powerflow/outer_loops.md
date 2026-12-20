@@ -147,6 +147,10 @@ deriving it now would be building the general thing on a sample of one.
 `solve(control_remote_voltage=True)`) because turning it on changes answers. The default is wrong
 rather than merely conservative, and that is stated here rather than left to be discovered.
 
+The controller can be at the slack bus: its set-point moves like any other's, and the angle stays the
+reference. It cannot where an external grid fixes that bus's voltage. A [model](../getting_started/model.md)
+then lets the machine feed in its stated reactive power, and says so in its notes.
+
 ## What this is not
 
 Deliberately **not** an extensibility mechanism. powsybl's `OuterLoop` is ServiceLoader-discovered

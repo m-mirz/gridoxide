@@ -1,4 +1,4 @@
-"""SAR_UC1: `gridoxide.security_analysis` on ReliCapGrid's CGM, and the SAR it writes.
+"""SAR_UC1: `Model.security_analysis` on ReliCapGrid's CGM, and the SAR it writes.
 
 The flows are compared with the SvPowerFlow of IGMs that agree with their SV, each result is
 recomputed from its limit, and cimoxide validates the dataset in the company of the supplied SAR.
@@ -29,19 +29,63 @@ def cgm():
     return objects_of(tuple(cgm_files()))
 
 
+def solved(sharing):
+    grid = gridoxide.Model.load(cgm_files(), buses="reported")
+    return grid.security_analysis(gridoxide.read_contingencies(co_files()), sharing=sharing)
+
+
 @functools.cache
 def analysis(sharing="capability"):
-    return gridoxide.security_analysis(cgm_files(), co_files(), sharing=sharing)
+    return solved(sharing)
+
+
+@functools.cache
+def terminals():
+    """The terminal at each end of each branch: a two-winding transformer's end 0 is its winding 2."""
+    ends = collections.defaultdict(list)
+    windings = collections.defaultdict(list)
+    for mrid, v in cgm().items():
+        if bare_type(v["_type"]) == "Terminal" and "Terminal.ConductingEquipment" in v:
+            ends[norm(v["Terminal.ConductingEquipment"])].append(
+                (int(v.get("ACDCTerminal.sequenceNumber", 1)), mrid))
+        elif bare_type(v["_type"]) == "PowerTransformerEnd":
+            windings[norm(v["PowerTransformerEnd.PowerTransformer"])].append(
+                (int(v["TransformerEnd.endNumber"]), norm(v["TransformerEnd.Terminal"])))
+    found = {(b, k): t for b, at in ends.items() if b not in windings for k, (_, t) in enumerate(sorted(at))}
+    for transformer, at in windings.items():
+        for k, (_, terminal) in enumerate(sorted(at, reverse=len(at) == 2)):
+            found[transformer, k] = terminal
+    return found
+
+
+def terminal_of(violation):
+    return terminals()[norm(violation["branch"]), violation["end"]]
 
 
 @functools.cache
 def violations():
-    return analysis().violations()
+    return analysis().violations
+
+
+def write_sar(found):
+    return found.to_sar(cgm_files(), co_files(), **HEADER)
 
 
 @functools.cache
 def sar_xml():
-    return analysis().to_sar(**HEADER)
+    return write_sar(analysis())
+
+
+@functools.cache
+def limits_at():
+    """The CurrentLimits of each terminal, by their value."""
+    found = collections.defaultdict(dict)
+    for mrid, v in cgm().items():
+        if bare_type(v["_type"]) == "CurrentLimit":
+            of = cgm()[norm(v["OperationalLimit.OperationalLimitSet"])]
+            amps = float(v.get("CurrentLimit.value") or v["CurrentLimit.normalValue"])
+            found[norm(of["OperationalLimitSet.Terminal"])][amps] = mrid
+    return found
 
 
 @functools.cache
@@ -53,8 +97,8 @@ def results(kind):
     return [v for v in sar().values() if bare_type(v["_type"]) == kind]
 
 
-def name_of(terminal):
-    return cgm().get(norm(cgm()[norm(terminal)]["Terminal.ConductingEquipment"]), {}).get("IdentifiedObject.name")
+def name_of(branch):
+    return cgm()[norm(branch)].get("IdentifiedObject.name")
 
 
 # --- the flows ---------------------------------------------------------------
@@ -95,17 +139,15 @@ def test_every_tatl_in_the_data_is_500_a_and_none_above_its_patl():
                 "OperationalLimitType.kind", "").endswith("tatl")]
     assert len(tatl) == 578
     assert {float(cgm()[k]["CurrentLimit.value"]) for k in tatl} == {500.0}
-    assert not {norm(v["limit"]) for v in violations()} & set(tatl)
+    assert {v["kind"] for v in violations()} == {"permanent"}
 
 
 def test_a_result_is_its_limit_and_current():
     """Recomputed from the data: a violation's limit, and its percent, 1100 A on 1000 A being 110
     as the profile defines it. The supplied SAR writes the ratio, 1.0632 on 1673.4 A and 1574 A."""
     for v in violations():
-        limit = cgm()[norm(v["limit"])]
-        amps = float(limit.get("CurrentLimit.value") or limit["CurrentLimit.normalValue"])
-        assert v["limit_a"] == amps and v["i"] > amps
-        assert v["percent"] == pytest.approx(100 * v["i"] / amps)
+        assert v["limit"] in limits_at()[terminal_of(v)] and v["amps"] > v["limit"]
+        assert v["percent"] == pytest.approx(100 * v["amps"] / v["limit"])
     [supplied] = [v for v in cimoxide.CimDataset.decode_file(str(SAR)).entries().values()
                   if "PowerFlowResult.value" in v]
     assert float(supplied["PowerFlowResult.value"]) == pytest.approx(1673.4026 / 1574, abs=1e-3)
@@ -114,14 +156,18 @@ def test_a_result_is_its_limit_and_current():
 # --- the analysis ------------------------------------------------------------
 
 def test_the_counts():
+    """The two that are not solved are of what the model does not have: two busbar sections, and a
+    transformer the TP has on no node."""
     a = analysis()
-    assert (a.solved, len(a.stalled), a.absent) == (303, 22, [])
+    assert (a.solved, len(a.stalled), len(a.absent)) == (301, 22, 2)
+    assert sorted(bare_type(cgm()[e]["_type"]) for c in a.absent for e in contingencies()[norm(c)][2]) == [
+        "BusbarSection", "BusbarSection", "PowerTransformer"]
     base = [v for v in violations() if not v["contingency"]]
     after = [v for v in violations() if v["contingency"]]
-    violated = {v["limit"] for v in base}
-    new = [v for v in after if v["limit"] not in violated]
-    assert (len(base), len(after)) == (13, 3984)
-    assert (len(new), len({v["contingency"] for v in new}), len({v["terminal"] for v in new})) == (208, 81, 52)
+    violated = {terminal_of(v) for v in base}
+    new = [v for v in after if terminal_of(v) not in violated]
+    assert (len(base), len(after)) == (11, 3364)
+    assert (len(new), len({v["contingency"] for v in new}), len({terminal_of(v) for v in new})) == (214, 81, 54)
 
 
 def test_all_that_stall_are_espheims():
@@ -129,27 +175,28 @@ def test_all_that_stall_are_espheims():
 
 
 @pytest.mark.parametrize("sharing, solved, stalled, base, behind_reference", [
-    ("capability", 303, 22, 13, (302, 126)),
-    ("reference", 312, 13, 17, (311, 597)),
-    ("equal", 287, 38, 21, (286, 126)),
+    ("capability", 301, 22, 11, (2, 194)),
+    ("reference", 310, 13, 17, (296, 525)),
+    ("equal", 285, 38, 19, (0, 0)),
 ])
 def test_the_answer_depends_on_who_takes_the_imbalance(sharing, solved, stalled, base, behind_reference):
     """With BO-TR2_3, behind the CGM's one reference: the contingencies violating it, the worst."""
     a = analysis(sharing)
-    found = [v for v in a.violations() if v["contingency"] and name_of(v["terminal"]) == "BO-TR2_3"]
+    found = [v for v in a.violations if v["contingency"] and name_of(v["branch"]) == "BO-TR2_3"]
     assert (a.solved, len(a.stalled)) == (solved, stalled)
-    assert len([v for v in a.violations() if not v["contingency"]]) == base
-    assert (len({v["contingency"] for v in found}), round(max(v["percent"] for v in found))) == behind_reference
+    assert len([v for v in a.violations if not v["contingency"]]) == base
+    assert (len({v["contingency"] for v in found}), round(max((v["percent"] for v in found), default=0))) == behind_reference
 
 
-def test_the_supplied_sars_base_case_cannot_tell_them_apart():
-    """On its one terminal (-1.531 MW, 0.962 Mvar) both agree with it: a dead-end stub under 2 MW, set
-    by local data. So it is little evidence for either, or for the solver. It is closer than the
-    CGM's own SvPowerFlow, -1.559 MW and 0.979 Mvar."""
-    supplied = pytest.approx((-1.53093, 0.961664), abs=0.01)
-    for sharing in ("capability", "reference"):
-        flows = {norm(k): v for k, v in analysis(sharing).base_flows().items()}
-        assert flows[SUPPLIED_TERMINAL][:2] == supplied
+@pytest.mark.parametrize("sharing, flow", [
+    ("reference", (-1.53093, 0.961664)),    # the supplied SAR's
+    ("capability", (-1.55864, 0.979070)),   # the CGM's own SvPowerFlow
+])
+def test_the_supplied_sars_one_base_case(sharing, flow):
+    """The charging of a dead-end line, so the voltage it is at. It is little evidence for a sharing."""
+    [at] = [at for at, terminal in terminals().items() if terminal == SUPPLIED_TERMINAL]
+    found = next(f for (b, end), f in analysis(sharing).base_flows.items() if (norm(b), end) == at)
+    assert (found["p"], found["q"]) == pytest.approx(flow, abs=0.01)
 
 
 def test_the_cgms_state_leaves_the_imbalance_on_one_machine():
@@ -185,20 +232,19 @@ def test_normal_pf_is_scaled_per_igm():
 
 def test_no_machine_is_shared_past_its_limits():
     """In the base case and every contingency solved, with maxOperatingP as the share."""
-    assert analysis().past_limits() == []
+    assert analysis().past_limits == []
 
 
 def test_equipment_a_contingency_trips_has_no_result_for_it():
     """Unlike the supplied SAR, which reports a violation on the line its contingency trips."""
     for v in violations():
         if v["contingency"]:
-            assert norm(cgm()[norm(v["terminal"])]["Terminal.ConductingEquipment"]) not in contingencies()[
-                norm(v["contingency"])][2]
+            assert norm(v["branch"]) not in contingencies()[norm(v["contingency"])][2]
 
 
 def test_an_unknown_sharing_is_refused():
     with pytest.raises(ValueError, match="sharing"):
-        gridoxide.security_analysis(cgm_files(), co_files(), sharing="nonsense")
+        solved("nonsense")
 
 
 # --- the dataset -------------------------------------------------------------
@@ -209,7 +255,7 @@ def test_every_violation_is_in_the_dataset_as_computed():
          norm(v["PowerFlowResult.OperationalLimit"]))
         for v in sar().values() if "PowerFlowResult.OperationalLimit" in v)
     assert written == collections.Counter(
-        (norm(v["contingency"]) if v["contingency"] else None, norm(v["terminal"]), norm(v["limit"]))
+        (norm(v["contingency"]) if v["contingency"] else None, terminal_of(v), limits_at()[terminal_of(v)][v["limit"]])
         for v in violations())
     for result in results("ContingencyPowerFlowResult"):
         limit = cgm()[norm(result["PowerFlowResult.OperationalLimit"])]
@@ -222,8 +268,8 @@ def test_every_violation_is_in_the_dataset_as_computed():
 
 
 def test_the_datasets_results():
-    assert (len(results("ContingencyPowerFlowResult")), len(results("BaseCasePowerFlowResult"))) == (3984, 65)
-    assert sum(v["PowerFlowResult.isViolation"] == "true" for v in results("BaseCasePowerFlowResult")) == 13
+    assert (len(results("ContingencyPowerFlowResult")), len(results("BaseCasePowerFlowResult"))) == (3364, 65)
+    assert sum(v["PowerFlowResult.isViolation"] == "true" for v in results("BaseCasePowerFlowResult")) == 11
 
 
 def test_a_violated_terminal_has_its_base_case():
@@ -243,8 +289,10 @@ def test_the_header_keeps_its_references_and_literals():
     for reference in ("dcterms:accessRights", "dcterms:license", "dcterms:publisher", "prov:wasGeneratedBy",
                       "dcterms:conformsTo"):
         assert f"<{reference} rdf:resource=" in xml, reference
-    assert len(analysis().requires) == 7
-    for dataset in analysis().requires:
+    required = {k for path in co_files() for k, v in cimoxide.CimDataset.decode_file(path).entries().items()
+                if bare_type(v["_type"]) == "Dataset"}
+    assert len(required) == 7
+    for dataset in required:
         assert f'<dcterms:requires rdf:resource="{dataset}"/>' in xml
 
 
@@ -253,7 +301,7 @@ def test_nothing_of_the_template_is_left():
 
 
 def test_the_dataset_is_reproducible():
-    assert gridoxide.security_analysis(cgm_files(), co_files()).to_sar(**HEADER) == sar_xml()
+    assert write_sar(solved("capability")) == sar_xml()
 
 
 # --- validated by cimoxide, the test dependency ------------------------------
