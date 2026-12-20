@@ -26,7 +26,6 @@ The GPU batch power flow carries NVTX ranges (`batch.*`) for Nsight Systems: see
 | §4 | The 12-case real IEEE/MATPOWER test-case suite, against five other solvers |
 | §4b | Batched power flow — the multi-core CPU baseline (`batch::BatchSolver`) |
 | §4c | The JAX oracle validating the block-diagonal embedding |
-| §4d | Block-diagonal embedding on real sparse code |
 | §5 | Cross-validating CGMES import against pypowsybl |
 | §6 | The CGMES conformance test configurations |
 | §7 | State estimation — both gridoxide methods against both power-grid-model methods |

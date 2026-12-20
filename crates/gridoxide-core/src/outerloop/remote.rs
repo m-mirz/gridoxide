@@ -20,7 +20,7 @@
 //!
 //! Implementing it that way means the unknown layout stops being derivable from
 //! `BusType`, which is the assumption `jacobian::JacobianPattern`,
-//! `solver::newton_raphson_cached`, `ac_sensitivity`, `bde`, `block_sparse` and
+//! `solver::newton_raphson_cached`, `ac_sensitivity`, `block_sparse` and
 //! `continuation::augmented` all share. That is a large change to the most
 //! load-bearing code in the crate, for a configuration two vendored fixtures
 //! have.

@@ -29,8 +29,6 @@ mod ac_sensitivity_test;
 mod area_interchange_test;
 #[path = "batch_solver_test.rs"]
 mod batch_solver_test;
-#[path = "bde_test.rs"]
-mod bde_test;
 #[path = "block_jacobian_test.rs"]
 mod block_jacobian_test;
 #[path = "branch_flow_test.rs"]

@@ -309,10 +309,9 @@ pub fn measurement_jacobian_with(
 /// A column no row touches leaves an all-zero row and column in `G`, making the
 /// whole system singular even when the rest of it is perfectly determined.
 /// Writing an identity there with a zero right-hand side holds that variable at
-/// its current value and lets the observable part solve — the same masking
-/// `bde::mask_scenario` uses for a converged block, and for the same reason:
-/// dropping the row instead would change the sparsity pattern and invalidate a
-/// cached symbolic factorization.
+/// its current value and lets the observable part solve. Dropping the row instead
+/// would change the sparsity pattern and invalidate a cached symbolic
+/// factorization.
 ///
 /// "Touched" is structural — any appearance in a row, regardless of value — so
 /// that the mask, and hence the sparsity pattern, is identical across

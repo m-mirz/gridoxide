@@ -478,7 +478,7 @@ impl RealFactorization {
 ///
 /// Deliberately dense and deliberately unsophisticated: both callers pass a
 /// matrix whose order is a handful, where a sparse factorization's setup
-/// would cost more than the whole solve. `dc::solve_dc_network` uses it for
+/// would cost more than the whole solve. `model::dc` uses it for
 /// the HVDC Newton step, and `linear::sensitivity` for the `k × k`
 /// generalized-LODF system over an outage set of `k` branches. It lives here
 /// rather than in either of those because it is a numeric utility with no

@@ -123,17 +123,6 @@ separate opt-in and no risk of silently bypassing it. All three return
 `PersistentSolver::solve` per scenario — batching changes how many solves run and on which
 thread, not what a solve does.
 
-**One deliberate exception:** `bde::solve_batch_block_diagonal` does *not* partition
-islands. It stacks every scenario's Jacobian into one block-diagonal sparse matrix to
-validate the GPU path's architecture (see `scripts/bench/README.md` §4d), and is an architecture
-validator rather than a production entry point — its own module
-documentation says so and points CPU callers at `BatchSolver`. Worth stating here rather than
-only there, because "every entry point partitions islands" is exactly the kind of invariant
-that gets relied on later. If BDE ever becomes a production path, island partitioning has to
-be added to it: a sourceless component would otherwise make its whole block singular, and
-because the blocks are structurally disjoint (§4 below), that block alone — not the batch —
-would be the part that fails.
-
 Each of those functions does, internally:
 
 1. `network::connected_components` — an iterative DFS over `YBusSparse`'s own adjacency,
@@ -227,7 +216,7 @@ drags the overall solve to `MaxIterationsReached` — exercised by calling
 
 | Tool | Island definition (§1) | Which are solved (§2) | Sourceless component (§3) |
 |---|---|---|---|
-| **gridoxide** | connected == synchronous (no DC edges in the graph) | all, unconditionally, in one shared solve; per-island `IslandReport`/`IslandStatus`. `batch::BatchSolver` inherits this per scenario; `bde::solve_batch_block_diagonal` deliberately does not partition at all (see "The pipeline") | zero-voltage placeholder, reported `NoReferenceBus` |
+| **gridoxide** | connected == synchronous (no DC edges in the graph) | all, unconditionally, in one shared solve; per-island `IslandReport`/`IslandStatus`. `batch::BatchSolver` inherits this per scenario | zero-voltage placeholder, reported `NoReferenceBus` |
 | power-grid-model | connected == synchronous (no DC/HVDC modeling at all) | all, unconditionally — DFS from every `Source` builds a separate internal "math model" per reachable sub-graph (`topology.hpp`: "divide grid into several math models... start search from a source") | null/zero output (`get_null_output()`), rest of the calculation unaffected |
 | powsybl-core / powsybl-open-loadflow | both, distinctly: `AbstractConnectedComponentsManager` traverses AC + DC/HVDC, `AbstractSynchronousComponentsManager` AC only | opt-in via `LoadFlowParameters.ComponentMode`: `MAIN_CONNECTED` (default), `ALL_CONNECTED`, `MAIN_SYNCHRONOUS`. Under `ALL_CONNECTED`, `LfNetworkLoaderImpl.load()` groups buses by `(connectedComponentNum, synchronousComponentNum)` and builds one independent `LfNetwork` per group, each with its own slack selection and its own `LoadFlowComponentResult` | dropped under the default `MAIN_CONNECTED` — this is why pypowsybl's bus counts run below gridoxide's on every CGMES fixture |
 
