@@ -1,4 +1,4 @@
-//! IEC 60909 short-circuit currents of a CGMES model (`cgmes::sc`), against
+//! IEC 60909 short-circuit currents of a CGMES model against
 //! the standard's own worked example.
 //!
 //! MiniGrid is the test network of IEC TR 60909-4 (380/110/30/10 kV, two
@@ -24,12 +24,10 @@
 
 use std::path::Path;
 
-use cimmodel::base::FieldValue;
-use gridoxide::cgmes::sc::{CgmesScOptions, cgmes_to_sc_network};
+use gridoxide::cgmes::model::to_model;
 use gridoxide::cgmes::{CgmesTopologyMode, CimDataset, load_profiles};
-use gridoxide::shortcircuit::{
-    FaultType, IecFault, IecShortCircuit, VoltageScaling, breaking_current, peak_current,
-};
+use gridoxide::model::{Fault, IecNetwork, Infeed, Model, ShortCircuit};
+use gridoxide::shortcircuit::{FaultPhase, FaultType, VoltageScaling};
 use num_complex::Complex;
 
 /// `(TopologicalNode mRID, I_k'' three-phase kA, I_k'' single-phase kA)`.
@@ -75,52 +73,65 @@ fn minigrid() -> Option<CimDataset> {
     Some(load_profiles(&paths).expect("MiniGrid decodes"))
 }
 
-/// The model with G2 at the standard's 100 MVA.
-fn minigrid_as_in_the_standard() -> Option<CimDataset> {
-    let mut ds = minigrid()?;
-    let g2 = ds.entries.get_mut(G2).expect("G2 is in MiniGrid");
-    let key = "RotatingMachine.ratedS";
-    assert_eq!(g2.get_f64(key), Some(150.0), "the datum this test corrects");
-    let old = FieldValue::Text(g2.get_str(key).unwrap().to_string());
-    assert!(g2.remove_value(key, &old));
-    g2.add_field(key, FieldValue::Text("100".into()));
-    Some(ds)
+fn model(ds: &CimDataset, topology: CgmesTopologyMode) -> Model {
+    to_model(ds, topology).expect("converts")
 }
 
-fn bolted(node: usize, fault_type: FaultType) -> IecFault {
-    IecFault {
-        node,
-        fault_type,
-        z_fault: Complex::new(0.0, 0.0),
-    }
+/// The model with G2 at the standard's 100 MVA.
+fn minigrid_as_in_the_standard(topology: CgmesTopologyMode) -> Option<Model> {
+    let mut m = model(&minigrid()?, topology);
+    let g2 = m.generators.get_mut(G2).expect("G2 is in MiniGrid");
+    let Some(Infeed::SynchronousMachine { rated_mva, .. }) = &mut g2.infeed else {
+        panic!("G2 has short-circuit data");
+    };
+    assert_eq!(*rated_mva, 150.0, "the datum this test corrects");
+    *rated_mva = 100.0;
+    Some(m)
+}
+
+fn standard() -> Option<Model> {
+    minigrid_as_in_the_standard(CgmesTopologyMode::BusBranchFromTp)
+}
+
+const TYPES: [FaultType; 4] = [
+    FaultType::ThreePhase,
+    FaultType::SinglePhaseToGround,
+    FaultType::TwoPhase,
+    FaultType::TwoPhaseToGround,
+];
+
+/// A bolted fault of `kind` at each of `nodes`.
+fn at(m: &Model, nodes: &[&str], kind: FaultType, scaling: VoltageScaling) -> Vec<ShortCircuit> {
+    let faults: Vec<Fault> = nodes.iter().map(|n| Fault::bolted(*n, kind)).collect();
+    let network = IecNetwork::new(m, scaling).expect("builds");
+    network.solve(m, &faults, 0.1).expect("solves")
+}
+
+fn nodes() -> [&'static str; 8] {
+    IEC_60909_4.map(|(tn, _, _)| tn)
 }
 
 #[test]
 fn minigrid_gives_the_iec_60909_4_currents() {
-    let Some(ds) = minigrid_as_in_the_standard() else {
+    let Some(m) = standard() else {
         return;
     };
-    let sc = cgmes_to_sc_network(&ds, &CgmesScOptions::default()).expect("converts");
-    assert!(sc.report.left_out.is_empty(), "{:?}", sc.report.left_out);
-    let solver = IecShortCircuit::new(&sc.network).expect("factors");
-
-    for (tn, three, single) in IEC_60909_4 {
-        let node = sc.node_bus[tn];
-        let r = solver.fault(
-            &bolted(node, FaultType::ThreePhase),
-            VoltageScaling::Maximum,
-        );
-        let ik = r.ik / 1e3;
+    let three_phase = at(&m, &nodes(), FaultType::ThreePhase, VoltageScaling::Maximum);
+    let to_earth = at(
+        &m,
+        &nodes(),
+        FaultType::SinglePhaseToGround,
+        VoltageScaling::Maximum,
+    );
+    for (k, (tn, three, single)) in IEC_60909_4.into_iter().enumerate() {
+        assert!(three_phase[k].left_out.is_empty());
+        let ik = three_phase[k].faults[0].ik / 1e3;
         assert!(
             (ik - three).abs() < 1e-4 + 1e-6 * three,
             "three-phase at {tn}: {ik:.4} kA, IEC 60909-4 {three} kA"
         );
         if let Some(single) = single {
-            let r = solver.fault(
-                &bolted(node, FaultType::SinglePhaseToGround),
-                VoltageScaling::Maximum,
-            );
-            let ik = r.ik / 1e3;
+            let ik = to_earth[k].faults[0].ik / 1e3;
             assert!(
                 (ik / single - 1.0).abs() < 6e-4,
                 "single-phase at {tn}: {ik:.4} kA, IEC 60909-4 {single} kA"
@@ -135,24 +146,10 @@ fn minigrid_correction_factors_are_the_standards() {
     let Some(ds) = minigrid() else {
         return;
     };
-    let sc = cgmes_to_sc_network(&ds, &CgmesScOptions::default()).expect("converts");
-    let factor = |name: &str, factor: &str| {
-        let mrid = ds
-            .entries
-            .values()
-            .find(|e| {
-                e.get_str("IdentifiedObject.name") == Some(name)
-                    && matches!(e.type_name(), "PowerTransformer" | "SynchronousMachine")
-            })
-            .map(|e| e.mrid().to_string())
-            .unwrap_or_else(|| panic!("{name} is in MiniGrid"));
-        sc.report
-            .corrections
-            .iter()
-            .find(|c| c.mrid == mrid && c.factor == factor)
-            .unwrap_or_else(|| panic!("no {factor} for {name}"))
-            .value
-    };
+    let m = model(&ds, CgmesTopologyMode::BusBranchFromTp);
+    let corrections = IecNetwork::new(&m, VoltageScaling::Maximum)
+        .expect("builds")
+        .corrections;
     for (name, f, value) in [
         ("T1", "K_S", 0.995975),
         ("G1", "K_S", 0.995975),
@@ -164,7 +161,17 @@ fn minigrid_correction_factors_are_the_standards() {
         ("T3", "K_T,13", 0.985856),
         ("T3", "K_T,23", 1.002890),
     ] {
-        let k = factor(name, f);
+        let named = |of: &Option<String>| of.as_deref() == Some(name);
+        let id = (m.transformers.iter().filter(|(_, t)| named(&t.name)))
+            .map(|(id, _)| id)
+            .chain((m.transformers3.iter().filter(|(_, t)| named(&t.name))).map(|(id, _)| id))
+            .chain((m.generators.iter().filter(|(_, g)| named(&g.name))).map(|(id, _)| id))
+            .next()
+            .unwrap_or_else(|| panic!("{name} is in MiniGrid"));
+        let k = (corrections.iter())
+            .find(|c| c.id == id && c.factor == f)
+            .unwrap_or_else(|| panic!("no {f} for {name}"))
+            .value;
         assert!(
             (k - value).abs() < 1e-6,
             "{f} of {name}: {k}, IEC 60909-4 {value}"
@@ -176,149 +183,94 @@ fn minigrid_correction_factors_are_the_standards() {
 /// no motors, hot lines.
 #[test]
 fn minigrid_minimum_currents_are_smaller() {
-    let Some(ds) = minigrid_as_in_the_standard() else {
+    let Some(m) = standard() else {
         return;
     };
-    let run = |scaling| {
-        let sc = cgmes_to_sc_network(
-            &ds,
-            &CgmesScOptions {
-                scaling,
-                ..Default::default()
-            },
-        )
-        .expect("converts");
-        let solver = IecShortCircuit::new(&sc.network).expect("factors");
-        IEC_60909_4.map(|(tn, _, _)| {
-            solver
-                .fault(&bolted(sc.node_bus[tn], FaultType::ThreePhase), scaling)
-                .ik
-        })
-    };
-    let max = run(VoltageScaling::Maximum);
-    let min = run(VoltageScaling::Minimum);
-    for ((tn, _, _), (lo, hi)) in IEC_60909_4.iter().zip(min.iter().zip(max)) {
-        assert!(
-            *lo > 0.0 && *lo < hi,
-            "{tn}: minimum {lo} A, maximum {hi} A"
-        );
+    let run = |scaling| at(&m, &nodes(), FaultType::ThreePhase, scaling);
+    let (max, min) = (run(VoltageScaling::Maximum), run(VoltageScaling::Minimum));
+    for (tn, (lo, hi)) in nodes().iter().zip(min.iter().zip(&max)) {
+        let (lo, hi) = (lo.faults[0].ik, hi.faults[0].ik);
+        assert!(lo > 0.0 && lo < hi, "{tn}: minimum {lo} A, maximum {hi} A");
     }
 }
 
 /// What feeds a fault adds up to it: Kirchhoff at the faulted node, in every
-/// sequence.
+/// phase.
 #[test]
 fn minigrid_contributions_add_up_at_the_fault() {
-    let Some(ds) = minigrid_as_in_the_standard() else {
+    let Some(m) = standard() else {
         return;
     };
-    let sc = cgmes_to_sc_network(&ds, &CgmesScOptions::default()).expect("converts");
-    let solver = IecShortCircuit::new(&sc.network).expect("factors");
-    let node = sc.node_bus[IEC_60909_4[1].0];
-    for fault_type in [
-        FaultType::ThreePhase,
-        FaultType::SinglePhaseToGround,
-        FaultType::TwoPhase,
-        FaultType::TwoPhaseToGround,
-    ] {
-        let r = solver.fault(&bolted(node, fault_type), VoltageScaling::Maximum);
-        // Into the node from its shunts, minus what leaves through its
-        // branches, is what goes into the fault.
-        let mut net = [Complex::new(0.0, 0.0); 3];
-        let seq = |v: &gridoxide::shortcircuit::SequenceValue| [v.zero, v.positive, v.negative];
-        for (sh, i) in sc.network.shunts.iter().zip(&r.shunt_currents) {
-            if sh.node == node {
-                for (n, i) in net.iter_mut().zip(seq(i)) {
-                    *n += i;
+    for kind in TYPES {
+        for (node, r) in nodes()
+            .iter()
+            .zip(at(&m, &nodes(), kind, VoltageScaling::Maximum))
+        {
+            let mut net = [Complex::new(0.0, 0.0); 3];
+            let mut add = |of: &str, sign: f64, i: &[Complex<f64>; 3]| {
+                if of == *node {
+                    net.iter_mut().zip(i).for_each(|(n, i)| *n += sign * i);
+                }
+            };
+            for (id, i) in r.generators.iter() {
+                add(&m.generators.get(id).unwrap().node, 1.0, i);
+            }
+            for (id, i) in r.loads.iter() {
+                add(&m.loads.get(id).unwrap().node, 1.0, i);
+            }
+            for (id, [from, to]) in r.lines.iter() {
+                let line = m.lines.get(id).unwrap();
+                add(&line.from, -1.0, from);
+                add(&line.to, -1.0, to);
+            }
+            for (id, [from, to]) in r.transformers.iter() {
+                let t = m.transformers.get(id).unwrap();
+                add(&t.from, -1.0, from);
+                add(&t.to, -1.0, to);
+            }
+            for (id, ends) in r.transformers3.iter() {
+                for (of, i) in m.transformers3.get(id).unwrap().nodes.iter().zip(ends) {
+                    add(of, -1.0, i);
                 }
             }
-        }
-        for (b, [from, to]) in sc.network.branches.iter().zip(&r.branch_currents) {
-            for (end, i) in [(b.from, from), (b.to, to)] {
-                if end == node {
-                    for (n, i) in net.iter_mut().zip(seq(i)) {
-                        *n -= i;
-                    }
-                }
+            let fault = &r.faults[0];
+            for (n, i) in net.iter().zip(fault.current) {
+                assert!(
+                    (n - i).norm() <= 1e-6 * fault.ik,
+                    "{kind:?} at {node}: {n} A against {i} A"
+                );
             }
-        }
-        for (n, i) in net.iter().zip(seq(&r.current)) {
-            assert!(
-                (n - i).norm() < 1e-6 * r.ik,
-                "{fault_type:?}: {n} A against {i} A"
-            );
         }
     }
 }
 
-/// From the switches instead of the TP, the same buses and the same currents.
-/// In node-breaker mode each connectivity node finds its bus too, the one of
-/// its topological node.
-#[test]
-fn minigrid_node_breaker_finds_buses_by_connectivity_node() {
-    let Some(ds) = minigrid_as_in_the_standard() else {
-        return;
-    };
-    let sc = cgmes_to_sc_network(
-        &ds,
-        &CgmesScOptions {
-            topology: CgmesTopologyMode::NodeBreakerFromEq,
-            ..Default::default()
-        },
-    )
-    .expect("converts");
-    let mut checked = 0;
-    for cn in &ds.by_type["ConnectivityNode"] {
-        let Some(tn) = ds.entries[cn].get_ref("ConnectivityNode.TopologicalNode") else {
-            continue;
-        };
-        let tn = tn.trim_start_matches('#').trim_start_matches('_');
-        let Some(bus) = sc
-            .node_bus
-            .iter()
-            .find(|(k, _)| k.trim_start_matches('_') == tn)
-            .map(|(_, b)| *b)
-        else {
-            continue;
-        };
-        let cn_bus = sc
-            .node_bus
-            .iter()
-            .find(|(k, _)| k.trim_start_matches('_') == cn.trim_start_matches('_'));
-        assert_eq!(cn_bus.map(|(_, b)| *b), Some(bus), "{cn}");
-        checked += 1;
-    }
-    assert!(checked > 100, "{checked}");
-}
-
+/// From the switches instead of the TP, the same currents.
 #[test]
 fn minigrid_node_breaker_gives_the_same_currents() {
-    let Some(ds) = minigrid_as_in_the_standard() else {
+    let Some(ds) = minigrid() else {
         return;
     };
-    let currents = |topology| {
-        let sc = cgmes_to_sc_network(
-            &ds,
-            &CgmesScOptions {
-                topology,
-                ..Default::default()
-            },
-        )
-        .expect("converts");
-        let solver = IecShortCircuit::new(&sc.network).expect("factors");
-        IEC_60909_4.map(|(tn, _, _)| {
-            let node = sc.node_bus[tn];
-            [FaultType::ThreePhase, FaultType::SinglePhaseToGround]
-                .map(|t| solver.fault(&bolted(node, t), VoltageScaling::Maximum).ik)
-        })
-    };
-    let tp = currents(CgmesTopologyMode::BusBranchFromTp);
-    let switches = currents(CgmesTopologyMode::NodeBreakerFromEq);
-    for (a, b) in tp.iter().flatten().zip(switches.iter().flatten()) {
-        assert!(
-            (a - b).abs() < 1e-9 * a.max(1.0),
-            "{a} A from the TP, {b} A from the switches"
-        );
+    let reported = minigrid_as_in_the_standard(CgmesTopologyMode::BusBranchFromTp).unwrap();
+    let switches = minigrid_as_in_the_standard(CgmesTopologyMode::NodeBreakerFromEq).unwrap();
+    for kind in [FaultType::ThreePhase, FaultType::SinglePhaseToGround] {
+        let max = VoltageScaling::Maximum;
+        let a = reported.short_circuit_currents(kind, max).unwrap();
+        let b = switches.short_circuit_currents(kind, max).unwrap();
+        let mut checked = 0;
+        for cn in &ds.by_type["ConnectivityNode"] {
+            let Some(tn) = ds.entries[cn].get_ref("ConnectivityNode.TopologicalNode") else {
+                continue;
+            };
+            let (Some(a), Some(b)) = (a.get(tn), b.get(cn)) else {
+                continue;
+            };
+            assert!(
+                (a - b).abs() < 1e-9 * a.max(1.0),
+                "{cn}: {a} A from the TP, {b} A from the switches"
+            );
+            checked += 1;
+        }
+        assert!(checked > 100, "{checked}");
     }
 }
 
@@ -336,24 +288,14 @@ fn a_model_without_machine_data_says_so() {
     let files = ["EQBD", "EQ", "SSH", "TP"].map(|p| dir.join(format!("SmallGrid_{p}.xml")));
     let paths: Vec<&Path> = files.iter().map(|p| p.as_path()).collect();
     let ds = load_profiles(&paths).expect("SmallGrid decodes");
-    let sc = cgmes_to_sc_network(&ds, &CgmesScOptions::default()).expect("converts");
-    let machines = ds.by_type["SynchronousMachine"].len();
-    let left_out = sc
-        .report
-        .left_out
-        .iter()
-        .filter(|n| n.class == "SynchronousMachine")
-        .count();
-    assert!(left_out > 0 && left_out <= machines);
-    assert!(sc.network.shunts.is_empty());
-    let solver = IecShortCircuit::new(&sc.network).expect("factors");
-    for node in 0..sc.network.n_nodes() {
-        let r = solver.fault(
-            &bolted(node, FaultType::ThreePhase),
-            VoltageScaling::Maximum,
-        );
-        assert_eq!(r.ik, 0.0);
-    }
+    let m = model(&ds, CgmesTopologyMode::BusBranchFromTp);
+    let network = IecNetwork::new(&m, VoltageScaling::Maximum).expect("builds");
+    let machines = m.generators.iter().filter(|(_, g)| g.in_service).count();
+    assert!(machines > 0);
+    assert_eq!(network.left_out.len(), machines);
+    let currents = network.currents(&m, FaultType::ThreePhase).unwrap();
+    assert!(currents.len() > 100);
+    assert!(currents.iter().all(|(_, ik)| *ik == 0.0));
 }
 
 /// `i_p` (method C) and `I_b` (t_min = 0.1 s) of a three-phase fault, from
@@ -371,36 +313,23 @@ const BREAKING: [f64; 8] = [
 /// side of the breaker.
 #[test]
 fn minigrid_gives_the_iec_60909_4_peak_and_breaking_currents() {
-    let Some(ds) = minigrid_as_in_the_standard() else {
+    let Some(m) = standard() else {
         return;
     };
-    let sc = cgmes_to_sc_network(&ds, &CgmesScOptions::default()).expect("converts");
-    let fc = cgmes_to_sc_network(
-        &ds,
-        &CgmesScOptions {
-            equivalent_frequency: true,
-            ..Default::default()
-        },
-    )
-    .expect("converts");
-    let solver = IecShortCircuit::new(&sc.network).expect("factors");
-    let at_fc = IecShortCircuit::new(&fc.network).expect("factors");
-    for (k, (tn, _, _)) in IEC_60909_4.iter().enumerate() {
-        let node = sc.node_bus[*tn];
-        assert_eq!(fc.node_bus[*tn], node);
-        let r = solver.fault(
-            &bolted(node, FaultType::ThreePhase),
-            VoltageScaling::Maximum,
-        );
-        let z1 = at_fc.thevenin_pu(node)[1];
-        let ip = peak_current(r.ik, FaultType::ThreePhase, z1).unwrap() / 1e3;
+    let max = VoltageScaling::Maximum;
+    let three = at(&m, &nodes(), FaultType::ThreePhase, max);
+    let two = at(&m, &nodes(), FaultType::TwoPhase, max);
+    let earth = at(&m, &nodes(), FaultType::SinglePhaseToGround, max);
+    for (k, tn) in nodes().iter().enumerate() {
+        let r = &three[k].faults[0];
+        let ip = r.peak.unwrap() / 1e3;
         assert!(
             (ip - PEAK[k]).abs() < 1e-4 + 1e-6 * ip,
             "i_p at {tn}: {ip:.4} kA, IEC 60909-4 {}",
             PEAK[k]
         );
-        let ib = breaking_current(&sc.network, &r, &sc.decaying, 0.1) / 1e3;
-        let tolerance = if sc.network.u_nom[node] < 20e3 {
+        let ib = r.breaking.unwrap() / 1e3;
+        let tolerance = if m.nodes.get(tn).unwrap().kv < 20.0 {
             2e-3
         } else {
             1.5e-4
@@ -411,38 +340,84 @@ fn minigrid_gives_the_iec_60909_4_peak_and_breaking_currents() {
             BREAKING[k]
         );
         // Two-phase: the same κ, and I_b = I_k''.
-        let r2 = solver.fault(&bolted(node, FaultType::TwoPhase), VoltageScaling::Maximum);
-        let ip2 = peak_current(r2.ik, FaultType::TwoPhase, z1).unwrap();
-        assert!((ip2 / r2.ik - ip * 1e3 / r.ik).abs() < 1e-12);
-        assert_eq!(breaking_current(&sc.network, &r2, &sc.decaying, 0.1), r2.ik);
-        assert_eq!(peak_current(r.ik, FaultType::SinglePhaseToGround, z1), None);
+        let r2 = &two[k].faults[0];
+        assert!((r2.peak.unwrap() / r2.ik - r.peak.unwrap() / r.ik).abs() < 1e-12);
+        assert_eq!(r2.breaking, Some(r2.ik));
+        assert_eq!(earth[k].faults[0].peak, None);
     }
 }
 
-/// A sweep gives what a fault at each node gives, for every fault type.
+/// All nodes at once give what a fault at each gives, for every fault type.
 #[test]
 fn minigrid_sweep_agrees_with_single_faults() {
-    let Some(ds) = minigrid_as_in_the_standard() else {
+    let Some(m) = standard() else {
         return;
     };
-    let sc = cgmes_to_sc_network(&ds, &CgmesScOptions::default()).expect("converts");
-    let solver = IecShortCircuit::new(&sc.network).expect("factors");
-    for fault_type in [
-        FaultType::ThreePhase,
-        FaultType::SinglePhaseToGround,
-        FaultType::TwoPhase,
-        FaultType::TwoPhaseToGround,
-    ] {
-        let swept = solver.sweep(fault_type, VoltageScaling::Maximum);
-        assert_eq!(swept.len(), sc.network.n_nodes());
-        for (node, ik) in swept.iter().enumerate() {
-            let one = solver
-                .fault(&bolted(node, fault_type), VoltageScaling::Maximum)
-                .ik;
+    for kind in TYPES {
+        let all = m
+            .short_circuit_currents(kind, VoltageScaling::Maximum)
+            .unwrap();
+        for (node, r) in nodes()
+            .iter()
+            .zip(at(&m, &nodes(), kind, VoltageScaling::Maximum))
+        {
+            let (swept, one) = (*all.get(node).unwrap(), r.faults[0].ik);
             assert!(
-                (ik - one).abs() < 1e-9 * one.max(1.0),
-                "{fault_type:?} at {node}: {ik} A swept, {one} A alone"
+                (swept - one).abs() < 1e-9 * one.max(1.0),
+                "{kind:?} at {node}: {swept} A swept, {one} A alone"
             );
+        }
+    }
+}
+
+/// Which phases a fault is on only renames them: the same currents, each a third of a turn on.
+#[test]
+fn a_fault_on_other_phases_is_the_same_one_turned() {
+    let Some(m) = standard() else {
+        return;
+    };
+    let node = nodes()[1];
+    let on = |kind, phase| {
+        let fault = Fault {
+            phase: Some(phase),
+            ..Fault::bolted(node, kind)
+        };
+        m.short_circuit(&[fault], Default::default()).unwrap()
+    };
+    use FaultPhase::{A, Ab, Ac, B, Bc, C};
+    let faulted = |phase| match phase {
+        A => vec![0],
+        B => vec![1],
+        C => vec![2],
+        Ab => vec![0, 1],
+        Ac => vec![0, 2],
+        _ => vec![1, 2],
+    };
+    for (kind, phases) in [
+        (FaultType::SinglePhaseToGround, [A, B, C]),
+        (FaultType::TwoPhase, [Bc, Ac, Ab]),
+        (FaultType::TwoPhaseToGround, [Bc, Ac, Ab]),
+    ] {
+        let first = on(kind, phases[0]);
+        for (later, phase) in phases.into_iter().enumerate() {
+            let r = on(kind, phase);
+            let back = Complex::from_polar(1.0, -120f64.to_radians() * later as f64);
+            for p in 0..3 {
+                let i = r.faults[0].current[(p + later) % 3];
+                let want = first.faults[0].current[p] * back;
+                assert!((i - want).norm() < 1e-6 * r.faults[0].ik, "{phase:?} {p}");
+                if !faulted(phase).contains(&((p + later) % 3)) {
+                    assert!(i.norm() < 1e-6 * r.faults[0].ik, "{phase:?} {p}: {i}");
+                }
+            }
+            // The voltage between faulted phases, or to earth, is gone.
+            let v = r.voltages.get(node).unwrap();
+            let of = faulted(phase);
+            let gone = match kind {
+                FaultType::TwoPhase => v[of[0]] - v[of[1]],
+                _ => v[of[0]],
+            };
+            assert!(gone.norm() < 1e-9, "{phase:?}: {gone}");
         }
     }
 }

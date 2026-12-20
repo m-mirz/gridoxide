@@ -14,7 +14,6 @@ use gridoxide::ac_sensitivity::{AcSensitivity, Function, Variable};
 use gridoxide::branch_flow::Terminal;
 use gridoxide::linear::{DcApproximation, DcOptions, DcSensitivity, dc_branches, dc_power_flow};
 use gridoxide::network::{build_ybus, stamp_shunts};
-use gridoxide::pgm::shortcircuit::short_circuit_from_pgm;
 use gridoxide::pgm::{PgmInput, pgm_to_buses_and_branches};
 use gridoxide::run_power_flow;
 use gridoxide::se::bad_data::{self, Candidates};
@@ -22,7 +21,7 @@ use gridoxide::se::constraints::Constraints;
 use gridoxide::se::jacobian::StateLayout;
 use gridoxide::se::nr::{SeMethod, SeOptions, SeStatus, estimate, linear_start};
 use gridoxide::se::observability;
-use gridoxide::shortcircuit::{SequenceValue, ShortCircuitOptions, VoltageScaling};
+use gridoxide::shortcircuit::{SequenceValue, VoltageScaling};
 use gridoxide::solver::SolveStatus;
 
 fn main() {
@@ -1980,135 +1979,189 @@ fn print_forward(
     Ok(())
 }
 
-/// Runs an IEC 60909 short-circuit calculation over the PGM document at `path`.
-///
-/// Prints what a protection study actually reads off: what each fault draws,
-/// what each source contributes to it, what the branches and shunts between
-/// them carry, and how far the voltage collapses across the rest of the
-/// network while it does.
+/// The currents of a short circuit and what feeds it, or the current of one at every node.
 fn run_short_circuit(a: &args::ShortCircuitArgs) -> Result<(), String> {
-    let path = a.path.as_str();
-    let s_base_va = 1e6;
-    let raw = fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?;
-    let input: PgmInput = serde_json::from_str(&raw).map_err(|e| format!("parsing {path}: {e}"))?;
+    use args::{FaultKind, FaultMethod, Phase};
+    use gridoxide::model::{Fault, IecNetwork, ShortCircuitMethod, ShortCircuitOptions};
+    use gridoxide::shortcircuit::{FaultPhase, FaultType};
 
-    let scaling = match a.scaling {
-        args::Scaling::Max => VoltageScaling::Maximum,
-        args::Scaling::Min => VoltageScaling::Minimum,
+    let options = ShortCircuitOptions {
+        method: match a.method {
+            FaultMethod::Iec60909 => ShortCircuitMethod::Iec60909,
+            FaultMethod::Sources => ShortCircuitMethod::Sources,
+        },
+        scaling: match a.scaling {
+            args::Scaling::Max => VoltageScaling::Maximum,
+            args::Scaling::Min => VoltageScaling::Minimum,
+        },
+        ..Default::default()
     };
-    let opts = ShortCircuitOptions { scaling };
+    let kind = a.kind.map(|kind| match kind {
+        FaultKind::ThreePhase => FaultType::ThreePhase,
+        FaultKind::SinglePhaseToGround => FaultType::SinglePhaseToGround,
+        FaultKind::TwoPhase => FaultType::TwoPhase,
+        FaultKind::TwoPhaseToGround => FaultType::TwoPhaseToGround,
+    });
 
-    let (net, report) =
-        short_circuit_from_pgm(&input, s_base_va, 50.0, opts).map_err(|e| format!("{e}"))?;
-
-    if report.faults.is_empty() {
-        println!(
-            "note: this document declares no active `fault`, so what follows is the \
-             pre-fault state under the scaled source voltages"
-        );
-    }
-
+    let model = gridoxide::load::model(&[a.path.as_str().into()], &Default::default())?;
+    let faults = match &a.node {
+        Some(node) => vec![Fault {
+            phase: a.phase.map(|phase| match phase {
+                Phase::A => FaultPhase::A,
+                Phase::B => FaultPhase::B,
+                Phase::C => FaultPhase::C,
+                Phase::Ab => FaultPhase::Ab,
+                Phase::Ac => FaultPhase::Ac,
+                Phase::Bc => FaultPhase::Bc,
+            }),
+            r: a.r,
+            x: a.x,
+            ..Fault::bolted(node, kind.unwrap_or(FaultType::ThreePhase))
+        }],
+        None if kind.is_none() && a.path.to_ascii_lowercase().ends_with(".json") => {
+            let raw = fs::read_to_string(&a.path).map_err(|e| format!("{}: {e}", a.path))?;
+            let input = serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", a.path))?;
+            gridoxide::pgm::model::faults(&input).map_err(|e| format!("{}: {e}", a.path))?
+        }
+        None => Vec::new(),
+    };
+    let iec = options.method == ShortCircuitMethod::Iec60909;
     println!(
-        "{} node(s), {} fault(s), {} source(s), voltage scaling = {}",
-        net.n_nodes,
-        report.faults.len(),
-        report.sources.len(),
-        match scaling {
+        "{}, {}",
+        if iec {
+            "IEC 60909"
+        } else {
+            "every external grid behind its own voltage"
+        },
+        match options.scaling {
             VoltageScaling::Maximum => "c_max (largest current)",
             VoltageScaling::Minimum => "c_min (smallest current)",
         }
     );
 
-    // Node ids, not gridoxide's indices: a fault is reported against the
-    // document the user wrote.
-    let mut by_index: Vec<(u64, usize)> =
-        net.node_idx.iter().map(|(&id, &idx)| (id, idx)).collect();
-    by_index.sort();
-
-    if !report.faults.is_empty() {
-        println!("\nfault currents (A):");
-        for fault in &report.faults {
-            println!(
-                "  fault {:>6}: a = {:>12.2}, b = {:>12.2}, c = {:>12.2}",
-                fault.id, fault.i_f[0], fault.i_f[1], fault.i_f[2]
-            );
+    if !iec {
+        if faults.is_empty() {
+            return Err("the method of sources needs a fault: name its --node".into());
+        }
+        let result = model
+            .short_circuit(&faults, options)
+            .map_err(|e| e.to_string())?;
+        print_short_circuit(&result);
+        return Ok(());
+    }
+    let network = IecNetwork::new(&model, options.scaling).map_err(|e| e.to_string())?;
+    if faults.is_empty() {
+        let kind = kind.unwrap_or(FaultType::ThreePhase);
+        let currents = network.currents(&model, kind).map_err(|e| e.to_string())?;
+        println!("\ninitial short-circuit current at each node (A):");
+        for (id, ik) in currents.iter() {
+            println!("  {id}: {ik:.2}");
         }
     }
-
-    println!("\nsource contributions (A):");
-    for source in &report.sources {
+    if faults.len() > 1 {
         println!(
-            "  source {:>5}: a = {:>12.2}, b = {:>12.2}, c = {:>12.2}",
-            source.id, source.i[0], source.i[1], source.i[2]
+            "note: {} faults, each by itself; --method sources has them at the same time",
+            faults.len()
         );
     }
+    let results = network
+        .solve(&model, &faults, options.breaking_delay)
+        .map_err(|e| e.to_string())?;
+    for result in &results {
+        print_short_circuit(result);
+    }
+    print_decisions("assumed", &network.assumed);
+    print_decisions("left out", &network.left_out);
+    Ok(())
+}
 
-    // Terminal currents, both ends: what the branch nearest a fault carries is
-    // what protection has to clear, and the two ends differ by whatever the
-    // branch's own shunt draws.
-    if !report.branches.is_empty() {
-        println!("\nbranch currents (A):");
-        // By document id, as the node table is: the report's own order is
-        // lines, then transformers, then links, which is gridoxide's business
-        // rather than the reader's.
-        let mut by_id: Vec<_> = report.branches.iter().collect();
-        by_id.sort_by_key(|b| b.id);
-        for branch in by_id {
-            let mark = if branch.energized { ' ' } else { '*' };
-            println!(
-                "  branch {:>5}{mark} from: a = {:>12.2}, b = {:>12.2}, c = {:>12.2}",
-                branch.id, branch.i_from[0], branch.i_from[1], branch.i_from[2]
-            );
-            println!(
-                "  branch {:>5}{mark}   to: a = {:>12.2}, b = {:>12.2}, c = {:>12.2}",
-                branch.id, branch.i_to[0], branch.i_to[1], branch.i_to[2]
-            );
+/// What was decided, with the number of elements it was decided for.
+fn print_decisions(what: &str, decisions: &[gridoxide::model::Decision]) {
+    let mut count = std::collections::BTreeMap::new();
+    for d in decisions {
+        *count.entry((d.kind, d.what.as_str())).or_insert(0) += 1;
+    }
+    if !count.is_empty() {
+        println!("\n{what}:");
+    }
+    for ((kind, why), n) in count {
+        println!("  {n} {kind}(s): {why}");
+    }
+}
+
+fn print_short_circuit(result: &gridoxide::model::ShortCircuit) {
+    use num_complex::Complex;
+    let row = |what: String, i: &[Complex<f64>; 3]| {
+        let [a, b, c] = i.map(|i| i.norm());
+        println!("  {what}: a = {a:>12.2}, b = {b:>12.2}, c = {c:>12.2}");
+    };
+
+    println!("\nfault currents (A):");
+    for f in &result.faults {
+        row(format!("at {}", f.fault.node), &f.current);
+        println!("    I_k'' = {:.2}, S_k'' = {:.2} MVA", f.ik, f.power_mva);
+        if let Some(peak) = f.peak {
+            println!("    peak i_p = {peak:.2}");
         }
-        if report.branches.iter().any(|b| !b.energized) {
-            println!("  (* = de-energized)");
+        if let Some(breaking) = f.breaking {
+            println!("    breaking I_b = {breaking:.2}");
         }
     }
 
-    if !report.shunts.is_empty() {
-        println!("\nshunt currents (A):");
-        for shunt in &report.shunts {
-            println!(
-                "  shunt {:>6}: a = {:>12.2}, b = {:>12.2}, c = {:>12.2}",
-                shunt.id, shunt.i[0], shunt.i[1], shunt.i[2]
-            );
+    for (what, fed) in [
+        ("external grid", &result.external_grids),
+        ("generator", &result.generators),
+        ("load", &result.loads),
+    ] {
+        if !fed.is_empty() {
+            println!("\nfed by each {what} (A):");
+            for (id, i) in fed.iter() {
+                row(id.to_string(), i);
+            }
         }
     }
 
-    println!("\nnode voltages (p.u.):");
-    for (id, idx) in &by_index {
-        let node = &report.nodes[*idx];
-        let mark = if node.energized { ' ' } else { '*' };
+    for (what, branches) in [
+        ("line", &result.lines),
+        ("transformer", &result.transformers),
+    ] {
+        if !branches.is_empty() {
+            println!("\ninto each {what} (A):");
+            for (id, [from, to]) in branches.iter() {
+                row(format!("{id} from"), from);
+                row(format!("{id}   to"), to);
+            }
+        }
+    }
+    if !result.transformers3.is_empty() {
+        println!("\ninto each three-winding transformer (A):");
+        for (id, ends) in result.transformers3.iter() {
+            for (k, i) in ends.iter().enumerate() {
+                row(format!("{id} winding {}", k + 1), i);
+            }
+        }
+    }
+    if !result.shunts.is_empty() {
+        println!("\ninto each shunt (A):");
+        for (id, i) in result.shunts.iter() {
+            row(id.to_string(), i);
+        }
+    }
+
+    // The sequences show a fault's type: a three-phase one has the positive alone, one clear of earth
+    // no zero sequence.
+    println!("\nnode voltages to earth and their symmetrical components (p.u.):");
+    for (id, v) in result.voltages.iter() {
+        let [a, b, c] = v.map(|v| v.norm());
+        let s = SequenceValue::from_phase(v);
         println!(
-            "  node {:>6}{mark}: a = {:>8.5}, b = {:>8.5}, c = {:>8.5}",
-            id, node.u_pu[0], node.u_pu[1], node.u_pu[2]
-        );
-    }
-    if report.nodes.iter().any(|n| !n.energized) {
-        println!("  (* = de-energized: no path to any source, pinned at zero)");
-    }
-
-    // The sequence view, which is where a fault type's signature is legible:
-    // a three-phase fault is pure positive sequence, a two-phase fault clear
-    // of ground has no zero-sequence component at all, and anything involving
-    // ground has one.
-    println!("\nsymmetrical components of node voltage (p.u.):");
-    for (id, idx) in &by_index {
-        let s = SequenceValue::from_phase(&report.u_bus[*idx]);
-        println!(
-            "  node {:>6}: zero = {:>8.5}, positive = {:>8.5}, negative = {:>8.5}",
-            id,
+            "  {id}: a = {a:.5}, b = {b:.5}, c = {c:.5}; zero = {:.5}, positive = {:.5}, \
+             negative = {:.5}",
             s.zero.norm(),
             s.positive.norm(),
             s.negative.norm()
         );
     }
-
-    Ok(())
 }
 
 /// Runs a DC power flow over the PGM document at `path` and prints it.

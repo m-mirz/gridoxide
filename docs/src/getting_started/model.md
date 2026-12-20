@@ -71,7 +71,8 @@ m.loads[by_name["Load A"]].p = 250
   voltage. One with a droop control, which the model does not have, keeps its stated power, and
   `notes` names it.
 
-Not read yet: the zero sequence.
+- **Short-circuit data** of machines, networks and transformers, and the zero sequence of lines and
+  transformers, are read where the EQ has them. The zero sequence of shunts is not read yet.
 
 A model depends on no format. One can also be built from nothing: `Model()`, then
 `m.nodes.add("a", kv=10)` and so on.
@@ -124,7 +125,9 @@ The coupling follows from the **zero sequence**, so the three-phase power flow n
 - a line's `zero`, with `r`, `x`, `g` and `b`;
 - a shunt's `zero`, its conductance and susceptance;
 - a transformer's `windings`: how each is connected decides where zero-sequence current can flow. Its
-  zero-sequence impedance is the positive-sequence one.
+  zero-sequence impedance is `zero`, or else the positive-sequence one. `neutral` is what is between the
+  neutral of a grounded winding and earth, and `clock` the hours of the vector group that `shift` leaves
+  out.
 
 An element without it is named in an error. No value is assumed, as the result would depend on it: the
 zero-sequence reactance of an overhead line is typically two to four times the positive-sequence one,
@@ -224,6 +227,42 @@ with `(p, q)` into the branch at each end; `generators` and `external_grids` wit
 Generators and converters that hold one bus's voltage together share its reactive power in proportion to
 their ranges, and the first generator at the reference takes up the active power that balances the grid.
 These are MATPOWER's rules.
+
+## Short circuits
+
+`m.short_circuit(fault)` finds the currents of a short circuit and what feeds it, by the method of
+[IEC 60909](../short_circuit/iec60909.md):
+
+```python
+r = m.short_circuit("4")                    # three-phase, at node 4
+f = r.faults[0]
+f.ik, f.peak, f.breaking                    # A
+r.lines["line 4"]                           # phases a, b, c into it at each end, as complex numbers
+r.external_grids, r.generators              # what each feeds in
+
+r = m.short_circuit({"node": "4", "type": "single_phase_to_ground", "phase": "b", "r": 0.1})
+abs(r.voltages["4"][1])                     # per unit
+
+m.short_circuit_currents("two_phase")       # A, at every node
+m.short_circuit("4", scaling="min")         # the smallest current, which protection has to notice
+```
+
+The types are `three_phase`, `single_phase_to_ground`, `two_phase` and `two_phase_to_ground`.
+
+External grids feed in by their `short_circuit_mva`. A generator, and a motor among the loads, does so by
+its `infeed`:
+
+```python
+m.generators["g"].infeed = {"kind": "synchronous_machine", "rated_mva": 50, "x": 0.2}
+m.loads["m"].infeed = {"kind": "asynchronous_machine", "rated_mva": 5, "locked_rotor_current": 6}
+```
+
+One without it feeds nothing, so the current is too small: the result's `left_out` names it. `assumed`
+names what was taken where data is missing, and `corrections` has the standard's correction factors.
+
+`method="sources"` has every external grid behind its own voltage instead, with line charging and shunts,
+as power-grid-model does. It takes a list of faults that are there at the same time. Machines feed
+nothing. See [The Short-Circuit Problem](../short_circuit/index.md) for both.
 
 ## Optimal power flow
 

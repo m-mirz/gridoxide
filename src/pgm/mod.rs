@@ -15,7 +15,6 @@ pub mod model;
 #[cfg(feature = "opf")]
 pub mod opf;
 pub mod se;
-pub mod shortcircuit;
 
 // ── Input structs ─────────────────────────────────────────────────────────────
 
@@ -1065,6 +1064,7 @@ pub fn pgm_transformers_3ph(
                 t.uk,
                 s_base_va,
                 t.clock,
+                crate::network::TransformerEarth::default(),
             );
             Transformer3PhSeq {
                 from: id_to_idx[&t.from_node],
@@ -1115,6 +1115,7 @@ pub fn pgm_transformers_3ph(
                                 leg.uk,
                                 s_base_va,
                                 leg.clock,
+                                crate::network::TransformerEarth::default(),
                             );
                             Transformer3PhSeq {
                                 from: id_to_idx[&leg.node],

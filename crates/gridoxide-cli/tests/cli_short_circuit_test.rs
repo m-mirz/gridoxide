@@ -28,7 +28,12 @@ fn stdout_of(out: &Output) -> String {
 #[test]
 fn reports_fault_current_sources_and_voltages() {
     let path = fixture("three_phase_c_maximum");
-    let out = run(&["short-circuit", path.to_str().unwrap()]);
+    let out = run(&[
+        "short-circuit",
+        path.to_str().unwrap(),
+        "--method",
+        "sources",
+    ]);
     assert!(
         out.status.success(),
         "{}",
@@ -36,26 +41,34 @@ fn reports_fault_current_sources_and_voltages() {
     );
 
     let text = stdout_of(&out);
-    for section in [
-        "fault currents (A):",
-        "source contributions (A):",
-        "branch currents (A):",
-        "shunt currents (A):",
-        "node voltages (p.u.):",
-        "symmetrical components of node voltage (p.u.):",
+    // The document's fault, and everything by the document's ids.
+    for part in [
+        "fault currents (A):\n  at 3: a =",
+        "fed by each external grid (A):\n  4: a =",
+        "into each line (A):\n  7 from: a =",
+        "into each transformer (A):\n  6 from: a =",
+        "into each shunt (A):\n  9: a =",
+        "node voltages to earth and their symmetrical components (p.u.):\n  0: a =",
     ] {
-        assert!(text.contains(section), "missing {section:?} in:\n{text}");
+        assert!(text.contains(part), "missing {part:?} in:\n{text}");
     }
-    // Every node and both sources reported, by their document ids.
-    for id_line in [
-        "fault     10:",
-        "source     4:",
-        "node      3 :",
-        "branch     8  from:",
-        "shunt      9:",
-    ] {
-        assert!(text.contains(id_line), "missing {id_line:?} in:\n{text}");
-    }
+}
+
+/// The fault of the command line goes before the document's.
+#[test]
+fn a_fault_at_a_node() {
+    let path = fixture("three_phase_c_maximum");
+    let fault = ["--node", "2", "--type", "two-phase", "--phase", "ab"];
+    let out = run(&[&["short-circuit", path.to_str().unwrap()], &fault[..]].concat());
+    let text = stdout_of(&out);
+    assert!(text.contains("at 2: a ="), "{text}");
+    assert!(text.contains("c =         0.00"), "{text}");
+    assert!(text.contains("peak i_p"), "{text}");
+
+    let out = run(&["short-circuit", path.to_str().unwrap(), "--node", "77"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("77"), "{err}");
 }
 
 /// The default is `c_max`, and it has to be, because the maximum current is
@@ -96,11 +109,9 @@ fn minimum_scaling_gives_a_smaller_fault_current() {
     assert!(small.contains("c_min"), "{small}");
 
     let current = |text: &str| -> f64 {
-        // The section header also begins with "fault", so match on the shape
-        // of a data row instead.
         let line = text
             .lines()
-            .find(|l| l.trim_start().starts_with("fault ") && l.contains(": a = "))
+            .find(|l| l.trim_start().starts_with("at ") && l.contains(": a = "))
             .expect("a fault current line");
         line.split("a = ")
             .nth(1)
@@ -119,11 +130,9 @@ fn minimum_scaling_gives_a_smaller_fault_current() {
     );
 }
 
-/// A document with no `fault` is not an error — it is a network under its
-/// scaled source voltages — but it should say so rather than print an empty
-/// table.
+/// A grid without a fault gets the current of one at every node.
 #[test]
-fn a_document_without_faults_says_so() {
+fn without_a_fault_it_is_every_node() {
     let dir = std::env::temp_dir().join("gridoxide_sc_cli_no_fault");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("input.json");
@@ -142,7 +151,9 @@ fn a_document_without_faults_says_so() {
         String::from_utf8_lossy(&out.stderr)
     );
     let text = stdout_of(&out);
-    assert!(text.contains("no active `fault`"), "{text}");
+    // 10 GVA at 10 kV.
+    assert!(text.contains("at each node"), "{text}");
+    assert!(text.contains("  1: 577350.27"), "{text}");
 }
 
 #[test]

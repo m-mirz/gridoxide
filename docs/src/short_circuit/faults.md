@@ -46,7 +46,7 @@ injected current instead. Letting an infinity into the matrix would produce `NaN
 current.
 
 The practical consequence for input data: **`r_f = x_f = 0` means bolted**, and that is the
-default when a `fault` omits them. A fault that draws no current is not something the component can
+default when a `fault` omits them, as it is for `r` and `x` of a fault on a model. A fault that draws no current is not something the component can
 express, because it would not be a fault.
 
 ## Reading the symmetrical components
@@ -69,7 +69,7 @@ Both properties are asserted directly in `python/tests/test_short_circuit.py`.
 
 ## Multiple simultaneous faults
 
-Several faults may be declared at once, on the same bus or on different ones, subject to one
+The method of sources takes several faults at once, on the same bus or on different ones, subject to one
 restriction: **they must all share a fault type and phase.** The boundary conditions of different
 types rewrite the same matrix entries in incompatible ways, so "one of each, at once" is not a
 well-posed linear system. Mixing them returns `ShortCircuitError::MixedFaultTypes` rather than a

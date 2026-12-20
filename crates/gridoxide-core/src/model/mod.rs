@@ -31,20 +31,26 @@ use std::sync::{Arc, Mutex};
 pub mod balanced;
 mod dc;
 mod equipment;
+mod iec;
 pub mod phases;
 mod result;
+mod short_circuit;
 mod table;
 mod topology;
 
 pub use balanced::BalancedNetwork;
 pub use dc::{DcGrid, DcPoint};
 pub use equipment::{
-    Area, Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Line, Load,
-    Node, Power, Shunt, Switch, TapChanger, TapControl, TapStep, Transformer, Transformer3,
-    Winding, ZeroSequence,
+    Area, Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Infeed,
+    InfeedLevel, Line, Load, Node, Power, Shunt, Switch, TapChanger, TapControl, TapStep,
+    Transformer, Transformer3, Winding, ZeroSequence,
 };
+pub use iec::{Correction, Decision, IecNetwork};
 pub use phases::PhaseNetwork;
 pub use result::{ConverterFlow, Flow, PowerFlow, TapResult, Voltage};
+pub use short_circuit::{
+    Fault, FaultCurrent, ShortCircuit, ShortCircuitMethod, ShortCircuitOptions,
+};
 pub use table::Table;
 pub use topology::Topology;
 
@@ -227,6 +233,27 @@ impl Model {
     pub fn power_flow_3ph(&self) -> Result<PowerFlow<[f64; 3]>, ModelError> {
         PhaseNetwork::new(self)?.solve(self)
     }
+
+    /// The currents of faults that are there at the same time, and what feeds them.
+    ///
+    /// By IEC 60909's method ([`ShortCircuitMethod::Iec60909`]) it is one fault at a time; an
+    /// [`IecNetwork`] takes many on one factorization.
+    pub fn short_circuit(
+        &self,
+        faults: &[Fault],
+        options: ShortCircuitOptions,
+    ) -> Result<ShortCircuit, ModelError> {
+        short_circuit::solve(self, faults, options)
+    }
+
+    /// The initial short-circuit current of a bolted fault at each node, A, by IEC 60909's method.
+    pub fn short_circuit_currents(
+        &self,
+        kind: crate::shortcircuit::FaultType,
+        scaling: crate::shortcircuit::VoltageScaling,
+    ) -> Result<Table<f64>, ModelError> {
+        IecNetwork::new(self, scaling)?.currents(self, kind)
+    }
 }
 
 impl Line {
@@ -242,10 +269,70 @@ impl Line {
             g: 0.0,
             b: 0.0,
             zero: None,
+            end_temperature: None,
             rating_mva: None,
             rating_a: [None; 2],
             angle_min: None,
             angle_max: None,
+        }
+    }
+}
+
+impl Transformer {
+    /// A transformer of this impedance, in ohm on the `to` side, with everything else left out.
+    pub fn new(
+        from: impl Into<String>,
+        to: impl Into<String>,
+        rated_kv: [f64; 2],
+        r: f64,
+        x: f64,
+    ) -> Self {
+        Self {
+            name: None,
+            from: from.into(),
+            to: to.into(),
+            in_service: Ends::default(),
+            rated_kv,
+            r,
+            x,
+            g: 0.0,
+            b: 0.0,
+            shift: 0.0,
+            clock: 0,
+            tap: None,
+            windings: None,
+            zero: None,
+            neutral: [[0.0; 2]; 2],
+            rated_mva: None,
+            generator_unit: false,
+            rating_mva: None,
+            rating_a: [None; 2],
+            angle_min: None,
+            angle_max: None,
+        }
+    }
+}
+
+impl Transformer3 {
+    /// One of these impedances, in ohm of each winding, with everything else left out.
+    pub fn new(nodes: [String; 3], rated_kv: [f64; 3], r: [f64; 3], x: [f64; 3]) -> Self {
+        Self {
+            name: None,
+            nodes,
+            in_service: Ends::default(),
+            rated_kv,
+            r,
+            x,
+            g: [0.0; 3],
+            b: [0.0; 3],
+            shift: [0.0; 2],
+            clock: [0; 2],
+            taps: Vec::new(),
+            windings: None,
+            zero: None,
+            neutral: [[0.0; 2]; 3],
+            rated_mva: [None; 3],
+            rating_a: [None; 3],
         }
     }
 }
@@ -260,6 +347,7 @@ impl Load {
             p: p.into(),
             q: q.into(),
             kind: crate::types::ZipKind::ConstPower,
+            infeed: None,
         }
     }
 }
@@ -281,6 +369,7 @@ impl Generator {
             q_max: None,
             cost: None,
             kind: crate::types::ZipKind::ConstPower,
+            infeed: None,
         }
     }
 }

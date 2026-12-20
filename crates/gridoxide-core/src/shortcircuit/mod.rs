@@ -56,6 +56,7 @@ pub mod network;
 pub mod solver;
 
 use num_complex::Complex;
+use serde::{Deserialize, Serialize};
 
 pub use fortescue::SequenceValue;
 pub use iec::{
@@ -63,10 +64,7 @@ pub use iec::{
     SeqBranch, SeqNetwork, SeqShunt, breaking_current, kappa, peak_current,
 };
 pub use network::{ScNetwork3Ph, ScSource};
-pub use solver::{
-    BranchResult, FaultResult, NodeResult, ShortCircuitError, ShortCircuitReport, ShuntResult,
-    SourceResult, short_circuit,
-};
+pub use solver::{ShortCircuitError, ShortCircuitReport, short_circuit};
 
 /// The nominal phase angles, in the order power-grid-model's own
 /// `ComplexValue<asymmetric_t>` scalar constructor produces: `[x, x·a², x·a]`
@@ -78,10 +76,8 @@ pub(crate) const PHASE_ANG: [f64; 3] = [
 ];
 
 /// Which of the four fault situations IEC 60909 distinguishes.
-///
-/// The discriminants are power-grid-model's own `FaultType` codes, as they
-/// appear on `pgm::PgmFault::fault_type`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FaultType {
     /// All three phases shorted together (and to ground). The balanced case,
     /// and usually — though not always — the largest current.
@@ -96,19 +92,7 @@ pub enum FaultType {
 }
 
 impl FaultType {
-    /// Reads power-grid-model's integer code.
-    pub fn from_code(code: i8) -> Result<Self, ShortCircuitError> {
-        match code {
-            0 => Ok(Self::ThreePhase),
-            1 => Ok(Self::SinglePhaseToGround),
-            2 => Ok(Self::TwoPhase),
-            3 => Ok(Self::TwoPhaseToGround),
-            other => Err(ShortCircuitError::UnknownFaultType(other)),
-        }
-    }
-
-    /// The phase combination this fault type assumes when the document leaves
-    /// `fault_phase` at its default sentinel.
+    /// The phase combination this fault type assumes when none is given.
     ///
     /// Mirrors power-grid-model's `Fault::get_fault_phase`. **Note that the
     /// two two-phase types default to `bc`, not `ab`** — most of the reference
@@ -125,7 +109,8 @@ impl FaultType {
 }
 
 /// Which phase or phase pair a fault involves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FaultPhase {
     Abc,
     A,
@@ -137,22 +122,19 @@ pub enum FaultPhase {
 }
 
 impl FaultPhase {
-    /// Reads power-grid-model's integer code. `-1` is its `default_value`
-    /// sentinel, which is not a phase — it is resolved against the fault type
-    /// by [`FaultType::default_phase`], so it is returned as `None` here
-    /// rather than guessed at.
-    pub fn from_code(code: i8) -> Result<Option<Self>, ShortCircuitError> {
-        match code {
-            -1 => Ok(None),
-            0 => Ok(Some(Self::Abc)),
-            1 => Ok(Some(Self::A)),
-            2 => Ok(Some(Self::B)),
-            3 => Ok(Some(Self::C)),
-            4 => Ok(Some(Self::Ab)),
-            5 => Ok(Some(Self::Ac)),
-            6 => Ok(Some(Self::Bc)),
-            other => Err(ShortCircuitError::UnknownFaultPhase(other)),
-        }
+    /// Whether a fault of this type can be between these phases.
+    pub fn fits(self, fault: FaultType) -> bool {
+        let phases = match self {
+            Self::Abc => 3,
+            Self::A | Self::B | Self::C => 1,
+            Self::Ab | Self::Ac | Self::Bc => 2,
+        };
+        phases
+            == match fault {
+                FaultType::ThreePhase => 3,
+                FaultType::SinglePhaseToGround => 1,
+                FaultType::TwoPhase | FaultType::TwoPhaseToGround => 2,
+            }
     }
 
     /// The zero-based phase indices this involves, as
@@ -214,7 +196,6 @@ pub enum FaultAdmittance {
     /// faulted bus's equations rather than adding to them. Letting an infinity
     /// into the matrix would produce `NaN`, not a large current.
     ///
-    /// This is the default for a `fault` entry that specifies no `r_f`/`x_f`.
     Bolted,
     /// A fault through a finite admittance, per unit.
     Finite(Complex<f64>),
@@ -223,24 +204,10 @@ pub enum FaultAdmittance {
 /// One fault, resolved against the network it applies to.
 #[derive(Clone, Copy, Debug)]
 pub struct Fault {
-    /// The document's own `fault` id, carried through to the result.
-    pub id: u64,
-    /// Physical node index of the faulted bus.
     pub bus: usize,
     pub fault_type: FaultType,
     pub fault_phase: FaultPhase,
     pub y_fault: FaultAdmittance,
-}
-
-/// Options for a short-circuit calculation.
-///
-/// Deliberately small, and for the same reason [`crate::linear::DcOptions`] is:
-/// a direct solve has no tolerance and no iteration limit. The only real
-/// choice IEC 60909 leaves open at this level is maximum versus minimum
-/// current.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ShortCircuitOptions {
-    pub scaling: VoltageScaling,
 }
 
 #[cfg(test)]
@@ -276,10 +243,11 @@ mod tests {
     }
 
     #[test]
-    fn the_default_phase_sentinel_is_not_mistaken_for_a_phase() {
-        assert_eq!(FaultPhase::from_code(-1).unwrap(), None);
-        assert_eq!(FaultPhase::from_code(0).unwrap(), Some(FaultPhase::Abc));
-        assert!(FaultPhase::from_code(9).is_err());
+    fn a_fault_names_as_many_phases_as_it_has() {
+        assert!(FaultPhase::Abc.fits(FaultType::ThreePhase));
+        assert!(FaultPhase::B.fits(FaultType::SinglePhaseToGround));
+        assert!(!FaultPhase::B.fits(FaultType::TwoPhase));
+        assert!(FaultPhase::Ac.fits(FaultType::TwoPhaseToGround));
     }
 
     #[test]

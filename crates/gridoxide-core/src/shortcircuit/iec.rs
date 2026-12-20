@@ -187,6 +187,11 @@ impl<'a> IecShortCircuit<'a> {
         [0, 1, 2].map(|s| self.column(s, node).map(|z| z[node]))
     }
 
+    /// Whether something feeds a three-phase fault at `node`.
+    pub fn is_fed(&self, node: usize) -> bool {
+        self.seq[POSITIVE_SEQ].grounded[node]
+    }
+
     /// The diagonal of the inverse of sequence `s`: the Thevenin impedance
     /// at every node, per unit.
     fn diagonal(&self, s: usize) -> Vec<Option<C>> {

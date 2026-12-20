@@ -1,7 +1,8 @@
 # A Fault Current, by Hand
 
 One node, one source, one fault. Everything on this page can be checked with a calculator, and every
-figure quoted from gridoxide was produced by running the command shown.
+figure quoted from gridoxide was produced by running the command shown. It is the method of sources; by
+[IEC 60909's](./iec60909.md) the source's impedance would be \\(c\\) times as large.
 
 ## The system
 
@@ -90,18 +91,19 @@ u_1 = \frac{806.90}{5773.50} = 0.13976\ \text{p.u.}
 ```console
 $ gridox short-circuit \
       tests/data/pgm/short_circuit/single_node_source_three_phase_c_maximum/input.json \
-      --scaling max
+      --method sources
 
-1 node(s), 1 fault(s), 1 source(s), voltage scaling = c_max (largest current)
+every external grid behind its own voltage, c_max (largest current)
 
 fault currents (A):
-  fault      3: a =      5705.75, b =      5705.75, c =      5705.75
+  at 1: a =      5705.75, b =      5705.75, c =      5705.75
+    I_k'' = 5705.75, S_k'' = 98.83 MVA
 
-node voltages (p.u.):
-  node      1 : a =  0.13976, b =  0.13976, c =  0.13976
+fed by each external grid (A):
+  2: a =      5705.75, b =      5705.75, c =      5705.75
 
-symmetrical components of node voltage (p.u.):
-  node      1: zero =  0.00000, positive =  0.13976, negative =  0.00000
+node voltages to earth and their symmetrical components (p.u.):
+  1: a = 0.13976, b = 0.13976, c = 0.13976; zero = 0.00000, positive = 0.13976, negative = 0.00000
 ```
 
 Both hand figures to every digit printed, and the sequence line is the expected signature: positive
@@ -170,16 +172,19 @@ Taking the magnitudes naively — \\(1.10 - 0.20618 = 0.89382\\) — is wrong in
 is a good demonstration that the small angle is real and not rounding.
 
 ```console
-$ gridox short-circuit docs/examples/one-node-slg.json --scaling max
+$ gridox short-circuit docs/examples/one-node-slg.json --method sources
+
+every external grid behind its own voltage, c_max (largest current)
 
 fault currents (A):
-  fault      3: a =      3571.15, b =         0.00, c =         0.00
+  at 1: a =      3571.15, b =         0.00, c =         0.00
+    I_k'' = 3571.15, S_k'' = 61.85 MVA
 
-node voltages (p.u.):
-  node      1 : a =  0.08747, b =  1.36844, c =  1.33922
+fed by each external grid (A):
+  2: a =      3571.15, b =         0.00, c =         0.00
 
-symmetrical components of node voltage (p.u.):
-  node      1: zero =  0.61854, positive =  0.89414, negative =  0.20618
+node voltages to earth and their symmetrical components (p.u.):
+  1: a = 0.08747, b = 1.36844, c = 1.33922; zero = 0.61854, positive = 0.89414, negative = 0.20618
 ```
 
 All three sequence magnitudes to five decimals. Two more things are visible in that output and worth
@@ -207,8 +212,8 @@ and gridoxide agrees to the last digit printed. The number to look at, though, i
 there:
 
 ```text
-symmetrical components of node voltage (p.u.):
-  node      1: zero =  0.00000, positive =  0.57990, negative =  0.52099
+node voltages to earth and their symmetrical components (p.u.):
+  1: a = 0.59049, b = 0.51427, c = 1.10000; zero = 0.00000, positive = 0.57990, negative = 0.52099
 ```
 
 **Zero sequence is exactly zero**, because \\(Z_0\\) does not appear in the formula at all. There is
@@ -223,5 +228,5 @@ Every number above is an **initial symmetrical** short-circuit current \\(I_k''\
 switchgear datasheet actually lists — the peak current \\(i_p\\), the breaking current \\(I_b\\), the
 thermal equivalent \\(I_{th}\\) — are derived from \\(I_k''\\) by further standard factors. The
 standard's own method computes the first two, see
-[IEC 60909 from a CGMES Model](./iec_cgmes.md); the third is not implemented, see
+[The Method of IEC 60909](./iec60909.md); the third is not implemented, see
 [deliberate omissions](./index.md#deliberate-omissions).

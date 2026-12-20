@@ -29,12 +29,6 @@ pub mod dynamics;
 pub mod gridox_file;
 #[cfg(feature = "iidm")]
 pub mod iidm;
-#[cfg(any(
-    feature = "ucte",
-    feature = "iidm",
-    feature = "cgmes",
-    feature = "matpower"
-))]
 pub mod load;
 #[cfg(feature = "matpower")]
 pub mod matpower;

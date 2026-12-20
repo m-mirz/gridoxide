@@ -21,7 +21,7 @@ pub struct Topology {
     pub notes: Vec<String>,
 }
 
-fn invalid(kind: &str, id: &str, what: impl std::fmt::Display) -> ModelError {
+pub(super) fn invalid(kind: &str, id: &str, what: impl std::fmt::Display) -> ModelError {
     ModelError::Invalid(format!("{kind} \"{id}\": {what}"))
 }
 
@@ -223,6 +223,12 @@ pub(super) struct Leg {
     pub windings: Option<[Winding; 2]>,
     /// The vector group's hour, 0 to 11, where the shift is a whole one.
     pub clock: i32,
+    /// What `tap` lacks of the angle, for the phases: the hours the shift leaves out.
+    pub turn: Complex<f64>,
+    /// The series impedance in the zero sequence, where it has one of its own.
+    pub z0: Option<Complex<f64>>,
+    /// Between each end's neutral and earth, on the base of that end.
+    pub neutral: [Complex<f64>; 2],
     /// Of a tap changer that is to hold something, what each of its positions does to the leg.
     pub changer: Option<types::TapChanger>,
 }
@@ -232,6 +238,11 @@ pub(super) struct Branches {
     pub legs: Vec<Leg>,
     /// The nominal voltage of each star point, kV. They are numbered after the buses.
     pub stars: Vec<f64>,
+}
+
+/// `[resistance, reactance]` as one number.
+pub(super) fn complex([r, x]: [f64; 2]) -> Complex<f64> {
+    Complex::new(r, x)
 }
 
 fn pu(r: f64, x: f64, base: f64) -> Complex<f64> {
@@ -246,8 +257,12 @@ fn finite(kind: &str, id: &str, values: &[f64]) -> Result<(), ModelError> {
     }
 }
 
-fn clock(shift: f64) -> i32 {
-    ((shift / 30.0).round() as i32).rem_euclid(12)
+fn clock(shift: f64, left_out: i32) -> i32 {
+    ((shift / 30.0).round() as i32 + left_out).rem_euclid(12)
+}
+
+fn turn(hours: i32) -> Complex<f64> {
+    Complex::from_polar(1.0, f64::from(hours) * std::f64::consts::FRAC_PI_6)
 }
 
 impl Branches {
@@ -292,6 +307,7 @@ impl Branches {
             let from = topology.bus(model, "transformer", id, &t.from)?;
             let to = topology.bus(model, "transformer", id, &t.to)?;
             finite("transformer", id, &[t.r, t.x, t.g, t.b, t.shift])?;
+            finite("transformer", id, &t.neutral.concat())?;
             let tapped = tapped("transformer", id, t.rated_kv, t.tap.as_slice())?;
             let (Some(from), Some(to), Ends([a, b])) = (from, to, t.in_service) else {
                 continue;
@@ -332,7 +348,13 @@ impl Branches {
                 y_shunt: Complex::new(t.g, t.b) * base,
                 tap,
                 windings: t.windings,
-                clock: clock(t.shift),
+                clock: clock(t.shift, t.clock),
+                turn: turn(t.clock),
+                z0: t.zero.map(|[r, x]| pu(r, x, base)),
+                neutral: [
+                    complex(t.neutral[0]) / base_ohm(kv_from),
+                    complex(t.neutral[1]) / base,
+                ],
                 changer: changer.transpose()?.flatten(),
             });
         }
@@ -346,6 +368,7 @@ impl Branches {
             }
             finite(kind, id, &[t.r, t.x, t.g, t.b].concat())?;
             finite(kind, id, &t.shift)?;
+            finite(kind, id, &t.neutral.concat())?;
             let tapped = tapped(kind, id, t.rated_kv, &t.taps)?;
             // A winding out of service leaves the other two coupled through the star point, so it
             // is left out alone. One in service at a node out of service takes the rest with it.
@@ -362,7 +385,10 @@ impl Branches {
                 let Some(bus) = at[w] else { continue };
                 // The star point turns with the first winding, so that leg has no shift or vector
                 // group of its own.
-                let shift = if w == 0 { 0.0 } else { t.shift[w - 1] };
+                let (shift, hours) = match w {
+                    0 => (0.0, 0),
+                    _ => (t.shift[w - 1], t.clock[w - 1]),
+                };
                 let base = base_ohm(topology.kv[bus]);
                 let at = |winding: Tapped| {
                     let y_series = one / pu(t.r[w], winding.x.unwrap_or(t.x[w]), base);
@@ -390,7 +416,10 @@ impl Branches {
                     y_shunt: Complex::new(t.g[w], t.b[w]) * base,
                     tap,
                     windings,
-                    clock: clock(shift),
+                    clock: clock(shift, hours),
+                    turn: turn(hours),
+                    z0: t.zero.map(|of| pu(of[w][0], of[w][1], base)),
+                    neutral: [Complex::default(), complex(t.neutral[w]) / base],
                     changer: changer.transpose()?.flatten(),
                 });
             }
