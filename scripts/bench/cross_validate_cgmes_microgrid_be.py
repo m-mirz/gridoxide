@@ -1,24 +1,18 @@
 #!/usr/bin/env python3
 """Cross-validates gridoxide's CGMES import + solve against pypowsybl's own
 independent CGMES import + AC load flow, on the *same* ENTSO-E MicroGrid-BE-MAS
-conformance files `tests/cgmes_microgrid_be_test.rs` already checks against
-its fixture's own published `SvVoltage` values. That Rust test's own doc
-comment already claimed pypowsybl "also deviates from this fixture's
-published SV values by a comparable few percent" — this script is what
-actually computes and asserts that, instead of it being a one-off manual
-finding recorded only in prose.
+conformance files `tests/cgmes_sv_test.rs` checks against the published
+`SvVoltage` values. Those have the reactive limits enforced, which neither
+tool does here.
 
 Usage: python3 cross_validate_cgmes_microgrid_be.py [--tol 0.01] [--angle-tol 0.3]
 
-Requires `pypowsybl`: pip install pypowsybl
+Requires `pypowsybl` (pip install pypowsybl) and gridoxide's own bindings,
+built with the `cgmes` feature (docs/src/getting_started/python.md).
 
 How the two sides are obtained:
-- gridoxide's own solve comes from `examples/cgmes_microgrid_be_dump.rs`
-  (built with `cargo run --release --example cgmes_microgrid_be_dump
-  --features cgmes`, run here as a subprocess and its JSON stdout parsed) —
-  there's no Python binding for CGMES import, only for PGM-JSON (see
-  src/python.rs), so this is the simplest way to get gridoxide's per-bus
-  result into this script.
+- gridoxide loads the 5 files with `buses="reported"`, so that its nodes are
+  the `TopologicalNode`s.
 - pypowsybl loads the same 5 files (EQ_BD + EQ/SSH/TP/SV for BE-MAS) zipped
   together on the fly (pypowsybl's CGMES importer needs one archive/file,
   not a directory — confirmed empirically: pointing it at the BE-MAS
@@ -31,7 +25,7 @@ How the two sides are obtained:
   only) — the closest match to gridoxide's own flat-start, single-slack,
   no-reactive-limit-enforcement Newton-Raphson.
 
-Matching buses between the two tools: gridoxide's dump is keyed by
+Matching buses between the two tools: gridoxide's result is keyed by
 TopologicalNode mRID directly. pypowsybl's bus IDs are *not* TopologicalNode
 mRIDs — empirically, IIDM's bus-view bus ID is
 "<ConnectivityNodeContainer mRID>_<index>" (confirmed by cross-referencing
@@ -52,8 +46,7 @@ left at its default `FIRST_SLACK`, so that slack bus also becomes the angle
 reference), so both tools' angle solutions share the same physical pivot
 bus. That still leaves an arbitrary constant offset between the two: OpenLoadFlow
 fixes its reference bus's own angle at 0 deg, while gridoxide's slack angle
-is set to this fixture's *published* SV angle (e.g. 340.9585 deg — see
-`src/cgmes.rs`'s own comment on why, near where it reads `TopologicalIsland`).
+is set to this fixture's *published* SV angle (e.g. 340.9585 deg).
 So each side's angles are separately rebased to 0 at that shared bus before
 comparing — a single global rotation correction, not a per-bus fudge, since
 only relative angle differences between buses are physically meaningful in
@@ -65,47 +58,18 @@ solve) so `match_buses` can resolve that TN to a concrete bus ID the normal
 way — only then can a second, slack-pinned solve be run for the actual
 comparison.
 
-Tolerance: empirically, per-bus deviation between gridoxide and pypowsybl on
-this fixture now tops out around 0.22% (the 10.5 kV bus) now that gridoxide
-models `StaticVarCompensator`'s voltage regulation (see `src/cgmes.rs`'s
-Step 8) — before that, the Series-Compensator-side substation (which hosts
-an in-service, voltage-mode-regulating SVC targeting 229.5 kV per its
-`RegulatingControl`) was gridoxide's worst mismatch at 3.3%, since that
-device wasn't converted at all and its voltage pin was silently dropped.
-The remaining sub-1% gap is consistent with `tests/cgmes_microgrid_be_test.rs`'s
-own "few percent" deviation from the published SV values (a
-boundary-truncated sub-model solved with simple fixed-injection
-equivalents, not a correctness bug in either tool - see that test's doc
-comment). `--tol` defaults to 0.01 (1%), comfortably above the observed max
-with headroom for minor pypowsybl-version differences.
-
-With the same reference bus pinned on both sides, per-bus angle deviation
-now tops out around 0.07 degrees, now that gridoxide also converts
-`ACLineSegment.gch` (shunt conductance — real, not just reactive, line
-charging) into a `Line.g_shunt` term stamped into the Y-bus (`src/cgmes.rs`'s
-Step 4, `crates/gridoxide-core/src/network.rs`'s `build_ybus`). Before that fix, gridoxide simply
-dropped `gch` (despite its own comment already documenting the field),
-undercounting real-power losses on `BE-Line_6`/`BE-Line_2` (~6 MW and ~3 MW
-respectively at nominal voltage) — both of which feed straight into the
-SVC-regulated substation. A bus with a hard voltage-magnitude pin can only
-close a *reactive*-power mismatch by adjusting its own injection; it has no
-equivalent slack for *active* power, so the missing MW instead surfaced
-entirely as extra angle at that bus and its electrically-adjacent Series
-Compensator node (0.34 degrees, vs 0.00-0.10 degrees everywhere else in the
-unregulated part of the network) rather than as a voltage error.
-`--angle-tol` defaults to 0.3 degrees, still comfortable headroom over the
-observed max.
+Tolerance: the largest deviation is 0.03% in voltage and below 0.01 degrees
+in angle. `--tol` and `--angle-tol` default to 1% and 0.3
+degrees, with headroom for differences between pypowsybl versions.
 """
 import argparse
-import json
-import math
-import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
+import gridoxide
 import pypowsybl.loadflow as lf
 import pypowsybl.network as pn
 
@@ -114,38 +78,31 @@ BASE = REPO_ROOT / "tests/data/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid
 BE_DIR = BASE / "MicroGrid-BE-MAS"
 CIM_NS = "http://iec.ch/TC57/CIM100#"
 RDF_NS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+# BE-MAS's own EQ/SSH/TP/SV plus the separate EQ_BD boundary set.
+FILES = [
+    BASE / "MicroGrid-BD-MAS/20171002T0930Z_ENTSO-E_EQ_BD_2.xml",
+    *(BE_DIR / f"20210325T1530Z_1D_BE_{profile}_001.xml" for profile in ("EQ", "SSH", "TP", "SV")),
+]
 
 
-def run_gridoxide() -> dict:
-    """Runs examples/cgmes_microgrid_be_dump.rs and parses its JSON. That
-    binary also prints Newton-Raphson iteration diagnostics to stdout
-    (crates/gridoxide-core/src/solver.rs's own `println!`, shared with every other solver
-    caller — not specific to this example) ahead of the JSON, so only the
-    last line is parsed."""
-    proc = subprocess.run(
-        ["cargo", "run", "--release", "--example", "cgmes_microgrid_be_dump", "--features", "cgmes"],
-        cwd=REPO_ROOT, capture_output=True, text=True, check=True,
-    )
-    last_line = proc.stdout.strip().splitlines()[-1]
-    entries = json.loads(last_line)
-    return {e["mrid"].lstrip("_"): e for e in entries}
+def run_gridoxide() -> tuple[dict[str, tuple[float, float]], str]:
+    """Each TopologicalNode's voltage, kV and degrees, and the reference node,
+    all by mRID without its underscore."""
+    model = gridoxide.Model.load(FILES, buses="reported")
+    flow = model.power_flow()
+    voltages = {
+        node.lstrip("_"): (flow.v_kv[node], flow.angle[node]) for node in flow.v_kv
+    }
+    reference = next(id for id, node in model.nodes.items() if node.reference is not None)
+    return voltages, reference.lstrip("_")
 
 
 def build_be_mas_zip(tmp_dir: Path) -> Path:
-    """Zips the same 5 files tests/cgmes_microgrid_be_test.rs reads (BE-MAS's
-    own EQ/SSH/TP/SV plus the separate EQ_BD boundary set) into one archive —
-    pypowsybl's CGMES importer needs a single file/archive, not a directory."""
-    eq_bd = BASE / "MicroGrid-BD-MAS/20171002T0930Z_ENTSO-E_EQ_BD_2.xml"
-    files = [
-        eq_bd,
-        BE_DIR / "20210325T1530Z_1D_BE_EQ_001.xml",
-        BE_DIR / "20210325T1530Z_1D_BE_SSH_001.xml",
-        BE_DIR / "20210325T1530Z_1D_BE_TP_001.xml",
-        BE_DIR / "20210325T1530Z_1D_BE_SV_001.xml",
-    ]
+    """Zips the files into one archive — pypowsybl's CGMES importer needs a
+    single file/archive, not a directory."""
     zip_path = tmp_dir / "microgrid_be.zip"
     with zipfile.ZipFile(zip_path, "w") as zf:
-        for f in files:
+        for f in FILES:
             zf.write(f, arcname=f.name)
     return zip_path
 
@@ -192,14 +149,14 @@ def run_pypowsybl(zip_path: Path, slack_bus_id: str | None = None) -> "pandas.Da
     return network.get_buses()
 
 
-def match_buses(gridoxide: dict, tn_to_container: dict, powsybl_buses) -> list[tuple[str, float, float, str]]:
+def match_buses(voltages: dict, tn_to_container: dict, powsybl_buses) -> list[tuple[str, float, float, str]]:
     """Pairs each TopologicalNode mRID with its pypowsybl bus id, grouping by
     shared container and resolving multi-TN containers (see module
     docstring) via nearest-voltage-magnitude matching. Returns
     (tn_id, gridoxide_kv, pypowsybl_kv, pypowsybl_bus_id) tuples."""
     by_container: dict[str, list[str]] = {}
     for tn_id, container_id in tn_to_container.items():
-        if tn_id in gridoxide:
+        if tn_id in voltages:
             by_container.setdefault(container_id, []).append(tn_id)
 
     powsybl_by_container: dict[str, list[tuple[str, float]]] = {}
@@ -211,7 +168,7 @@ def match_buses(gridoxide: dict, tn_to_container: dict, powsybl_buses) -> list[t
     for container_id, tn_ids in by_container.items():
         candidates = list(powsybl_by_container.get(container_id, []))
         for tn_id in tn_ids:
-            gx_kv = gridoxide[tn_id]["voltage_mag"] * gridoxide[tn_id]["u_rated"] / 1e3
+            gx_kv = voltages[tn_id][0]
             if not candidates:
                 continue
             best = min(candidates, key=lambda c: abs(c[1] - gx_kv))
@@ -232,9 +189,10 @@ def main() -> None:
               "`git submodule update --init tests/data/CGMES-Test-Configurations`", file=sys.stderr)
         return
 
-    gridoxide = run_gridoxide()
+    voltages, slack_tn_id = run_gridoxide()
     tn_to_container = parse_tn_containers()
-    slack_tn_id = next(tn_id for tn_id, e in gridoxide.items() if e["bus_type"] == "Slack")
+    # The boundary's nodes are in no voltage level, and pypowsybl has no bus for them.
+    voltages = {tn_id: v for tn_id, v in voltages.items() if tn_id in tn_to_container}
 
     with tempfile.TemporaryDirectory() as tmp:
         zip_path = build_be_mas_zip(Path(tmp))
@@ -243,18 +201,18 @@ def main() -> None:
         # (see module docstring's "Angles" section for why this needs its
         # own solve rather than reusing the pinned one below).
         unforced_buses = run_pypowsybl(zip_path)
-        unforced_matches = match_buses(gridoxide, tn_to_container, unforced_buses)
+        unforced_matches = match_buses(voltages, tn_to_container, unforced_buses)
         slack_bus_id = next(bus_id for tn_id, _, _, bus_id in unforced_matches if tn_id == slack_tn_id)
 
         # Pass 2: the actual comparison, with pypowsybl's slack (and,
         # transitively, its angle reference) pinned to that same bus.
         powsybl_buses = run_pypowsybl(zip_path, slack_bus_id=slack_bus_id)
 
-    matches = match_buses(gridoxide, tn_to_container, powsybl_buses)
-    assert len(matches) == len(gridoxide), \
-        f"expected to match all {len(gridoxide)} TopologicalNodes, matched {len(matches)}"
+    matches = match_buses(voltages, tn_to_container, powsybl_buses)
+    assert len(matches) == len(voltages), \
+        f"expected to match all {len(voltages)} TopologicalNodes, matched {len(matches)}"
 
-    gx_slack_ang_deg = math.degrees(gridoxide[slack_tn_id]["voltage_ang"])
+    gx_slack_ang_deg = voltages[slack_tn_id][1]
     ps_slack_ang_deg = powsybl_buses.loc[slack_bus_id, "v_angle"]
 
     print(f"{'TopologicalNode':<38} {'gridoxide (kV)':>15} {'pypowsybl (kV)':>15} {'v diff':>8}"
@@ -269,7 +227,7 @@ def main() -> None:
         # published SV angle for its slack happens to fall, so an unwrapped
         # value (or a naive difference of two unwrapped values) can
         # spuriously read ~360° apart instead of ~0°.
-        gx_ang_deg = (math.degrees(gridoxide[tn_id]["voltage_ang"]) - gx_slack_ang_deg + 180) % 360 - 180
+        gx_ang_deg = (voltages[tn_id][1] - gx_slack_ang_deg + 180) % 360 - 180
         ps_ang_deg = (powsybl_buses.loc[bus_id, "v_angle"] - ps_slack_ang_deg + 180) % 360 - 180
         a_diff = abs((gx_ang_deg - ps_ang_deg + 180) % 360 - 180)
         worst_v = max(worst_v, v_diff)

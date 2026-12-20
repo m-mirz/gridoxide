@@ -1,16 +1,13 @@
-//! `SwitchTreatment::Constrain`: a switch as an exact equality.
+//! A switch as an exact equality, `θ_i = θ_j, V_i = V_j`.
 //!
-//! The oracle throughout is
-//! `SwitchTreatment::Regularize`, which is thoroughly covered elsewhere: a
-//! closed switch stamped as a very stiff branch and a closed switch enforced as
-//! `θ_i = θ_j, V_i = V_j` are two approximations of the same physics, so they
-//! must agree to within the stiffness the first one chose. If they disagree by
-//! more, one of them is wrong.
+//! The oracle throughout is the switch as a very stiff branch. The two are the
+//! same physics, so they must agree to within that stiffness. If they disagree
+//! by more, one of them is wrong.
 //!
 //! The comparison is worth more than it looks. The two share no code below the
-//! Y-bus: `Regularize` puts a number into the admittance matrix and solves the
-//! ordinary Newton system, while `Constrain` adds rows and columns and solves an
-//! indefinite KKT system whose diagonal has zeros in it. Agreement to 1e-9 is
+//! Y-bus: the branch puts a number into the admittance matrix and solves the
+//! ordinary Newton system, while the equality adds rows and columns and solves
+//! an indefinite KKT system whose diagonal has zeros in it. Agreement to 1e-9 is
 //! not two runs of the same arithmetic.
 
 use gridoxide::constrained::{ConstrainedSwitch, solve_constrained};

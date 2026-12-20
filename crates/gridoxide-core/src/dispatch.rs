@@ -224,9 +224,8 @@ fn split(total: f64, machines: &[&RegulatingMachine], keys: &[f64]) -> (Vec<f64>
 /// [`AcSensitivity::new`](crate::ac_sensitivity::AcSensitivity::new).
 ///
 /// `nonregulating_q` is the per-bus reactive injection that is not a regulating
-/// machine's — `cgmes::VoltageControlReport::nonregulating_q`, named rather
-/// than linked because that module is behind the `cgmes` feature and this one
-/// is not. The machines are responsible for the solved injection *minus* that.
+/// machine's, as [`BalancedNetwork`](crate::model::BalancedNetwork) has it. The
+/// machines are responsible for the solved injection *minus* that.
 pub fn allocate(
     machines: &[RegulatingMachine],
     nonregulating_q: &[f64],

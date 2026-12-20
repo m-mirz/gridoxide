@@ -1,7 +1,6 @@
 //! A switch as an exact equality constraint, rather than as a stiff branch.
 //!
-//! This is approach 3 of `docs/src/powerflow/zero_impedance_branches.md`:
-//! [`SwitchTreatment::Constrain`](crate::switches::SwitchTreatment::Constrain).
+//! This is approach 3 of `docs/src/powerflow/zero_impedance_branches.md`.
 //! A closed switch does not become an admittance at all. Instead its power flow
 //! becomes an *unknown*, and the physics it enforces — the two ends are the same
 //! point electrically — becomes a pair of exact equations:
@@ -28,13 +27,12 @@
 //! buses, for the same reason: a hard equality is not a heavily weighted
 //! measurement.
 //!
-//! # What this buys over `Regularize`
+//! # What this buys over a stiff branch
 //!
-//! Not scale — [`switches`](crate::switches) records that the expected
-//! conditioning ceiling did not materialize, and `Regularize` solves every
+//! Not scale: the stiff branch of [`switches`](crate::switches) solves every
 //! node-breaker configuration in the tree. Three other things:
 //!
-//! - **No arbitrary constant.** `Regularize` picks a stiffness; the answer
+//! - **No arbitrary constant.** A stiff branch has a chosen stiffness; the answer
 //!   depends on it, slightly, everywhere. Here there is no constant to pick, so
 //!   a closed switch is *exactly* a short circuit rather than very nearly one.
 //! - **An honest answer for a loop of closed switches.** Their flows are
@@ -43,7 +41,7 @@
 //!   ([`ConstrainedSolution::indeterminate`]) rather than inventing a split from
 //!   the stiffness it happened to choose.
 //! - **An open switch costs nothing.** It contributes no admittance and no
-//!   coupling, where `Regularize` still carries its structural entries.
+//!   coupling, where a branch still carries its structural entries.
 //!
 //! # What it costs
 //!
@@ -59,9 +57,8 @@
 //! thing: `P_s = Q_s = 0` instead of `θ_i = θ_j` and `V_i = V_j`. Both forms'
 //! entries are stamped in every state, one of the two carrying a structural
 //! zero, so **flipping a switch changes values and not the pattern** — a
-//! property
-//! `switches::regularized_branches` reaches by the other route (an open
-//! terminal's all-zero stamp).
+//! property a stiff branch has by the other route (an open terminal's all-zero
+//! stamp).
 
 use crate::jacobian::JacobianPattern;
 use crate::network::{YBusSparse, effective_injection, power_injections};
@@ -107,7 +104,7 @@ pub struct ConstrainedSolution {
     ///
     /// - **A loop of closed switches.** `θ_i = θ_j` around a cycle is one
     ///   redundant equation, and the flows around it are one free parameter.
-    ///   `Regularize` hides this by resolving the split with its own stiffness;
+    ///   A stiff branch hides this by resolving the split with its own stiffness;
     ///   there is no more information there than here.
     /// - **A self-loop**, both ends on one bus. Nothing to tie.
     /// - **Both ends fixed** — two `Slack` buses, or two `PV` buses for the

@@ -38,75 +38,21 @@ mod branch_flow_test;
 #[cfg(feature = "capi")]
 #[path = "capi_test.rs"]
 mod capi_test;
-#[cfg(feature = "cgmes")]
-#[path = "cgmes_dispatch_test.rs"]
-mod cgmes_dispatch_test;
 #[cfg(all(feature = "cgmes", feature = "dynamics"))]
 #[path = "cgmes_dynamics_test.rs"]
 mod cgmes_dynamics_test;
 #[cfg(feature = "cgmes")]
-#[path = "cgmes_fullgrid_test.rs"]
-mod cgmes_fullgrid_test;
-#[cfg(feature = "cgmes")]
-#[path = "cgmes_identity_test.rs"]
-mod cgmes_identity_test;
-#[cfg(feature = "cgmes")]
 #[path = "cgmes_limits_test.rs"]
 mod cgmes_limits_test;
 #[cfg(feature = "cgmes")]
-#[path = "cgmes_microgrid_be_test.rs"]
-mod cgmes_microgrid_be_test;
-#[cfg(feature = "cgmes")]
-#[path = "cgmes_microgrid_hvdc_test.rs"]
-mod cgmes_microgrid_hvdc_test;
-#[cfg(feature = "cgmes")]
-#[path = "cgmes_microgrid_nl_test.rs"]
-mod cgmes_microgrid_nl_test;
-#[cfg(feature = "cgmes")]
-#[path = "cgmes_microgrid_type1_test.rs"]
-mod cgmes_microgrid_type1_test;
-#[cfg(feature = "cgmes")]
-#[path = "cgmes_microgrid_type2_test.rs"]
-mod cgmes_microgrid_type2_test;
-#[cfg(feature = "cgmes")]
-#[path = "cgmes_microgrid_type3_test.rs"]
-mod cgmes_microgrid_type3_test;
-#[cfg(feature = "cgmes")]
-#[path = "cgmes_minigrid_test.rs"]
-mod cgmes_minigrid_test;
-#[cfg(feature = "cgmes")]
 #[path = "cgmes_model_test.rs"]
 mod cgmes_model_test;
-#[cfg(feature = "cgmes")]
-#[path = "cgmes_node_breaker_se_test.rs"]
-mod cgmes_node_breaker_se_test;
-#[cfg(feature = "cgmes")]
-#[path = "cgmes_node_breaker_solve_test.rs"]
-mod cgmes_node_breaker_solve_test;
-#[cfg(feature = "cgmes")]
-#[path = "cgmes_node_breaker_test.rs"]
-mod cgmes_node_breaker_test;
 #[cfg(all(feature = "cgmes", feature = "matpower"))]
 #[path = "cgmes_op_test.rs"]
 mod cgmes_op_test;
 #[cfg(feature = "cgmes")]
-#[path = "cgmes_powerflow_test.rs"]
-mod cgmes_powerflow_test;
-#[cfg(feature = "cgmes")]
-#[path = "cgmes_pst_phase_tap_changer_linear_test.rs"]
-mod cgmes_pst_phase_tap_changer_linear_test;
-#[cfg(feature = "cgmes")]
-#[path = "cgmes_pst_phase_tap_changer_table_test.rs"]
-mod cgmes_pst_phase_tap_changer_table_test;
-#[cfg(feature = "cgmes")]
-#[path = "cgmes_realgrid_test.rs"]
-mod cgmes_realgrid_test;
-#[cfg(feature = "cgmes")]
 #[path = "cgmes_relicapgrid_test.rs"]
 mod cgmes_relicapgrid_test;
-#[cfg(feature = "cgmes")]
-#[path = "cgmes_remote_test.rs"]
-mod cgmes_remote_test;
 #[cfg(all(feature = "cgmes", feature = "matpower"))]
 #[path = "cgmes_se_test.rs"]
 mod cgmes_se_test;
@@ -114,26 +60,14 @@ mod cgmes_se_test;
 #[path = "cgmes_short_circuit_test.rs"]
 mod cgmes_short_circuit_test;
 #[cfg(feature = "cgmes")]
-#[path = "cgmes_smallgrid_test.rs"]
-mod cgmes_smallgrid_test;
-#[cfg(feature = "cgmes")]
 #[path = "cgmes_smoke_test.rs"]
 mod cgmes_smoke_test;
 #[cfg(feature = "cgmes")]
-#[path = "cgmes_svedala_test.rs"]
-mod cgmes_svedala_test;
+#[path = "cgmes_sv_test.rs"]
+mod cgmes_sv_test;
 #[cfg(feature = "cgmes")]
-#[path = "cgmes_tap_regulation_test.rs"]
-mod cgmes_tap_regulation_test;
-#[cfg(feature = "cgmes")]
-#[path = "cgmes_tap_table_test.rs"]
-mod cgmes_tap_table_test;
-#[cfg(feature = "cgmes")]
-#[path = "cgmes_voltage_base_test.rs"]
-mod cgmes_voltage_base_test;
-#[cfg(feature = "cgmes")]
-#[path = "cgmes_voltage_control_test.rs"]
-mod cgmes_voltage_control_test;
+#[path = "cgmes_switches_test.rs"]
+mod cgmes_switches_test;
 #[path = "constrained_switch_test.rs"]
 mod constrained_switch_test;
 #[path = "continuation_events_test.rs"]
@@ -295,6 +229,9 @@ mod qv_test;
 #[cfg(all(feature = "rao", feature = "ucte"))]
 #[path = "rao_castor_test.rs"]
 mod rao_castor_test;
+#[cfg(all(feature = "rao", feature = "cgmes"))]
+#[path = "rao_cgmes_test.rs"]
+mod rao_cgmes_test;
 #[cfg(feature = "rao")]
 #[path = "rao_crac_test.rs"]
 mod rao_crac_test;

@@ -1,8 +1,7 @@
 //! A CGMES dataset as a [`Model`].
 //!
-//! The rules are those of [`super::cgmes_to_network_with`]; what differs is what they give: the
-//! equipment as the documents have it, so that any of it can be changed, and with it what is out
-//! of service.
+//! The equipment is as the documents have it, so that any of it can be changed, and with it is what
+//! is out of service.
 //!
 //! - **Nodes** are the `ConnectivityNode`s where the EQ has them, joined by the switches, so that
 //!   operating a switch changes the grid. Else they are the TP's `TopologicalNode`s.
@@ -14,8 +13,9 @@
 //!   highest `referencePriority`. [`Model`] wants a generator to hold its voltage, or one there to
 //!   hold another node's. Where none does, a generator there is given the SV's voltage to hold, or
 //!   the nominal one without an SV; where there is no generator either, an external grid holds it.
-//! - **IGMs merged at their boundary** bring a reference each, and one is kept: see
-//!   [`super::assemble_merged_references`].
+//! - **IGMs merged at their boundary** bring a reference each, and that of the largest island is
+//!   kept. Where two of them meet at a node, the `EquivalentInjection`s standing in for each other
+//!   there are out of service. A single one faces an IGM that is not loaded and stays.
 //! - **Limits**: of a machine's power from its `GeneratingUnit` and its capability curve, of a
 //!   node's voltage from its `VoltageLimit`s or its voltage level, and of a branch's current from
 //!   its `CurrentLimit`s: permanent ones and, with their `acceptableDuration`, temporary ones.
@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::limits::{self, Bounds};
 use super::measurements::add_measurements;
+use super::taps::{TapChangerIndex, TapEffect};
 use super::*;
 use crate::measurement_file::Place;
 use crate::model::dynamics::{EnergySource, GeneratorDynamics};
@@ -465,8 +466,7 @@ impl<'a> Reader<'a> {
         Ok(count)
     }
 
-    /// In the order [`super::cgmes_to_network_with`] reads them in, as the last of several that
-    /// hold one node at different voltages decides.
+    /// Class by class, as the last of several that hold one node at different voltages decides.
     fn generators(&mut self) -> Result<(), CgmesError> {
         let machines_of = self.machines_of_units()?;
         let mut data = super::dynamics::DynamicData::new(self.ds, self.model.base_mva);
@@ -831,7 +831,7 @@ impl<'a> Reader<'a> {
         (self.model.lines.contains(id)).then(|| (id.to_string(), end))
     }
 
-    /// End 1 has the impedance, so it is `to`: see [`super::build_two_winding`].
+    /// End 1 has the impedance, so it is `to`.
     fn two_windings(
         &self,
         changers: &TapChangerIndex,

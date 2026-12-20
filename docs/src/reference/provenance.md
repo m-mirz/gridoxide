@@ -110,7 +110,7 @@ To pick up a newer cimoxide schema or generator change:
 2. Bump the `version =` value in this repo's `Cargo.toml` for the `cimmodel` dependency, and update
    the version noted above.
 3. Run `cargo build --features cgmes` and `cargo test --features cgmes` to confirm the converter
-   still matches `tests/cgmes_microgrid_be_test.rs`'s expectations — CGMES attribute names could
+   still matches `tests/cgmes_sv_test.rs`'s expectations — CGMES attribute names could
    change between schema versions, and a renamed one compiles and reads as absent. The fixture-backed CGMES tests **silently
    skip** when `tests/data/CGMES-Test-Configurations` isn't checked out, so
    `git submodule update --init tests/data/CGMES-Test-Configurations` first, or the run proves

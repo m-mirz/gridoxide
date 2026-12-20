@@ -1,6 +1,6 @@
 """Per-machine reactive dispatch through the binding.
 
-The physics is gated in `tests/cgmes_dispatch_test.rs`, against RealGrid's own
+The physics is gated in `tests/cgmes_sv_test.rs`, against RealGrid's own
 published per-terminal solution. What is checked here is that the binding
 reaches it and that the shapes are what the docstring promises.
 """
@@ -83,8 +83,8 @@ REMOTE = ROOT / "tests/data/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGrid-T
 
 
 def test_remote_voltage_control_moves_the_control_onto_the_machine():
-    """The physics is gated in tests/remote_voltage_test.rs and
-    tests/cgmes_remote_test.rs; this checks the binding reaches it."""
+    """The physics is gated in tests/remote_voltage_test.rs; this checks the
+    binding reaches it."""
     if not REMOTE.exists():
         pytest.skip(f"missing fixture: {REMOTE}")
     m = gridoxide.Model.load(REMOTE, buses="reported")

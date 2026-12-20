@@ -86,16 +86,16 @@ against approach 2 on networks the two must agree on. Four things the sketch abo
   intact — a starting guess is discarded on the first step, and the matrix Newton factorizes never
   contains the constant — but the formulation is not usable without it.
 - **It is not faster, and it was never the reason to want it.** Every node-breaker configuration
-  converges in the same iteration count under both approaches (2 on MiniGrid, 5 on SmallGrid, 6 on
+  converges in the same iteration count under both approaches (3 on MiniGrid, 5 on SmallGrid, 6 on
   Svedala, with all 1,464 of Svedala's switches constrained). What approach 3 gives that approach 2
   cannot is an *honest* answer where the flow is undetermined: a loop of closed switches has a free
   parameter in it, and regularization resolves it with the stiffness it happened to pick.
 
 ## Where this fits in gridoxide today
 
-gridoxide's solver core has no node-breaker layer: every `Bus` reaching `network::build_ybus` is
-already a fully-resolved electrical node. Topology resolution is a precondition of the
-`Bus`/`Line`/`Transformer` model, so the choice above is made once, at import.
+gridoxide's solver core knows no switches: every `Bus` reaching `network::build_ybus` is
+already a fully-resolved electrical node. The choice above is made when a network is built from the
+[model](../getting_started/model.md), which has the switches.
 
 ### The rule: identity, not impedance
 
@@ -103,7 +103,7 @@ already a fully-resolved electrical node. Topology resolution is a precondition 
 
 | Element | Identity? | Treatment |
 |---|---|---|
-| CGMES closed switch | No — the bus/branch view *is* the merged view | Merge (`cgmes::merge_closed_switches`) |
+| Closed switch | No, unless it is asked for | Merge (`model::Topology`); those [retained](../cgmes/node_breaker.md) are branches |
 | PGM `link` | Yes — power-grid-model's output schema carries a `link` record with its own flows | Branch, at `pgm::LINK_Y` |
 | Any branch with `\|Z\|` below a threshold | Yes — it is a line | Branch, clamped to a link's stiffness |
 
@@ -169,7 +169,7 @@ model can have many closed switches active at once.
 
 | Tool | Approach | Where |
 |---|---|---|
-| **gridoxide** | 1 and 2, by element identity | `cgmes::merge_closed_switches` merges closed CGMES switches (union-find, shared via `topology`); PGM `link` is stamped as a branch at `pgm::LINK_Y`; any branch below `topology::ZERO_IMPEDANCE_THRESHOLD` is clamped to the same admittance |
+| **gridoxide** | 1 and 2, by element identity | `model::Topology` merges closed switches (union-find), but for those to be retained; PGM `link` is stamped as a branch at `pgm::LINK_Y`; any branch below `topology::ZERO_IMPEDANCE_THRESHOLD` is clamped to the same admittance |
 | powsybl-core | 1 — topological reduction, in the bus/branch view | graph traversal of a `VoltageLevel`'s node-breaker topology terminates at open switches and fuses everything reachable through closed ones into one `CalculatedBusImpl` |
 | power-grid-model | 2 — large-admittance regularization | the `Link` component: an ordinary two-terminal branch with a large fixed series admittance ("1e6 Siemens in a 10kV network", scaled to the network's base) and zero shunt; no special status in `Topology::build_topology` |
 | powsybl-open-loadflow | 3 — equality-constrained augmented system | `LfZeroImpedanceNetwork` groups zero-impedance branches per component and runs Kruskal's algorithm; `AcEquationSystemCreator.createNonImpedantBranch` emits `ZERO_V`/`ZERO_PHI` equations with a `DUMMY_P`/`DUMMY_Q` variable pair per spanning-tree edge, non-tree edges inactive |

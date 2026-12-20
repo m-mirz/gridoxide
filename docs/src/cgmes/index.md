@@ -1,8 +1,8 @@
 # Reading CGMES Input
 
-`cargo build --features cgmes` builds `src/cgmes.rs`, a third network-input path alongside the native
-JSON format and PGM-JSON, reading CGMES (Common Grid Model Exchange Standard) RDF/XML — the IEC
-61970/61968 interchange format ENTSO-E and TSOs use.
+The `cgmes` feature reads CGMES (Common Grid Model Exchange Standard) RDF/XML — the IEC 61970/61968
+interchange format ENTSO-E and TSOs use — into the [model](../getting_started/model.md#cgmes), which
+every analysis is made from.
 
 It is built on [cimoxide](https://github.com/m-mirz/cimoxide) — a separate Rust project by the same
 author — for RDF/XML decoding, via its `cimoxide-model` crate (see
@@ -10,26 +10,22 @@ author — for RDF/XML decoding, via its `cimoxide-model` crate (see
 need JSON input and shouldn't pay for cimoxide's dependency tree or build time.
 
 ```rust
-use gridoxide::cgmes::{load_profiles, cgmes_to_buses_and_branches};
-use gridoxide::network::{build_ybus, stamp_shunts};
-use gridoxide::run_power_flow_analysis_from_ybus;
+use gridoxide::cgmes::{CgmesTopologyMode, load_profiles, model::to_model};
 
 let ds = load_profiles(&[&eq_path, &ssh_path, &tp_path, &sv_path])?;
-let (buses, lines, transformers, shunts) = cgmes_to_buses_and_branches(&ds, 100e6)?;
-let mut ybus = build_ybus(buses.len(), &lines, &transformers);
-stamp_shunts(&mut ybus, &shunts);
-let result = run_power_flow_analysis_from_ybus(buses, ybus);
+let model = to_model(&ds, CgmesTopologyMode::NodeBreakerFromEq)?;
+let flow = model.power_flow(Default::default())?;
 ```
+
+`gridoxide::load::model` does the first two for a directory of profiles.
 
 ## What the importer expects
 
-The standard EQ+SSH+TP+SV "solved case" profile bundle:
-
-- **TP is required.** `TopologicalNode` is used directly as gridoxide's `Bus`, so switch-state
-  topology processing is assumed already resolved upstream. See
-  [Ideal Switches and Zero-Impedance Branches](../powerflow/zero_impedance_branches.md) for what
-  that resolution involves and how `cgmes::merge_closed_switches` handles the node-breaker case.
-- **SV must carry a populated `TopologicalIsland.AngleRefTopologicalNode`**, used as the slack bus.
+- **EQ and SSH are required**, with the boundary's EQ where the grid has one.
+- **The nodes** are the EQ's `ConnectivityNode`s, or with `BusBranchFromTp` the TP's
+  `TopologicalNode`s. See [Node-Breaker Topology](./node_breaker.md).
+- **The angle reference** is the SV's `TopologicalIsland.AngleRefTopologicalNode`, or without an SV the
+  machine of the highest `referencePriority`.
   See [Multi-Island Power Flow](../powerflow/multi_island.md) for how reference buses are picked per
   island.
 
@@ -57,52 +53,24 @@ former.
 
 ## Validation
 
-Validated end-to-end against four ENTSO-E conformance cases, with fixtures referenced via a git
-submodule (see `tests/data/cgmes/README.md`):
+`tests/cgmes_sv_test.rs` solves ENTSO-E's conformity grids and compares every node's voltage, and what
+the generators feed in, with the solution published in their SV profiles. It does so with reactive
+limits enforced, as the published solutions have them, and from both kinds of nodes, which give the
+same. The fixtures are a git submodule (see `tests/data/cgmes/README.md`).
 
-| Case | Test | Notes |
+| Grid | Largest difference in voltage, pu | in angle |
 |---|---|---|
-| MicroGrid-BE-MAS | `tests/cgmes_microgrid_be_test.rs` | |
-| MiniGrid | `tests/cgmes_minigrid_test.rs` | More than one 3-winding transformer, so star buses have to be indexed apart; also real `AsynchronousMachine` loads (~9 MW / ~5 MVAr) |
-| PhaseTapChangerLinear PST | `tests/cgmes_pst_phase_tap_changer_linear_test.rs` | Matches published SV values to ~1e-3 |
-| RealGrid | `tests/cgmes_realgrid_test.rs` | Large real transmission+distribution model, 6252 buses |
+| MiniGrid, PowerFlow, PST (three variants) | < 1e-5 | < 1e-5° |
+| MicroGrid BaseCase, Belgium | 3e-4 | 0.003° |
+| MicroGrid BaseCase, merged | 6e-4 | 0.09° |
+| MicroGrid Type1, merged | 6e-4 | 0.2° |
+| MicroGrid Type2, merged | 0.06 | 1.3° |
+| SmallGrid | 4e-3 | 0.6° |
+| Svedala, 99% of the nodes | 0.02 | 1.4° |
+| RealGrid, 99% of the nodes | 5e-3 | 0.07° |
 
-MicroGrid-BE-MAS and MiniGrid converge cleanly but match their own published SV voltages only within
-a few percent. That gap was cross-checked (for MicroGrid-BE-MAS) against pypowsybl's own independent
-CGMES import and AC load flow on the same case, which shows a comparable deviation from the same
-published values (`scripts/bench/cross_validate_cgmes_microgrid_be.py`) — confirming it is inherent
-to solving a boundary-truncated area file with fixed-injection equivalents, not a correctness bug.
-One known, documented limitation contributes: `types::Line` has no tap ratio, so it can't absorb the
-small nominal-voltage mismatch CGMES explicitly allows at boundary tie points.
-
-### FullGrid is an import fixture, not a solve fixture
-
-FullGrid is the richest conformity model in the tree — both `TapChangerControl` modes, two phase
-shifters sharing one target, a three-winding transformer, HVDC, a bus held by nine machines — and
-`tests/cgmes_tap_table_test.rs`, `cgmes_tap_regulation_test.rs`, `cgmes_voltage_control_test.rs`
-and `cgmes_node_breaker_test.rs` all use it for exactly those.
-
-**It does not converge, and it cannot.** Its
-`NonlinearShuntCompensatorPoint._7df4778f` declares `b = 0.99 S` *and* `g = 0.99 S` for
-`BE_SHUNT_1` at `nomU = 225 kV`. On a 100 MVA base, \\(z_{base} = 506.25\,\Omega\\), so
-\\(g = 501.19\\) per-unit — a shunt compensator dissipating **50 GW** on a network whose entire
-scheduled generation is 485 MW. The first Newton iteration reports a mismatch of 503 pu, which is
-that conductance and almost nothing else.
-
-The conversion is arithmetically right; the input is not physical. `0.99` turns up across FullGrid
-as filler for several unrelated quantities — it is also the SVC's `inductiveRating`/
-`capacitiveRating`, giving that device a ±511 pu reactive band. These are placeholders exercising a
-profile's classes, not a modelled network.
-
-Worth separating from a different failure mode: FullGrid's published `SvVoltage` *is* consistent
-with its own `EQ`/`SSH` transformer data — `scripts/bench/check_cgmes_sv_consistency.py` flags zero
-of its ten two-winding transformers above 5%, where Svedala has one and RealGrid has many. The
-inconsistency here is between the fixture and physics, not between two of its own profiles.
-
-`tests/cgmes_fullgrid_test.rs` pins all of this, including the non-convergence itself, so a
-corrected fixture announces itself.
-
-**Not built or tested in CI** — the same local/manual-verification posture as `klu` and `pardiso`.
+`scripts/bench/cross_validate_cgmes_microgrid_be.py` compares Belgium with pypowsybl's import and load
+flow of the same files.
 
 ## Equipment the case leaves out
 
@@ -111,17 +79,15 @@ A terminal on a `ConnectivityNode` the TP places on no `TopologicalNode` gets a 
 part of a substation out of the case (Espheim's 10.5 kV busbar in ReliCapGrid): its terminals get no
 bus, and equipment reaching for one is skipped, tap changer included. A bus of its own would be
 wrong as well as unneeded, since closed switches would merge it with what it touches and join
-islands the topology keeps apart.
+islands the topology keeps apart. `Model::notes` says how many pieces of equipment are left out.
 
 `Equipment.inService` false takes equipment out whatever its terminals' `connected` says, a line
 included (ReliCapGrid's Espheim line `8-9`, `connected` true at both ends). Across the conformance
 models and ReliCapGrid, such equipment carries no flow in the published SV, RealGrid's 228 lines
-among it; SmallGrid's five lines, which feed stubs at most 0.8 Mvar of charging, are the exception
-`cgmes_smallgrid_test.rs` names.
+among it; SmallGrid's five lines, which feed stubs at most 0.8 Mvar of charging, are the exception.
 
-A contingency's `outOfService` equipment takes this route too, whatever its class:
-`cgmes::out_of_service` on the element, or from Python `in_service = False` on an element of the
-[model](../getting_started/model.md). A converter out of service,
+A contingency's `outOfService` equipment takes this route too, whatever its class, and so does
+`in_service = False` on an element of the [model](../getting_started/model.md). A converter out of service,
 or one whose DC side nothing holds any more because its partner or the line to it is out, transfers
 no power, so an HVDC link's loss is felt at both AC ends. A `CsConverter` carrying no DC current has no
 reactive demand either; a `VsConverter` keeps its scheduled Q, as it can without DC power.
@@ -131,7 +97,7 @@ reactive demand either; a `VsConverter` keeps its scheduled Q, as it can without
 A component holding several angle references marks IGMs merged by their shared boundary
 `TopologicalNode`s: a `TopologicalIsland` names one reference, and an assembled CGM's TP has one per
 component. Each IGM's were its own, and holding them all over-determines the component
-(`IslandStatus::AmbiguousReferenceBus`), so `assemble_merged_references` makes it one network:
+(`IslandStatus::AmbiguousReferenceBus`), so reading them makes it one network:
 
 - the largest island's reference stays; the others give up the angle, and a machine's keeps holding
   the voltage the SV gave it;
@@ -140,7 +106,8 @@ component. Each IGM's were its own, and holding them all over-determines the com
 
 What a pair of injections did not cancel is the boundary mismatch, and lands on the reference. A
 component with one reference is left alone: in an assembled CGM's SSH, the injections on a tie are
-exact opposites. This does not read the boundary files, which merge without changing a bus.
+exact opposites. The injections that go are in the model, out of service. This does not read the
+boundary files, which merge without changing a bus.
 
 ## The per-class pages
 
@@ -163,44 +130,23 @@ per-unit systems, so a flat \\(1.0\\) profile already contains a 5% step across 
 wire with nothing in it to make one. The solver pushes reactive power to sustain
 the step, and the whole area comes out high.
 
-So the importer gives every galvanically-connected group of buses one base
-before it converts a single branch. The group is the connected component over
-plain conductors — `ACLineSegment` and `SeriesCompensator` — and the base is the
-nominal the most of its members declare, ties going to the larger.
+So the [model](../getting_started/model.md) keeps each node's nominal voltage as
+declared, and the network made from it gives every galvanically-connected group
+of buses one base. The group is the connected component over plain conductors —
+lines and retained switches — and the base is the nominal the most of its members
+declare, ties going to the larger. This holds for every format.
 
 ### Moving a base is safe, and moving a branch is not
 
 A per-unit base is a choice, not a measurement. Moving one changes the per-unit
 numbers and leaves the volts alone, because everything that converts between the
-two reads `u_rated`: a reported voltage is \\(|V| \cdot u_{rated}\\), a voltage
-setpoint is imported as \\(target / u_{rated}\\), and — the load-bearing one —
-transformers self-correct, because
-[`transformer_tap`](./index.md) already takes the node ratings and computes
+two reads the bus's base: a reported voltage is \\(|V| \cdot u_{rated}\\), a voltage
+setpoint is \\(target / u_{rated}\\), and — the load-bearing one —
+transformers self-correct, because their ratio is
 
 \\[ k = \frac{u_1 / u_2}{u_{1,rated} / u_{2,rated}} \\]
 
-so a moved node base is absorbed by the off-nominal ratio. That is why this runs
-*before* any branch is converted rather than after.
-
-### The one thing it is not invariant to
-
-That invariance holds wherever `u_rated` is used as a *base*. It fails in the
-one place the importer uses it as a stand-in for the **actual operating
-voltage**: the `StaticVarCompensator` rating, which turns an ohmic reactance
-into a reactive limit through \\(Q \approx V^2 / x\\) evaluated at
-\\(|V| = 1.0\\). Move the base and \\(1.0\\) p.u. denotes different volts,
-so the limit moves with it — by \\((400/380)^2 = 10.8\%\\), or
-\\((225/220)^2 = 4.6\%\\).
-
-The shunt compensators converted a few lines away look identical and are *not*
-affected, which is worth seeing clearly: they convert siemens to per-unit, and
-\\(Q_{pu} = |V|_{pu}^2 \cdot B_{pu}\\) recovers the same physical MVAr on
-any base. Only pinning \\(|V| = 1\\) makes the base stand for a voltage.
-
-No vendored fixture exercises it. MicroGrid-Type1's single SVC sits at 225 kV —
-the base that is *kept* — so its rating is ±0.1 p.u. either way. A document with
-an SVC on the other side of such a boundary would see its rating shift, and
-nothing would flag it.
+so a moved node base is absorbed by the off-nominal ratio.
 
 ### It adjudicates, and the alternative does not
 
@@ -218,9 +164,8 @@ through and let the discrepancy reach the answer. Neither is correct, because
 the input is not; the difference is whether to trust the declaration or the
 topology.
 
-What this does instead of choosing silently is report:
-`CgmesNetwork::base_harmonization` names every nominal it merged and how many
-buses moved, and `examples/base_mismatch_probe.rs` prints it. That is weaker
+What this does instead of choosing silently is report: the network's notes name
+every nominal it merged and how many buses moved. That is weaker
 than not having to choose — it needs someone to look — but it is what makes a
 mis-declared nominal noticeable rather than absorbed.
 
@@ -231,12 +176,11 @@ Measured against the fixtures' own published `SvVoltage`:
 | fixture | lines spanning two bases | worst error, bases as declared | one base per level |
 |---|---|---|---|
 | MicroGrid-Type1 | 5 of 13 | 4.4% | 1.3% |
-| FullGrid | 5 of 13 | — (does not converge) | — |
 | SmallGrid, MiniGrid, RealGrid, Svedala | 0 | the same, bit for bit | |
 
 On MicroGrid-Type1 the median error is 0.96% with the bases as declared and 0.01% with one per level. With
 [remote voltage control](../powerflow/outer_loops.md) also enabled — the same
-fixture needs it — the worst error reaches **0.09%**, and the machine's own
+fixture needs it — the worst error reaches **0.06%**, and the machine's own
 reactive output comes within 2% of the published one. Remote control shows there only with the bases
 harmonized, because the base error is larger than the reactive power it moves.
 

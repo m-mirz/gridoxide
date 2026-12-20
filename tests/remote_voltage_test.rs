@@ -1,13 +1,9 @@
 //! Remote voltage control: a machine holding a bus it is not connected to.
 //!
-//! The vendored corpus has exactly one usable case of this (MicroGrid-Type1;
-//! FullGrid's is in the fixture with the 50 GW shunt), and it cannot referee the
-//! numbers — gridoxide's solution of that network already differs from its
-//! published one by more than remote control contributes, which is why its
-//! voltage assertion tolerates 5%. `cgmes_remote_test.rs` checks what that
-//! fixture *can* settle, which is the structure.
+//! The published grids have one usable case of this, MicroGrid-Type1, which
+//! `cgmes_sv_test.rs` solves.
 //!
-//! The numbers are settled here instead, on networks small enough that the right
+//! The numbers are settled here, on networks small enough that the right
 //! answer is checkable by construction. The strongest gate is a fixed-point
 //! one: whatever setpoint the loop lands on, pinning the controller there by
 //! hand must put the controlled bus on target — which is precisely what the
