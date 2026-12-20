@@ -138,12 +138,14 @@ def main():
             except Exception:  # noqa: BLE001
                 return False
 
+        grid = gridoxide.Model.load(path)
+
+        def gx_estimate(k):
+            grid.state_estimation(method="iterative_linear", max_iter=k, suspects=0)
+
         def gx_attempt(k):
             try:
-                m = gridoxide.StateEstimationModel.from_pgm_json(
-                    str(path), method="iterative_linear", max_iter=k
-                )
-                m.solve()
+                gx_estimate(k)
                 return True
             except Exception:  # noqa: BLE001
                 return False
@@ -155,10 +157,7 @@ def main():
                 calculation_method=CalculationMethod.iterative_linear
             )
         )
-        gx = gridoxide.StateEstimationModel.from_pgm_json(
-            str(path), method="iterative_linear", max_iter=CEILING
-        )
-        gx_ms = best_ms(gx.solve)
+        gx_ms = best_ms(lambda: gx_estimate(CEILING))
 
         if pgm_it is None or gx_it is None:
             print(f"{name:<15}{len(raw['node']):>6}   "

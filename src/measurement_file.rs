@@ -23,14 +23,14 @@
 //! - **A CGMES model's own meter**, the `Analog` of its OP profile: `analog` is its mRID, with
 //!   a `value` and, optionally, a `sigma`, in the `Analog`'s own unit and sign, as a SCADA
 //!   system reports it; no `kind`, which the `Analog` says. [`parse_file`] reads these;
-//!   `cgmes::analogs` turns them into meters.
+//!   `cgmes::measurements` turns them into meters.
 //!
 //! Units are MATPOWER's and CGMES's: powers in MW and MVAr, an injection positive into the
 //! network, a flow positive from the meter's bus into its branch; `vm` per unit; `sigma` in the
 //! value's own unit. An injection is what the bus's loads, machines and sources put in, as
 //! MATPOWER's `Sbus`: not its shunts, which are part of the network the estimate is fitted on. This module reads the file and checks that each meter's kind fits where it
-//! sits; whether that place exists is the network's to say (`matpower::se_case`,
-//! `cgmes::se::se_case`).
+//! sits; whether that place exists is the model's to say (`matpower::add_measurements`,
+//! `cgmes::measurements::add_measurements`).
 
 use serde_json::{Value, json};
 
@@ -184,6 +184,22 @@ impl MeasurementFile {
         let meters = self.meters.iter().map(meter);
         meters.chain(self.readings.iter().map(reading)).collect()
     }
+}
+
+/// Adds a measurement under `id`, or where there is one already, under that with a number.
+#[cfg(any(feature = "cgmes", feature = "matpower"))]
+pub(crate) fn insert(
+    table: &mut crate::model::Table<crate::model::Measurement>,
+    id: String,
+    m: crate::model::Measurement,
+) {
+    let mut free = id.clone();
+    let mut number = 2;
+    while table.contains(&free) {
+        free = format!("{id} ({number})");
+        number += 1;
+    }
+    table.insert(free, m);
 }
 
 /// Why a measurement file could not be read. The message names the meter by its position.

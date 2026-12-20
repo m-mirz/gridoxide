@@ -15,10 +15,11 @@ use pyo3::types::{
 use serde_json::Value;
 
 use super::compiled::CompiledModel;
+use super::estimation::{self, PyObservability, PyStateEstimation};
 use crate::PowerFlowOptions;
 use crate::model::{
     Fault, Flow, IecNetwork, Model, ModelError, PowerFlow, ShortCircuit, ShortCircuitMethod,
-    ShortCircuitOptions, Table, TapResult, Voltage,
+    ShortCircuitOptions, StateEstimation, Table, TapResult, Voltage,
 };
 use crate::outerloop::ControllerOutcome;
 use crate::shortcircuit::{FaultType, VoltageScaling};
@@ -46,6 +47,7 @@ enum Kind {
     DcLines,
     Converters,
     Areas,
+    Measurements,
 }
 
 impl Kind {
@@ -65,6 +67,7 @@ impl Kind {
             Kind::DcLines => "DC line",
             Kind::Converters => "converter",
             Kind::Areas => "area",
+            Kind::Measurements => "measurement",
         }
     }
 }
@@ -125,6 +128,10 @@ macro_rules! table {
                 let $t = &mut $model.areas;
                 $body
             }
+            Kind::Measurements => {
+                let $t = &mut $model.measurements;
+                $body
+            }
         }
     };
 }
@@ -156,7 +163,7 @@ fn to_py<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
     })
 }
 
-fn from_py(value: &Bound<'_, PyAny>) -> PyResult<Value> {
+pub(super) fn from_py(value: &Bound<'_, PyAny>) -> PyResult<Value> {
     if value.is_none() {
         return Ok(Value::Null);
     }
@@ -193,7 +200,7 @@ fn refused(kind: Kind, id: &str, why: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(format!("{} \"{id}\": {why}", kind.one()))
 }
 
-fn analysis_error(e: ModelError) -> PyErr {
+pub(super) fn analysis_error(e: ModelError) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
 
@@ -370,8 +377,9 @@ impl PyElement {
 /// A grid as its equipment: load it once, change it, and analyse it in several ways.
 ///
 /// `nodes`, `switches`, `lines`, `transformers`, `transformers3`, `loads`, `generators`,
-/// `external_grids`, `shunts`, `dc_nodes`, `dc_lines`, `converters` and `areas` hold the elements by id. Powers are in MW and MVAr, voltages in kV,
-/// impedances in ohm, admittances in siemens, angles in degrees.
+/// `external_grids`, `shunts`, `dc_nodes`, `dc_lines`, `converters`, `areas` and `measurements` hold
+/// the elements by id. Powers are in MW and MVAr, voltages in kV, impedances in ohm, admittances in
+/// siemens, angles in degrees.
 ///
 ///     m = gridoxide.Model.load("case14.m")
 ///     before = m.power_flow()
@@ -417,13 +425,17 @@ impl PyModel {
     /// profiles have them, and the switches join them as they stand, so opening one changes the
     /// buses. With `"reported"` the nodes are the `TopologicalNode`s of the TP profile, which are
     /// the buses other programs report; switches inside one have no influence.
+    ///
+    /// `measurements` is a file of measurements for a CGMES model or a MATPOWER case, which do not
+    /// have their own. A `.gridox.json` file beside the profiles is read without it.
     #[staticmethod]
-    #[pyo3(signature = (path, *, frequency=50.0, buses="switches"))]
+    #[pyo3(signature = (path, *, frequency=50.0, buses="switches", measurements=None))]
     fn load(
         py: Python<'_>,
         path: &Bound<'_, PyAny>,
         frequency: f64,
         buses: &str,
+        measurements: Option<PathBuf>,
     ) -> PyResult<Self> {
         let paths = match path.extract::<PathBuf>() {
             Ok(path) => vec![path],
@@ -438,7 +450,11 @@ impl PyModel {
                 )));
             }
         };
-        let options = crate::load::ReadOptions { frequency, buses };
+        let options = crate::load::ReadOptions {
+            frequency,
+            buses,
+            measurements,
+        };
         py.detach(|| crate::load::model(&paths, &options))
             .map(Self::from)
             .map_err(PyValueError::new_err)
@@ -539,6 +555,17 @@ impl PyModel {
     #[getter]
     fn areas(&self) -> PyTable {
         self.table(Kind::Areas)
+    }
+
+    /// What `state_estimation` fits the state to. `at` is where, as a dict: `{"node": id}`,
+    /// `{"bus": id}` for what is measured of a bus as a whole, `{"branch": {"id": id, "end": 0}}`, or
+    /// the id of a `load`, `generator`, `external_grid`, `shunt` or `converter`.
+    ///
+    ///     m.measurements.add("U1", at={"node": "a"}, voltage=110.4, sigma=0.5)
+    ///     m.measurements.add("S1", at={"load": "house"}, p=3.1, q=0.9, sigma=0.05)
+    #[getter]
+    fn measurements(&self) -> PyTable {
+        self.table(Kind::Measurements)
     }
 
     /// Solves the power flow, balanced or, with `three_phase=True`, of phases a, b and c.
@@ -733,6 +760,96 @@ impl PyModel {
         by_id(py, &currents, |py, ik| ik.to_py(py))
     }
 
+    /// The state that the model's `measurements` fit best, balanced or, with `three_phase=True`, of
+    /// phases a, b and c.
+    ///
+    /// `method` is `"newton_raphson"`, or `"iterative_linear"`, whose steps are cheaper and less
+    /// exact. `zero_injection=False` lets a bus without load, generator, converter and external grid
+    /// feed in what the measurements say instead of nothing. `tol` is per unit; `backend` is as for
+    /// `compile`. Of the `suspects` values that fit worst, the residuals have a normalized one.
+    ///
+    /// `partial=True` estimates the part of the grid that the measurements determine where they do not
+    /// determine all; the result's `undetermined` has the other nodes.
+    ///
+    /// Raises `RuntimeError` if it does not converge or too little is measured, and `ValueError` for a
+    /// model it cannot take.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (three_phase=false, *, method="newton_raphson", zero_injection=true, tol=None, max_iter=None, backend="klu_native", suspects=20, partial=false))]
+    fn state_estimation(
+        &self,
+        py: Python<'_>,
+        three_phase: bool,
+        method: &str,
+        zero_injection: bool,
+        tol: Option<f64>,
+        max_iter: Option<usize>,
+        backend: &str,
+        suspects: usize,
+        partial: bool,
+    ) -> PyResult<PyStateEstimation> {
+        let mut options = estimation::options(method, zero_injection, tol, max_iter, backend)?;
+        options.suspects = suspects;
+        options.partial = partial;
+        if three_phase {
+            let r = py.detach(|| lock(&self.model).state_estimation_3ph(&options));
+            return PyStateEstimation::converged(py, r);
+        }
+        let r = py.detach(|| lock(&self.model).state_estimation(&options));
+        PyStateEstimation::converged(py, r)
+    }
+
+    /// Estimates the state once per scenario, on `threads` threads, or as many as there are cores for
+    /// 0. A scenario is a dict from a measurement's id to the fields that are different in it, or to
+    /// `None` where the reading is missing: `[{"U1": {"voltage": 109.8}}, {"U1": None}]`.
+    ///
+    /// Returns a list of results. One that does not converge has `converged=False` and no state.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (scenarios, three_phase=false, *, method="newton_raphson", zero_injection=true, tol=None, max_iter=None, backend="klu_native", threads=0))]
+    fn state_estimation_batch(
+        &self,
+        py: Python<'_>,
+        scenarios: &Bound<'_, PyAny>,
+        three_phase: bool,
+        method: &str,
+        zero_injection: bool,
+        tol: Option<f64>,
+        max_iter: Option<usize>,
+        backend: &str,
+        threads: usize,
+    ) -> PyResult<Vec<PyStateEstimation>> {
+        fn all<T: Phased>(
+            py: Python<'_>,
+            results: Result<Vec<StateEstimation<T>>, ModelError>,
+        ) -> PyResult<Vec<PyStateEstimation>> {
+            (results.map_err(analysis_error)?.into_iter())
+                .map(|r| PyStateEstimation::new(py, r))
+                .collect()
+        }
+        let options = estimation::options(method, zero_injection, tol, max_iter, backend)?;
+        // A copy, as reading the scenarios runs Python, which may use the model.
+        let model = lock(&self.model).clone();
+        let sets = estimation::scenarios(&model, scenarios)?;
+        if three_phase {
+            let r = py.detach(|| model.state_estimation_batch_3ph(sets, &options, threads));
+            return all(py, r);
+        }
+        let r = py.detach(|| model.state_estimation_batch(sets, &options, threads));
+        all(py, r)
+    }
+
+    /// What the model's `measurements` do not determine.
+    #[pyo3(signature = (three_phase=false, *, zero_injection=true))]
+    fn observability(
+        &self,
+        py: Python<'_>,
+        three_phase: bool,
+        zero_injection: bool,
+    ) -> PyResult<PyObservability> {
+        py.detach(|| lock(&self.model).observability(three_phase, zero_injection))
+            .map(PyObservability::from)
+            .map_err(analysis_error)
+    }
+
     fn __repr__(&self) -> String {
         let m = lock(&self.model);
         format!(
@@ -748,7 +865,7 @@ impl PyModel {
 }
 
 /// A value of a balanced result, a float, or of a three-phase one, a tuple of three.
-trait Phased: Copy {
+pub(super) trait Phased: Copy {
     fn to_py<'py>(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>>;
 }
 
@@ -764,7 +881,7 @@ impl Phased for [f64; 3] {
     }
 }
 
-fn by_id<T>(
+pub(super) fn by_id<T>(
     py: Python<'_>,
     table: &Table<T>,
     value: impl for<'py> Fn(Python<'py>, &T) -> PyResult<Bound<'py, PyAny>>,
@@ -776,11 +893,11 @@ fn by_id<T>(
     Ok(dict.unbind())
 }
 
-fn flow<'py, T: Phased>(py: Python<'py>, f: &Flow<T>) -> PyResult<Bound<'py, PyAny>> {
+pub(super) fn flow<'py, T: Phased>(py: Python<'py>, f: &Flow<T>) -> PyResult<Bound<'py, PyAny>> {
     Ok(PyTuple::new(py, [f.p.to_py(py)?, f.q.to_py(py)?])?.into_any())
 }
 
-fn flows<T: Phased, const N: usize>(
+pub(super) fn flows<T: Phased, const N: usize>(
     py: Python<'_>,
     table: &Table<[Flow<T>; N]>,
 ) -> PyResult<Py<PyDict>> {
@@ -790,7 +907,7 @@ fn flows<T: Phased, const N: usize>(
     })
 }
 
-fn voltage<T: Phased>(
+pub(super) fn voltage<T: Phased>(
     py: Python<'_>,
     table: &Table<Voltage<T>>,
     of: fn(&Voltage<T>) -> T,

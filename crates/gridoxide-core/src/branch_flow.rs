@@ -132,12 +132,9 @@ pub fn transformer_params(t: &Transformer) -> BranchParams {
 /// transformers second.
 ///
 /// That order is the crate's flat branch index, and it matches the order
-/// [`build_ybus`](crate::network::build_ybus) stamps them in. Note that it is
-/// *not* the order of the original PGM input: fully-open lines are dropped
-/// during conversion and virtual source branches are appended, so mapping a PGM
-/// object id to an index here requires the map built by
-/// gridoxide's `pgm::pgm_to_network`, never arithmetic on
-/// input positions.
+/// [`build_ybus`](crate::network::build_ybus) stamps them in. It is not the order
+/// of a [`Model`](crate::model::Model)'s tables:
+/// [`BalancedNetwork`](crate::model::BalancedNetwork) has where each is.
 pub fn branch_params(lines: &[Line], transformers: &[Transformer]) -> Vec<BranchParams> {
     lines
         .iter()

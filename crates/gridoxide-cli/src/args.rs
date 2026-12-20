@@ -138,21 +138,21 @@ pub struct EstimateArgs {
     /// Use the linearized method instead of Newton-Raphson
     #[arg(long)]
     pub iterative_linear: bool,
-    /// Estimate in the phase domain: three buses per node, each asym sensor
-    /// reading its own phase rather than a balanced total. What makes an
-    /// unbalanced network estimable rather than approximable. Refuses, by
-    /// name, the components the three-phase model does not carry
+    /// Estimate phases a, b and c, each from its own readings where a
+    /// measurement has them. It needs the lines' and transformers' zero
+    /// sequence
     #[arg(long)]
     pub asymmetric: bool,
-    /// Drop the constraint holding each node with no load or generator at zero
-    /// injection: it then injects whatever its sensors say, and one without
-    /// sensors is unobservable. A source's node and a three-winding star point
-    /// keep theirs, which gridoxide's model of them needs
+    /// Drop the constraint holding each bus with no load, generator, converter
+    /// or external grid at zero injection: it then injects whatever its
+    /// measurements say, and one without any is unobservable
     #[arg(long)]
     pub no_zero_injection: bool,
-    /// Make each source's node the slack, with no impedance behind it, instead
-    /// of power-grid-model's virtual bus behind the source impedance
-    /// (symmetric only)
+    /// Where the measurements do not determine the whole state, estimate the
+    /// part that they do
+    #[arg(long)]
+    pub partial: bool,
+    /// Make each external grid's node the slack, with no impedance behind it
     #[arg(long)]
     pub ideal_sources: bool,
 }

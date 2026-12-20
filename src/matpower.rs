@@ -153,7 +153,7 @@ pub enum MatpowerError {
     /// Something the file says that this importer will not read rather than
     /// read wrongly — see the module documentation.
     Unsupported(String),
-    /// A measurement [`se_case`] cannot place on the case.
+    /// A measurement [`add_measurements`] cannot place on the case.
     Measurement(String),
 }
 
@@ -810,235 +810,92 @@ fn line_of(code: &str, pos: usize) -> usize {
     code[..pos].matches(['\n', CONTINUED]).count() + 1
 }
 
-/// What a [`CaseMeasurement`] measures.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MeasuredQuantity {
-    /// |V| at a bus, per unit.
-    VoltageMagnitude,
-    /// A bus's injection, MW and MVAr, positive into the network: its online
-    /// generators' output less its load, MATPOWER's `Sbus`. Not its shunt,
-    /// which is part of the network, as in `makeYbus`.
-    ActiveInjection,
-    ReactiveInjection,
-    /// A branch's flow at its from end, MW and MVAr, positive out of the
-    /// from bus into the branch, as MATPOWER's `PF` and `QF`.
-    ActiveFlowFrom,
-    ReactiveFlowFrom,
-    /// The same at its to end (`PT`, `QT`), positive out of the to bus.
-    ActiveFlowTo,
-    ReactiveFlowTo,
-}
-
-/// One measurement on a MATPOWER case, in the case's own terms: the bus by
-/// its number (`BUS_I`), the branch by its 0-based row in `mpc.branch`, and
-/// the value and its standard deviation in MATPOWER's units (p.u. for |V|,
-/// MW and MVAr for powers).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CaseMeasurement {
-    pub quantity: MeasuredQuantity,
-    /// Bus number for |V| and injections, branch row for flows.
-    pub at: u64,
-    pub value: f64,
-    pub sigma: f64,
-}
-
-/// A measurement file's meters ([`crate::measurement_file`]) as measurements on `case`.
+/// Adds a file's meters to a model made by [`to_model`].
 ///
-/// Refused: a meter placed by CGMES `node` or `terminal`, which a MATPOWER case has none of; a
-/// `branch_row` past the end of `mpc.branch`; one whose `from_bus` or `to_bus` is not the row's.
-/// Whether a bus exists and is energized is [`se_case`]'s to check.
-pub fn case_measurements(
-    case: &MatpowerCase,
+/// Refused: a meter placed by CGMES `node` or `terminal`; at a bus or a branch row the case does not
+/// have; on a row whose `from_bus` or `to_bus` is not what the file says. A refusal leaves the model
+/// as it was.
+pub fn add_measurements(
+    model: &mut crate::model::Model,
     file: &[crate::measurement_file::FileMeasurement],
-) -> Result<Vec<CaseMeasurement>, MatpowerError> {
-    use crate::measurement_file::{Kind, Place};
-    use MeasuredQuantity as Q;
+) -> Result<(), MatpowerError> {
+    use crate::measurement_file::{Kind, Place, insert};
+    use crate::model::{MeasuredAt, Measurement, Reading};
 
-    file.iter()
-        .enumerate()
-        .map(|(k, m)| {
-            let refuse =
-                |what: String| MatpowerError::Measurement(format!("measurement {k}: {what}"));
-            let quantity = match m.kind {
-                Kind::Vm => Q::VoltageMagnitude,
-                Kind::PInj => Q::ActiveInjection,
-                Kind::QInj => Q::ReactiveInjection,
-                Kind::PFrom => Q::ActiveFlowFrom,
-                Kind::QFrom => Q::ReactiveFlowFrom,
-                Kind::PTo => Q::ActiveFlowTo,
-                Kind::QTo => Q::ReactiveFlowTo,
-                Kind::VKv | Kind::PFlow | Kind::QFlow => {
-                    return Err(refuse(format!(
-                        "{} is a CGMES meter; a MATPOWER case has no nodes or terminals",
-                        m.kind.name()
-                    )));
+    let mut added = Vec::with_capacity(file.len());
+    for (k, m) in file.iter().enumerate() {
+        let refuse = |what: String| MatpowerError::Measurement(format!("measurement {k}: {what}"));
+        let kind = m.kind.name();
+        let (at, name) = match &m.at {
+            Place::Bus(number) => {
+                let id = format!("bus {number}");
+                if !model.nodes.contains(&id) {
+                    return Err(refuse(format!("mpc.bus has no bus {number}")));
                 }
-            };
-            let at = match &m.at {
-                Place::Bus(number) => *number,
-                Place::BranchRow {
-                    row,
-                    from_bus,
-                    to_bus,
-                } => {
-                    let columns = case.branch.get(*row as usize).ok_or_else(|| {
-                        refuse(format!(
-                            "branch row {row}, but mpc.branch has {} rows",
-                            case.branch.len()
-                        ))
-                    })?;
-                    for (end, said, column) in [("from_bus", from_bus, 0), ("to_bus", to_bus, 1)] {
-                        if let Some(bus) = said
-                            && columns.get(column).map(|b| *b as u64) != Some(*bus)
-                        {
-                            return Err(refuse(format!(
-                                "says branch row {row} has {end} {bus}, but the case's does not"
-                            )));
-                        }
+                (MeasuredAt::Bus(id.clone()), format!("{kind} {id}"))
+            }
+            Place::BranchRow {
+                row,
+                from_bus,
+                to_bus,
+            } => {
+                let id = format!("branch {}", row + 1);
+                let line = model.lines.get(&id).map(|l| (&l.from, &l.to));
+                let ends = line.or_else(|| model.transformers.get(&id).map(|t| (&t.from, &t.to)));
+                let Some((from, to)) = ends else {
+                    let rows = model.lines.len() + model.transformers.len();
+                    return Err(refuse(format!(
+                        "branch row {row}, but mpc.branch has {rows} rows"
+                    )));
+                };
+                for (end, said, is) in [("from_bus", from_bus, from), ("to_bus", to_bus, to)] {
+                    if let Some(bus) = said
+                        && bus_of_id(is) != Some(*bus)
+                    {
+                        return Err(refuse(format!(
+                            "says branch row {row} has {end} {bus}, but the case's does not"
+                        )));
                     }
-                    *row
                 }
-                Place::Node(id) | Place::Terminal(id) => {
-                    return Err(refuse(format!(
-                        "placed on the CGMES mRID {id}; a MATPOWER case takes bus and branch_row"
-                    )));
-                }
-            };
-            Ok(CaseMeasurement {
-                quantity,
-                at,
-                value: m.value,
-                sigma: m.sigma,
-            })
-        })
-        .collect()
-}
-
-/// A state-estimation case on a MATPOWER network, read by [`read`]: the
-/// network exactly as `runpf` sees it, with no converter in between, and
-/// `measurements` placed on it.
-///
-/// The case's reference bus is the angle reference and its magnitude is
-/// estimated like any other bus's; bus types mean nothing else to an
-/// estimator. No bus is held at zero injection: a `.m` says what a bus
-/// injects in one snapshot, not that it can inject nothing, so a bus without
-/// load or generator injects whatever its measurements say. Node ids of the
-/// result are bus numbers.
-///
-/// A measurement on an isolated bus, or on a branch out of service or
-/// touching one, is refused: nothing in the solved network carries it.
-pub fn se_case(
-    net: &MatpowerNetwork,
-    measurements: &[CaseMeasurement],
-) -> Result<crate::se::case::SeCase, MatpowerError> {
-    use crate::branch_flow::Terminal;
-    use crate::measurement::{Measurement, MeasurementKind, Target};
-
-    let n = net.buses.len();
-    let mut ybus = crate::network::build_ybus(n, &net.lines, &net.transformers);
-    crate::network::stamp_shunts(&mut ybus, &net.shunts);
-    let network = crate::se::SeNetwork::from_bus_network(
-        &net.buses,
-        ybus.finish(),
-        &net.lines,
-        &net.transformers,
-        &net.shunts,
-        vec![false; n],
-    );
-
-    let node_idx: HashMap<u64, usize> = net
-        .bus_numbers
-        .iter()
-        .enumerate()
-        .map(|(i, &number)| (number, i))
-        .collect();
-    let branch_of_row: HashMap<u64, usize> = net
-        .branch_rows
-        .iter()
-        .enumerate()
-        .map(|(branch, &row)| (row as u64, branch))
-        .collect();
-    let refuse = |what: String| Err(MatpowerError::Measurement(what));
-
-    let mut rows = Vec::with_capacity(measurements.len());
-    for m in measurements {
-        if !(m.sigma.is_finite() && m.sigma > 0.0 && m.value.is_finite()) {
-            return refuse(format!(
-                "{:?} at {} has value {} and sigma {}; a measurement needs a finite value \
-                 and a positive sigma",
-                m.quantity, m.at, m.value, m.sigma
-            ));
-        }
-        let bus = || match node_idx.get(&m.at) {
-            Some(&i) if network.energized[i] => Ok(i),
-            Some(_) => Err(MatpowerError::Measurement(format!(
-                "{:?} at bus {}: the bus is isolated",
-                m.quantity, m.at
-            ))),
-            None => Err(MatpowerError::Measurement(format!(
-                "{:?} at bus {}, which mpc.bus does not define",
-                m.quantity, m.at
-            ))),
+                let end = usize::from(matches!(m.kind, Kind::PTo | Kind::QTo));
+                (
+                    MeasuredAt::Branch {
+                        id: id.clone(),
+                        end,
+                    },
+                    format!("{kind} {id}"),
+                )
+            }
+            Place::Node(id) | Place::Terminal(id) => {
+                return Err(refuse(format!(
+                    "placed on the CGMES mRID {id}; a MATPOWER case takes bus and branch_row"
+                )));
+            }
         };
-        let branch = |terminal| match branch_of_row.get(&m.at) {
-            Some(&branch) => Ok(Target::BranchTerminal { branch, terminal }),
-            None => Err(MatpowerError::Measurement(format!(
-                "{:?} on mpc.branch row {}: no such branch in service",
-                m.quantity, m.at
-            ))),
+        let value = Reading::One(m.value);
+        let measurement = match (m.kind, at) {
+            (Kind::Vm, MeasuredAt::Bus(id)) => {
+                let kv = model.nodes.get(&id).expect("looked up above").kv;
+                Measurement::voltage(id, m.value * kv, m.sigma * kv)
+            }
+            (Kind::PInj | Kind::PFrom | Kind::PTo, at) => {
+                Measurement::power(at, Some(value), None, m.sigma)
+            }
+            (Kind::QInj | Kind::QFrom | Kind::QTo, at) => {
+                Measurement::power(at, None, Some(value), m.sigma)
+            }
+            _ => {
+                return Err(refuse(format!(
+                    "{kind} is a CGMES meter; a MATPOWER case has no nodes or terminals"
+                )));
+            }
         };
-        use MeasuredQuantity as Q;
-        let (kind, target, scale) = match m.quantity {
-            Q::VoltageMagnitude => (MeasurementKind::VoltageMagnitude, Target::Bus(bus()?), 1.0),
-            Q::ActiveInjection => (
-                MeasurementKind::ActivePower,
-                Target::Bus(bus()?),
-                net.base_mva,
-            ),
-            Q::ReactiveInjection => (
-                MeasurementKind::ReactivePower,
-                Target::Bus(bus()?),
-                net.base_mva,
-            ),
-            Q::ActiveFlowFrom => (
-                MeasurementKind::ActivePower,
-                branch(Terminal::From)?,
-                net.base_mva,
-            ),
-            Q::ReactiveFlowFrom => (
-                MeasurementKind::ReactivePower,
-                branch(Terminal::From)?,
-                net.base_mva,
-            ),
-            Q::ActiveFlowTo => (
-                MeasurementKind::ActivePower,
-                branch(Terminal::To)?,
-                net.base_mva,
-            ),
-            Q::ReactiveFlowTo => (
-                MeasurementKind::ReactivePower,
-                branch(Terminal::To)?,
-                net.base_mva,
-            ),
-        };
-        rows.push(Measurement {
-            kind,
-            target,
-            value: m.value / scale,
-            sigma: m.sigma / scale,
-        });
+        added.push((name, measurement));
     }
-    if rows.is_empty() {
-        return refuse("no measurements: there is nothing to estimate from".into());
+    for (id, m) in added {
+        insert(&mut model.measurements, id, m);
     }
-
-    Ok(crate::se::case::SeCase {
-        network,
-        buses: net.buses.clone(),
-        measurements: rows,
-        node_idx,
-        phases: 1,
-    })
+    Ok(())
 }
 
 /// The number of the bus that [`to_model`] made the node `id` of.

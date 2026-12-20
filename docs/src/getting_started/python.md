@@ -25,8 +25,7 @@ package's own PyPI landing page and carries a full worked example of the PGM for
 
 `gridoxide.Model` loads a grid once, to be changed by the ids of its equipment and analysed again: see
 [The Model](./model.md). For many runs on one grid, `model.compile()` makes a `CompiledModel`, below.
-State estimation, continuation, AC sensitivities and dynamics each still read a file of
-their own.
+Continuation, AC sensitivities and dynamics each still read a file of their own.
 
 ## `CompiledModel`: many runs on one grid
 

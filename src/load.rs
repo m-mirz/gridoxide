@@ -472,7 +472,13 @@ pub fn load(path: &str) -> Result<Network, String> {
             dir.parent().unwrap_or(dir).to_path_buf()
         };
         let files = profiles(&dir)?;
-        let model = cgmes(&files, Buses::Reported)?;
+        let model = cgmes(
+            &files,
+            &ReadOptions {
+                buses: Buses::Reported,
+                ..Default::default()
+            },
+        )?;
         let files = files.len();
         let mut network = network(&model, Format::Cgmes)?;
         let taps = (model
@@ -533,32 +539,61 @@ pub fn reported_buses(ds: &crate::cgmes::CimDataset) -> crate::cgmes::CgmesTopol
 /// The model of a set of CGMES profiles, with the costs and angle limits of the `.gridox.json` file
 /// beside them.
 #[cfg(feature = "cgmes")]
-fn cgmes(profiles: &[std::path::PathBuf], buses: Buses) -> Result<crate::model::Model, String> {
+fn cgmes(
+    profiles: &[std::path::PathBuf],
+    options: &ReadOptions,
+) -> Result<crate::model::Model, String> {
     use crate::cgmes::CgmesTopologyMode;
     let refs: Vec<&Path> = profiles.iter().map(|p| p.as_path()).collect();
     let ds = crate::cgmes::load_profiles(&refs).map_err(|e| e.to_string())?;
-    let mode = match buses {
+    let mode = match options.buses {
         Buses::Reported => reported_buses(&ds),
         Buses::Switches => CgmesTopologyMode::Auto,
     };
-    #[allow(unused_mut)]
     let mut model = crate::cgmes::model::to_model(&ds, mode).map_err(|e| e.to_string())?;
-    #[cfg(feature = "opf")]
-    {
-        let mut dirs: Vec<&Path> = refs.iter().filter_map(|p| p.parent()).collect();
-        dirs.sort();
-        dirs.dedup();
-        if let [dir] = dirs[..]
-            && let Some(file) = gridox_file(dir)?
-        {
-            crate::cgmes::model::add_gridox(&mut model, &ds, &file);
+    let mut dirs: Vec<&Path> = refs.iter().filter_map(|p| p.parent()).collect();
+    dirs.sort();
+    dirs.dedup();
+    let mut beside = match dirs[..] {
+        [dir] => gridox_file(dir)?,
+        _ => None,
+    };
+    if let Some(path) = &options.measurements {
+        // They replace those of the file beside the profiles.
+        if let Some(file) = &mut beside {
+            file.measurements = Default::default();
         }
+        let (file, fit) = crate::cgmes::gridox::fit(&measurements(path)?, &ds);
+        if fit.same_model == Some(false) {
+            let path = path.display();
+            (model.notes).push(format!("{path} was made for another model than this one"));
+        }
+        crate::cgmes::measurements::add_measurements(&mut model, &ds, &file.measurements)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    if let Some(file) = beside {
+        crate::cgmes::model::add_gridox(&mut model, &ds, &file);
     }
     Ok(model)
 }
 
+/// What a file of measurements has: a `.gridox.json` file, or the list alone.
+#[cfg(any(feature = "cgmes", feature = "matpower"))]
+pub fn measurements(path: &Path) -> Result<crate::gridox_file::GridoxFile, String> {
+    use crate::gridox_file::GridoxFile;
+    let of_path = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let text = std::fs::read_to_string(path).map_err(|e| of_path(&e))?;
+    if serde_json::from_str(&text).is_ok_and(|doc| GridoxFile::is_one(&doc)) {
+        return GridoxFile::parse(&text).map_err(|e| of_path(&e));
+    }
+    Ok(GridoxFile {
+        measurements: crate::measurement_file::parse_file(&text).map_err(|e| of_path(&e))?,
+        ..Default::default()
+    })
+}
+
 /// The `.gridox.json` file in a directory, if there is one.
-#[cfg(all(feature = "cgmes", feature = "opf"))]
+#[cfg(feature = "cgmes")]
 fn gridox_file(dir: &Path) -> Result<Option<crate::gridox_file::GridoxFile>, String> {
     use crate::gridox_file::{EXTENSION, GridoxFile};
     // A file named alone, without its directory, is in this one.
@@ -600,12 +635,15 @@ pub enum Buses {
 }
 
 /// How [`model`] reads a file, where the file leaves it open.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ReadOptions {
     /// What a power-grid-model document's capacitances are taken at, Hz.
     pub frequency: f64,
     /// For CGMES.
     pub buses: Buses,
+    /// A file of measurements for a CGMES model or a MATPOWER case: see
+    /// [`measurement_file`](crate::measurement_file). A power-grid-model document has its own.
+    pub measurements: Option<std::path::PathBuf>,
 }
 
 impl Default for ReadOptions {
@@ -613,13 +651,14 @@ impl Default for ReadOptions {
         Self {
             frequency: 50.0,
             buses: Buses::default(),
+            measurements: None,
         }
     }
 }
 
 /// Reads a grid into a [`Model`](crate::model::Model): a MATPOWER case (`.m`), a power-grid-model
 /// input document (`.json`), or CGMES profiles, as a directory of them or file by file, with the
-/// costs and angle limits of the `.gridox.json` file beside them.
+/// costs, angle limits and measurements of the `.gridox.json` file beside them.
 pub fn model(
     paths: &[std::path::PathBuf],
     options: &ReadOptions,
@@ -636,20 +675,40 @@ pub fn model(
     let mut model = match extension(path).as_deref() {
         #[cfg(feature = "cgmes")]
         _ if rest.is_empty() && path.is_dir() => {
-            cgmes(&profiles(path)?, options.buses).map_err(|e| of_path(&e))?
+            cgmes(&profiles(path)?, options).map_err(|e| of_path(&e))?
         }
         #[cfg(feature = "cgmes")]
         _ if (paths.iter()).all(|p| extension(p).as_deref() == Some("xml")) => {
-            cgmes(paths, options.buses)?
+            cgmes(paths, options)?
         }
         _ if !rest.is_empty() => {
             return Err("several files are one model only where all are CGMES profiles".into());
         }
         #[cfg(feature = "matpower")]
-        Some("m") => crate::matpower::parse(&read()?)
-            .and_then(|case| crate::matpower::to_model(&case))
-            .map_err(|e| of_path(&e))?,
+        Some("m") => {
+            let mut model = crate::matpower::parse(&read()?)
+                .and_then(|case| crate::matpower::to_model(&case))
+                .map_err(|e| of_path(&e))?;
+            if let Some(path) = &options.measurements {
+                let of_path = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+                let file = measurements(path)?.measurements;
+                if !file.readings.is_empty() {
+                    return Err(of_path(
+                        &"readings of an `analog`, which only a CGMES model has",
+                    ));
+                }
+                crate::matpower::add_measurements(&mut model, &file.meters)
+                    .map_err(|e| of_path(&e))?;
+            }
+            model
+        }
         Some("json") => {
+            if options.measurements.is_some() {
+                return Err(of_path(
+                    &"a power-grid-model document has its own sensors, and takes no other \
+                      measurements",
+                ));
+            }
             let input: crate::pgm::PgmInput = serde_json::from_str(&read()?)
                 .map_err(|e| of_path(&format!("not a power-grid-model input: {e}")))?;
             crate::pgm::model::to_model(&input, options.frequency).map_err(|e| of_path(&e))?

@@ -220,27 +220,34 @@ def test_state_estimation_reads_the_case_directly(tmp_path):
         current[f] += i_from
         current[t] += i_to
         for end, s in (("from", v[f] * i_from.conjugate()), ("to", v[t] * i_to.conjugate())):
-            measurements += [(f"p_{end}", row, s.real * base, 0.01), (f"q_{end}", row, s.imag * base, 0.01)]
+            for kind, value in ((f"p_{end}", s.real), (f"q_{end}", s.imag)):
+                measurements.append({"kind": kind, "branch_row": row, "value": value * base, "sigma": 0.01})
     for i in range(3):
         s = v[i] * current[i].conjugate()
-        measurements += [("vm", i + 1, abs(v[i]), 0.001)]
-        measurements += [("p_inj", i + 1, s.real * base, 0.01), ("q_inj", i + 1, s.imag * base, 0.01)]
+        for kind, value in (("vm", abs(v[i])), ("p_inj", s.real * base), ("q_inj", s.imag * base)):
+            measurements.append({"kind": kind, "bus": i + 1, "value": value, "sigma": 0.01})
 
-    se = gridoxide.StateEstimationModel.from_matpower(str(path), measurements)
-    se.solve()
+    meters = tmp_path / "meters.json"
+    meters.write_text(json.dumps({"measurements": measurements}))
+    se = gridoxide.Model.load(path, measurements=meters).state_estimation()
     assert se.objective == pytest.approx(0.0, abs=1e-12)
-    assert dict(se.nodes()) == {1: 0, 2: 1, 3: 2}
-    assert se.voltage_mag() == pytest.approx(pf.voltage_mag(), abs=1e-8)
-    shift = se.voltage_ang()[0] - pf.voltage_ang()[0]
-    assert [a - shift for a in se.voltage_ang()] == pytest.approx(pf.voltage_ang(), abs=1e-8)
+    assert se.unused == {}
+    assert list(se.v_pu) == ["bus 1", "bus 2", "bus 3"]
+    assert list(se.v_pu.values()) == pytest.approx(pf.voltage_mag(), abs=1e-8)
+    angles = [math.radians(a) for a in se.angle.values()]
+    shift = angles[0] - pf.voltage_ang()[0]
+    assert [a - shift for a in angles] == pytest.approx(pf.voltage_ang(), abs=1e-8)
 
 
 def test_state_estimation_refuses_what_the_case_does_not_have(tmp_path):
     path = tmp_path / "three_bus.m"
     path.write_text(THREE_BUS_M)
-    with pytest.raises(ValueError, match="does not define"):
-        gridoxide.StateEstimationModel.from_matpower(str(path), [("vm", 9, 1.0, 0.01)])
-    with pytest.raises(ValueError, match="no such branch"):
-        gridoxide.StateEstimationModel.from_matpower(str(path), [("p_from", 5, 1.0, 0.01)])
-    with pytest.raises(ValueError, match="unknown measurement kind"):
-        gridoxide.StateEstimationModel.from_matpower(str(path), [("va", 1, 0.0, 0.01)])
+    meters = tmp_path / "meters.json"
+    for place, why in (
+        ({"kind": "vm", "bus": 9}, "no bus 9"),
+        ({"kind": "p_from", "branch_row": 5}, "mpc.branch has 2 rows"),
+        ({"kind": "va", "bus": 1}, "va"),
+    ):
+        meters.write_text(json.dumps({"measurements": [{**place, "value": 1.0, "sigma": 0.01}]}))
+        with pytest.raises(ValueError, match=why):
+            gridoxide.Model.load(path, measurements=meters)

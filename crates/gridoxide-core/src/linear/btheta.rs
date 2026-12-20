@@ -74,7 +74,7 @@ use super::{DcApproximation, DcOptions};
 pub struct DcBranch {
     /// Flat branch index — lines first, then transformers. This is the
     /// crate-wide branch index space that [`branch_flow::branch_params`] and
-    /// `pgm::PgmNetwork::branch_idx` also use, so a `DcBranch` and a
+    /// the model's `Branches` also use, so a `DcBranch` and a
     /// `BranchParams` with the same `index` are the same physical branch.
     ///
     /// [`branch_flow::branch_params`]: crate::branch_flow::branch_params

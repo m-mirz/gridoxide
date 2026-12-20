@@ -105,7 +105,7 @@ pub struct SeReport {
     pub last_step: f64,
     /// Final residuals `z − h(x)`, one per measurement in input order.
     pub residuals: Vec<f64>,
-    /// State-vector columns that no measurement constrains at all.
+    /// Buses whose magnitude or angle no measurement constrains at all.
     ///
     /// These are held at their starting value rather than estimated — an
     /// unknown nothing observes cannot be recovered, and moving it would be
@@ -437,7 +437,13 @@ fn estimate_with(
         // that matters for conditioning.
         let (c_values, c_rows) = constraints.evaluate(buses, net, layout);
 
-        let unconstrained = mask_untouched(&mut triplets, &mut rhs, &[&rows, &c_rows], n);
+        let mut pinned = vec![false; n];
+        for column in mask_untouched(&mut triplets, &mut rhs, &[&rows, &c_rows], n) {
+            pinned[column] = true;
+        }
+        let unconstrained: Vec<usize> = (0..buses.len())
+            .filter(|&b| pinned[layout.vmag(b)] || layout.theta(b).is_some_and(|c| pinned[c]))
+            .collect();
 
         let (triplets, rhs) = super::constraints::augment(triplets, rhs, n, &c_values, &c_rows);
         let n_aug = n + constraints.len();

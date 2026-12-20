@@ -1,20 +1,16 @@
-use super::branch_flow::Terminal;
 use super::network::{
-    ShuntAdm, ShuntAdm3Ph, YBusSparse, branch_calc_param, half_open_branch_shunt,
-    source_impedance_pu, source_impedance_pu_seq, tap_ratio_from_voltages,
+    ShuntAdm, half_open_branch_shunt, source_impedance_pu, tap_ratio_from_voltages,
     three_winding_star_params, transformer_admittances, transformer_admittances_ex,
-    transformer_seq_params, transformer_tap,
+    transformer_tap,
 };
-use super::types::{Bus, BusType, Line, Line3Ph, Transformer, Transformer3PhSeq, ZipKind, ZipTerm};
+use super::types::{Bus, BusType, Line, Transformer, ZipKind, ZipTerm};
 use num_complex::Complex;
 use serde::Deserialize;
 use std::collections::HashMap;
 
-pub mod measurement;
 pub mod model;
 #[cfg(feature = "opf")]
 pub mod opf;
-pub mod se;
 
 // ── Input structs ─────────────────────────────────────────────────────────────
 
@@ -104,9 +100,7 @@ pub struct PgmLine {
     pub x0: f64,
     #[serde(default = "nan")]
     pub c0: f64,
-    /// Zero-sequence shunt loss factor. Parsed for completeness; the
-    /// three-phase conversion (`pgm_to_3ph_network`) still models zero-sequence
-    /// shunts as purely susceptive, since `Line3Ph` carries no conductance.
+    /// Zero-sequence shunt loss factor.
     #[serde(default)]
     pub tan0: f64,
 }
@@ -209,17 +203,7 @@ pub struct PgmSource {
     /// falls back to 1.0 p.u. here.
     #[serde(default = "one")]
     pub u_ref: f64,
-    /// Reference voltage angle, radians.
-    ///
-    /// **Read by the short-circuit path only.** `pgm_to_3ph_network` and
-    /// `pgm_to_buses_and_branches` both build their virtual slack buses at
-    /// angle zero (or, in the three-phase case, at the nominal phase angles)
-    /// and ignore this field, which is what they have always done. No
-    /// power-flow or state-estimation fixture in this tree sets it, so
-    /// honouring it there would be an unvalidated behaviour change to those
-    /// paths; the short-circuit fixtures *do* set it, which is why it is read
-    /// here. Making the power-flow path honour it is a separate change that
-    /// needs its own reference outputs.
+    /// Reference voltage angle, radians. [`pgm_to_buses_and_branches`] takes it as zero.
     #[serde(default)]
     pub u_ref_angle: f64,
     /// Short-circuit power, VA. PGM's documented default is 1e10.
@@ -248,8 +232,8 @@ pub struct PgmSymLoad {
     /// Specified power. power-grid-model marks this required *only for power
     /// flow*: a state-estimation input deliberately leaves it unset, because
     /// the appliance's power is what the estimator solves for. NaN when
-    /// absent, and `pgm_to_network` contributes nothing to the bus injection
-    /// for a non-finite value.
+    /// absent, and a value that is not finite contributes nothing to what its
+    /// bus feeds in.
     #[serde(default = "nan")]
     pub p_specified: f64,
     #[serde(default = "nan")]
@@ -281,8 +265,8 @@ pub struct PgmSymGen {
     /// Specified power. power-grid-model marks this required *only for power
     /// flow*: a state-estimation input deliberately leaves it unset, because
     /// the appliance's power is what the estimator solves for. NaN when
-    /// absent, and `pgm_to_network` contributes nothing to the bus injection
-    /// for a non-finite value.
+    /// absent, and a value that is not finite contributes nothing to what its
+    /// bus feeds in.
     #[serde(default = "nan")]
     pub p_specified: f64,
     #[serde(default = "nan")]
@@ -848,70 +832,6 @@ pub fn pgm_shunts_1ph(
         .collect()
 }
 
-/// Converts active `shunt` entries to per-unit sequence self-admittances, for
-/// stamping into a 3-phase Y-bus via `network::stamp_shunts_3ph`. `at` is the
-/// physical node index (i.e. `id_to_idx` from `pgm_to_3ph_network`, not the
-/// 3N-bus index — `stamp_shunts_3ph` multiplies by 3 internally).
-pub fn pgm_shunts_3ph(
-    input: &PgmInput,
-    id_to_idx: &HashMap<u64, usize>,
-    s_base_va: f64,
-) -> Vec<ShuntAdm3Ph> {
-    let id_to_u_rated: HashMap<u64, f64> =
-        input.data.node.iter().map(|n| (n.id, n.u_rated)).collect();
-    input
-        .data
-        .shunt
-        .iter()
-        .filter(|s| s.status != 0)
-        .map(|s| {
-            let u_rated = id_to_u_rated[&s.node];
-            let base_y = s_base_va / (u_rated * u_rated);
-            ShuntAdm3Ph {
-                at: id_to_idx[&s.node],
-                y1: Complex::new(s.g1, s.b1) / base_y,
-                y0: Complex::new(s.g0, s.b0) / base_y,
-            }
-        })
-        .collect()
-}
-
-/// Converts active `transformer` entries to sequence-domain branch admittance
-/// parameters, for stamping into a 3-phase Y-bus via
-/// `network::stamp_transformers_3ph`. Call before the owning `PgmInput` is
-/// consumed by `pgm_to_3ph_network`. Only Dyn (`winding_from`=delta,
-/// `winding_to`=wye_n) and YNyn (`winding_from`=`winding_to`=wye_n)
-/// transformers are supported — see `network::transformer_seq_params`.
-/// The three-phase sequence parameters of a `link`.
-///
-/// An ideal connection looks the same to all three sequences — a plain series
-/// admittance, no shunt, no tap, no phase shift — so the three sequence
-/// parameters are one `branch_calc_param` repeated. power-grid-model's own
-/// `link.hpp` agrees literally: its asymmetric parameter is
-/// `calc_param_y_asym(y_link, 0.0, y_link, 0.0, 1.0)`, the same admittance in
-/// the positive and zero sequences with no shunt in either.
-///
-/// `None` for a link with both terminals open, which is not a branch at all.
-pub fn link_seq_params(lk: &PgmLink, id_to_idx: &HashMap<u64, usize>) -> Option<Transformer3PhSeq> {
-    if lk.from_status == 0 && lk.to_status == 0 {
-        return None;
-    }
-    let y = branch_calc_param(
-        LINK_Y,
-        Complex::new(0.0, 0.0),
-        Complex::new(1.0, 0.0),
-        lk.from_status,
-        lk.to_status,
-    );
-    Some(Transformer3PhSeq {
-        from: id_to_idx[&lk.from_node],
-        to: id_to_idx[&lk.to_node],
-        y0: y,
-        y1: y,
-        y2: y,
-    })
-}
-
 /// One leg of a three-winding transformer's star equivalent.
 ///
 /// power-grid-model models a three-winding transformer as three two-winding
@@ -1024,290 +944,16 @@ pub fn three_winding_legs(
     ]
 }
 
-pub fn pgm_transformers_3ph(
-    input: &PgmInput,
-    id_to_idx: &HashMap<u64, usize>,
-    s_base_va: f64,
-) -> Vec<Transformer3PhSeq> {
-    let id_to_u_rated: HashMap<u64, f64> =
-        input.data.node.iter().map(|n| (n.id, n.u_rated)).collect();
-    let n_nodes = input.data.node.len();
-    input
-        .data
-        .transformer
-        .iter()
-        .map(|t| {
-            let tap = transformer_tap(
-                t.u1,
-                t.u2,
-                t.tap_side,
-                t.tap_pos,
-                t.tap_min,
-                t.tap_max,
-                t.tap_nom,
-                t.tap_size,
-                t.clock,
-                id_to_u_rated[&t.from_node],
-                id_to_u_rated[&t.to_node],
-            );
-            let (y_series, y_shunt) =
-                transformer_admittances(t.u2, t.sn, t.uk, t.pk, t.i0, t.p0, s_base_va);
-            let (y0, y1, y2) = transformer_seq_params(
-                y_series,
-                y_shunt,
-                tap,
-                t.from_status,
-                t.to_status,
-                t.winding_from,
-                t.winding_to,
-                t.sn,
-                t.uk,
-                s_base_va,
-                t.clock,
-                crate::network::TransformerEarth::default(),
-            );
-            Transformer3PhSeq {
-                from: id_to_idx[&t.from_node],
-                to: id_to_idx[&t.to_node],
-                y0,
-                y1,
-                y2,
-            }
-        })
-        // Links, after the transformers — the position `pgm_3ph_maps` assigns
-        // them, and the one the short-circuit path already used. A link is a
-        // branch like any other here; dropping it leaves whatever hangs off it
-        // de-energized and absent from the answer.
-        .chain(
-            input
-                .data
-                .link
-                .iter()
-                .filter_map(|lk| link_seq_params(lk, id_to_idx)),
-        )
-        // Then the three-winding transformers, three legs each, to the star
-        // node `pgm_to_3ph_network` appended for them. Same order as the
-        // symmetric conversion, so the two agree about what a branch index is.
-        .chain(
-            input
-                .data
-                .three_winding_transformer
-                .iter()
-                .enumerate()
-                .flat_map(|(i, t)| {
-                    let star = n_nodes + i;
-                    three_winding_legs(t, &id_to_u_rated, s_base_va)
-                        .into_iter()
-                        .map(move |leg| {
-                            // The star side is always in service — it is an internal
-                            // node, not a terminal anyone can open — so only the
-                            // physical side's status varies, exactly as in
-                            // power-grid-model's own two-winding equivalents.
-                            let (y0, y1, y2) = crate::network::transformer_seq_params(
-                                leg.y_series,
-                                leg.y_shunt,
-                                leg.tap,
-                                leg.status,
-                                1,
-                                leg.winding_from,
-                                leg.winding_to,
-                                leg.sn,
-                                leg.uk,
-                                s_base_va,
-                                leg.clock,
-                                crate::network::TransformerEarth::default(),
-                            );
-                            Transformer3PhSeq {
-                                from: id_to_idx[&leg.node],
-                                to: star,
-                                y0,
-                                y1,
-                                y2,
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                }),
-        )
-        .collect()
-}
-
-/// Converts a PGM input document to per-unit buses, lines, and transformers.
+/// A document's balanced network in per unit of `s_base_va`: the nodes by ascending id, a star bus
+/// per three-winding transformer, and a slack bus per source in service, behind its impedance. Shunts
+/// are apart: see [`pgm_shunts_1ph`].
 ///
-/// `s_base_va` — system base power in VA (e.g. 1e6 for 1 MVA).
-/// `freq_hz`   — grid frequency in Hz (e.g. 50.0 or 60.0).
-///
-/// All PGM nodes become PQ buses. Each active source is modelled as a virtual
-/// Slack bus appended after the physical nodes, connected via a source-impedance
-/// `Line`. Transformers are returned as `Transformer` values in per-unit on the
-/// system base; stamp them into a Y-bus with `network::stamp_transformers`.
-/// A converted PGM network together with the object-ID maps needed to address
-/// its pieces by their original PGM ids.
-///
-/// [`pgm_to_buses_and_branches`] returns only the three vectors, which is all
-/// power flow ever needed: it addresses buses positionally and never has to name
-/// a branch. Measurements do — a `sym_power_sensor` carries
-/// `measured_object: 4`, a PGM object id — and the mapping from that id to a
-/// branch index is *not* recoverable by arithmetic on input positions:
-///
-/// - a line with both terminals open is dropped entirely (no branch at all),
-/// - each active `source` appends a virtual slack bus and an extra branch,
-/// - each `three_winding_transformer` expands into three branches plus a star
-///   bus,
-///
-/// so input position and branch index diverge as soon as any of those appear.
-/// Hence these maps are recorded during conversion rather than reconstructed.
-///
-/// All branch indices are *flat*: lines first, then transformers, matching the
-/// order [`branch_flow::branch_params`](crate::branch_flow::branch_params)
-/// assembles them in.
-#[derive(Clone, Debug)]
-pub struct PgmNetwork {
-    pub buses: Vec<Bus>,
-    pub lines: Vec<Line>,
-    pub transformers: Vec<Transformer>,
-    /// Node id → bus index. Covers physical nodes only; star buses and virtual
-    /// slack buses have no PGM id of their own.
-    pub node_idx: HashMap<u64, usize>,
-    /// `line`/`transformer` id → flat branch index. A line with both terminals
-    /// open is absent, since it produces no branch.
-    pub branch_idx: HashMap<u64, usize>,
-    /// `three_winding_transformer` id → its three flat branch indices, in
-    /// side-1/2/3 order.
-    pub three_winding_branch_idx: HashMap<u64, [usize; 3]>,
-    /// `source` id → the flat branch index of the virtual source-impedance
-    /// branch gridoxide synthesizes for it. Inactive sources are absent, and so
-    /// is every source under [`SourceModel::Ideal`], which synthesizes none.
-    pub source_branch_idx: HashMap<u64, usize>,
-    /// How the sources were modelled; see [`SourceModel`].
-    pub sources: SourceModel,
-    /// Active `source` id → its node's bus, under [`SourceModel::Ideal`]: the
-    /// bus whose injection the source's power is part of. Empty otherwise.
-    pub ideal_source_bus: HashMap<u64, usize>,
-    /// Appliance id (`sym_load`, `asym_load`, `sym_gen`, `asym_gen`, `shunt`,
-    /// `source`) → the bus it is attached to. Includes inactive appliances: a
-    /// sensor may reference one, and reporting a zero flow for a disconnected
-    /// appliance is better than failing to resolve the id at all.
-    pub appliance_bus: HashMap<u64, usize>,
-    /// Buses whose net injection is identically zero, as a per-bus flag.
-    ///
-    /// A bus with no load and no generator injects nothing into the network,
-    /// and that is *structural knowledge*, not a measurement — it holds exactly,
-    /// with no uncertainty. State estimation can use it as a hard constraint
-    /// rather than as a very-high-weight pseudo-measurement, which is what
-    /// `se::constraints` does.
-    ///
-    /// Sources and shunts do not disqualify a bus here, because gridoxide
-    /// models both structurally: a source's power arrives through its
-    /// synthesized branch and a shunt sits on the Y-bus diagonal, so neither
-    /// appears in `network::power_injections` at that bus. The virtual slack
-    /// buses themselves *are* excluded — that is precisely where the source's
-    /// unknown power enters the network.
-    ///
-    /// Note this is read off the *input document*, not off `Bus::p_spec`. A
-    /// state-estimation document leaves `p_specified` unset, so an unmeasured
-    /// load looks like zero injection in the converted network while being
-    /// nothing of the sort.
-    pub zero_injection: Vec<bool>,
-    /// Branch ids that collapsed to a self-loop because exactly one terminal
-    /// was connected, mapped to *which* PGM terminal is the live one.
-    ///
-    /// gridoxide represents such a branch as a single diagonal admittance
-    /// (`from == to`), which by construction cannot distinguish its two ends,
-    /// so the distinction is kept here instead. Use [`resolve_terminal`] rather
-    /// than reading this directly.
-    ///
-    /// [`resolve_terminal`]: PgmNetwork::resolve_terminal
-    pub half_open_terminal: HashMap<u64, Terminal>,
-}
-
-impl PgmNetwork {
-    /// Maps a PGM branch id and the terminal a sensor measures to the branch
-    /// index and terminal to evaluate with
-    /// [`branch_flow::terminal_flow`](crate::branch_flow::terminal_flow).
-    ///
-    /// Returns `None` in the two cases where there is no flow to compute:
-    ///
-    /// - the branch has both terminals open, so no branch exists at all;
-    /// - the requested terminal is the *open* end of a half-open branch, whose
-    ///   flow is identically zero (which is what PGM reports for it too).
-    ///
-    /// For the live end of a half-open branch the returned terminal is always
-    /// [`Terminal::From`], since the whole equivalent admittance sits there
-    /// regardless of which PGM end was connected.
-    pub fn resolve_terminal(&self, id: u64, terminal: Terminal) -> Option<(usize, Terminal)> {
-        let &branch = self.branch_idx.get(&id)?;
-        match self.half_open_terminal.get(&id) {
-            Some(&live) if live == terminal => Some((branch, Terminal::From)),
-            Some(_) => None,
-            None => Some((branch, terminal)),
-        }
-    }
-
-    /// The state-estimation model of this network, given its Y-bus and the
-    /// shunts stamped into it — see [`SeNetwork::new`](crate::se::SeNetwork::new).
-    pub fn se_network(&self, ybus: YBusSparse, shunts: &[ShuntAdm]) -> crate::se::SeNetwork {
-        // An ideal source is a `Slack` bus, as in a CGMES network: there is no
-        // source branch to say which components are fed, the bus types do.
-        if self.sources == SourceModel::Ideal {
-            return crate::se::SeNetwork::from_bus_network(
-                &self.buses,
-                ybus,
-                &self.lines,
-                &self.transformers,
-                shunts,
-                self.zero_injection.clone(),
-            );
-        }
-        crate::se::SeNetwork::new(
-            ybus,
-            &self.lines,
-            &self.transformers,
-            shunts,
-            &self.source_branch_idx,
-            &self.zero_injection,
-        )
-    }
-}
-
-/// Converts a PGM input document into gridoxide's own network types, keeping
-/// the object-ID maps — see [`PgmNetwork`] for why those cannot be derived
-/// afterwards.
-///
-/// [`pgm_to_buses_and_branches`] is the same conversion with the maps dropped.
-pub fn pgm_to_network(input: PgmInput, s_base_va: f64, freq_hz: f64) -> PgmNetwork {
-    pgm_to_network_with(input, s_base_va, freq_hz, SourceModel::Impedance)
-}
-
-/// How a PGM `source` enters the network.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SourceModel {
-    /// power-grid-model's: a virtual `Slack` bus at `u_ref`, behind the
-    /// source's own impedance (`sk`, `rx_ratio`), feeding the node through a
-    /// synthesized branch.
-    #[default]
-    Impedance,
-    /// An ideal voltage source: the node itself is the `Slack` bus at `u_ref`,
-    /// and `sk` and `rx_ratio` are not read. power-grid-model has no such
-    /// source (it refuses an infinite `sk`), and a very large `sk` is the
-    /// usual stand-in, which leaves a branch of ~1e-32 p.u. impedance in the
-    /// network: harmless to a power flow, numerically singular to state
-    /// estimation. This is the source a bus-branch case means, MATPOWER's
-    /// reference bus among them: the reference bus's own voltage held, its
-    /// injection whatever balances the network.
-    ///
-    /// Two ideal sources on one node put two voltages on one bus; the first
-    /// active one in the document sets it. Symmetric conversion only: the
-    /// phase domain models every source with its impedance.
-    Ideal,
-}
-
-/// [`pgm_to_network`] with the sources modelled as `sources` says.
-pub fn pgm_to_network_with(
+/// For what does not take a [`Model`](crate::model::Model) yet; [`model::to_model`] is the reader.
+pub fn pgm_to_buses_and_branches(
     input: PgmInput,
     s_base_va: f64,
     freq_hz: f64,
-    sources: SourceModel,
-) -> PgmNetwork {
+) -> (Vec<Bus>, Vec<Line>, Vec<Transformer>) {
     let id_to_idx = node_id_to_idx(&input);
     let id_to_u_rated: HashMap<u64, f64> =
         input.data.node.iter().map(|n| (n.id, n.u_rated)).collect();
@@ -1462,11 +1108,6 @@ pub fn pgm_to_network_with(
     // per end, matching PGM's y_shunt/2. Half-open cases become self-loop shunts.
     let omega = 2.0 * std::f64::consts::PI * freq_hz;
     let mut lines: Vec<Line> = Vec::new();
-    // Recorded as we go; see `PgmNetwork` for why these can't be rebuilt later.
-    let mut branch_idx: HashMap<u64, usize> = HashMap::new();
-    let mut three_winding_branch_idx: HashMap<u64, [usize; 3]> = HashMap::new();
-    let mut source_branch_idx: HashMap<u64, usize> = HashMap::new();
-    let mut half_open_terminal: HashMap<u64, Terminal> = HashMap::new();
     for ln in &input.data.line {
         match (ln.from_status, ln.to_status) {
             (1, 1) => {
@@ -1477,7 +1118,6 @@ pub fn pgm_to_network_with(
                 // `topology::ZERO_IMPEDANCE_THRESHOLD`.
                 let (r, x) =
                     crate::topology::clamp_branch_impedance(ln.r1 / z_base, ln.x1 / z_base);
-                branch_idx.insert(ln.id, lines.len());
                 lines.push(Line {
                     from: id_to_idx[&ln.from_node],
                     to: id_to_idx[&ln.to_node],
@@ -1490,30 +1130,20 @@ pub fn pgm_to_network_with(
             (1, 0) => {
                 let z_base = id_to_u_rated[&ln.from_node].powi(2) / s_base_va;
                 let idx = id_to_idx[&ln.from_node];
-                branch_idx.insert(ln.id, lines.len());
-                half_open_terminal.insert(ln.id, Terminal::From);
                 lines.push(half_open_line(ln, omega, z_base, idx));
             }
             (0, 1) => {
                 let z_base = id_to_u_rated[&ln.to_node].powi(2) / s_base_va;
                 let idx = id_to_idx[&ln.to_node];
-                branch_idx.insert(ln.id, lines.len());
-                half_open_terminal.insert(ln.id, Terminal::To);
                 lines.push(half_open_line(ln, omega, z_base, idx));
             }
-            // Both terminals open: no branch is created, so this line
-            // deliberately gets no `branch_idx` entry.
+            // Both terminals open: no branch.
             _ => {}
         }
     }
 
     // Transformers — convert physical-unit PGM parameters to system pu.
     let mut transformers: Vec<Transformer> = Vec::new();
-    // Positions *within* `transformers`. They can't be turned into flat branch
-    // indices yet: the source loop below still appends to `lines`, so the
-    // offset (`lines.len()`) isn't final until the very end of this function.
-    let mut transformer_pos: HashMap<u64, usize> = HashMap::new();
-    let mut three_winding_pos: HashMap<u64, [usize; 3]> = HashMap::new();
     for t in &input.data.transformer {
         let tap = transformer_tap(
             t.u1,
@@ -1530,7 +1160,6 @@ pub fn pgm_to_network_with(
         );
         let (y_series, y_shunt) =
             transformer_admittances(t.u2, t.sn, t.uk, t.pk, t.i0, t.p0, s_base_va);
-        transformer_pos.insert(t.id, transformers.len());
         transformers.push(Transformer {
             from: id_to_idx[&t.from_node],
             to: id_to_idx[&t.to_node],
@@ -1548,7 +1177,6 @@ pub fn pgm_to_network_with(
         if ln.from_status == 0 && ln.to_status == 0 {
             continue;
         }
-        transformer_pos.insert(ln.id, transformers.len());
         transformers.push(Transformer {
             from: id_to_idx[&ln.from_node],
             to: id_to_idx[&ln.to_node],
@@ -1584,14 +1212,6 @@ pub fn pgm_to_network_with(
             zip_terms: Vec::new(),
         });
 
-        three_winding_pos.insert(
-            t.id,
-            [
-                transformers.len(),
-                transformers.len() + 1,
-                transformers.len() + 2,
-            ],
-        );
         for leg in &legs {
             transformers.push(Transformer {
                 from: id_to_idx[&leg.node],
@@ -1606,29 +1226,12 @@ pub fn pgm_to_network_with(
     }
     let n_3wdg = input.data.three_winding_transformer.len();
 
-    // An ideal source makes its node the Slack bus, in document order, so the
-    // first one on a node sets its voltage.
-    let mut ideal_nodes = std::collections::HashSet::new();
-    let mut ideal_source_bus = HashMap::new();
-    if sources == SourceModel::Ideal {
-        for src in input.data.source.iter().filter(|s| s.status != 0) {
-            let idx = id_to_idx[&src.node];
-            ideal_source_bus.insert(src.id, idx);
-            if ideal_nodes.insert(idx) {
-                let bus = &mut buses[idx];
-                bus.bus_type = BusType::Slack;
-                bus.voltage_mag = src.u_ref;
-                bus.voltage_ang = 0.0;
-            }
-        }
-    }
-
     // Virtual Slack bus + source-impedance Line for each active source.
     for (i, src) in input
         .data
         .source
         .iter()
-        .filter(|s| s.status != 0 && sources == SourceModel::Impedance)
+        .filter(|s| s.status != 0)
         .enumerate()
     {
         let virtual_idx = n_nodes + n_3wdg + i;
@@ -1645,7 +1248,6 @@ pub fn pgm_to_network_with(
             u_rated: id_to_u_rated[&src.node],
             zip_terms: Vec::new(),
         });
-        source_branch_idx.insert(src.id, lines.len());
         lines.push(Line {
             from: virtual_idx,
             to: id_to_idx[&src.node],
@@ -1656,594 +1258,5 @@ pub fn pgm_to_network_with(
         });
     }
 
-    // `lines` is final now, so transformer positions can become flat indices.
-    let n_lines = lines.len();
-    branch_idx.extend(
-        transformer_pos
-            .into_iter()
-            .map(|(id, pos)| (id, n_lines + pos)),
-    );
-    three_winding_branch_idx.extend(
-        three_winding_pos
-            .into_iter()
-            .map(|(id, legs)| (id, legs.map(|pos| n_lines + pos))),
-    );
-
-    // Appliance → bus. Built in one pass at the end rather than inside the
-    // accumulation closure above, which only sees active constant-power
-    // appliances; a sensor may reference an inactive or ZIP-modelled one.
-    let mut appliance_bus: HashMap<u64, usize> = HashMap::new();
-    for (id, node) in input
-        .data
-        .sym_load
-        .iter()
-        .map(|a| (a.id, a.node))
-        .chain(input.data.asym_load.iter().map(|a| (a.id, a.node)))
-        .chain(input.data.sym_gen.iter().map(|a| (a.id, a.node)))
-        .chain(input.data.asym_gen.iter().map(|a| (a.id, a.node)))
-        .chain(input.data.shunt.iter().map(|a| (a.id, a.node)))
-        .chain(input.data.source.iter().map(|a| (a.id, a.node)))
-    {
-        if let Some(&idx) = id_to_idx.get(&node) {
-            appliance_bus.insert(id, idx);
-        }
-    }
-
-    // Zero-injection buses: everything except the ones carrying an active load
-    // or generator, and except the virtual slack buses where source power
-    // enters. Star buses of three-winding transformers qualify, which is the
-    // textbook example of the constraint being worth having.
-    let mut zero_injection = vec![true; buses.len()];
-    for (node, status) in input
-        .data
-        .sym_load
-        .iter()
-        .map(|a| (a.node, a.status))
-        .chain(input.data.asym_load.iter().map(|a| (a.node, a.status)))
-        .chain(input.data.sym_gen.iter().map(|a| (a.node, a.status)))
-        .chain(input.data.asym_gen.iter().map(|a| (a.node, a.status)))
-    {
-        if status != 0 {
-            if let Some(&idx) = id_to_idx.get(&node) {
-                zero_injection[idx] = false;
-            }
-        }
-    }
-    for &branch in source_branch_idx.values() {
-        zero_injection[lines[branch].from] = false;
-    }
-    // An ideal source's power enters at its node, like a generator's.
-    for &idx in &ideal_nodes {
-        zero_injection[idx] = false;
-    }
-
-    PgmNetwork {
-        buses,
-        lines,
-        transformers,
-        zero_injection,
-        node_idx: id_to_idx,
-        branch_idx,
-        three_winding_branch_idx,
-        source_branch_idx,
-        sources,
-        ideal_source_bus,
-        appliance_bus,
-        half_open_terminal,
-    }
-}
-
-/// The [`pgm_to_network`] conversion with the object-ID maps dropped — the
-/// shape power flow has always used, kept so its many call sites stay
-/// unchanged.
-pub fn pgm_to_buses_and_branches(
-    input: PgmInput,
-    s_base_va: f64,
-    freq_hz: f64,
-) -> (Vec<Bus>, Vec<Line>, Vec<Transformer>) {
-    let net = pgm_to_network(input, s_base_va, freq_hz);
-    (net.buses, net.lines, net.transformers)
-}
-
-/// Converts a PGM input document (with `asym_load`) into a 3N-bus expanded
-/// representation suitable for three-phase power flow.
-///
-/// Physical node `k` (sorted by PGM node ID) maps to buses at indices
-/// `3k`, `3k+1`, `3k+2` for phases a, b, c respectively.  Each active
-/// source adds one virtual Slack node appended after all physical nodes,
-/// whose three phase buses carry fixed voltages `u_ref ∠ 0°`, `u_ref ∠ -120°`,
-/// `u_ref ∠ +120°`.
-///
-/// Returns `(buses, lines_3ph, id_to_physical_idx)`.  Pass `buses.len() / 3`
-/// as `n` to `build_ybus_3ph`.
-/// The object-ID maps a three-phase network needs beyond its buses and branches.
-///
-/// [`pgm_to_3ph_network`] returns only what a power flow needs — buses, lines
-/// and a node map — because a power flow never has to answer "which branch
-/// terminal does this sensor name". State estimation does, so this carries the
-/// same maps [`PgmNetwork`] does for the scalar case.
-///
-/// **Every index here is a *physical* one.** Node `k` is buses `3k..3k+3` and
-/// branch `b` is terminals `3b..3b+3`, matching
-/// [`SeNetwork::from_3ph`](crate::se::SeNetwork::from_3ph). Storing the physical
-/// index and expanding at the point of use keeps one map serving all three
-/// phases.
-pub struct PgmNetwork3Ph {
-    /// Node id → physical node index. Physical nodes only; the virtual slack
-    /// buses behind sources have no PGM id.
-    pub node_idx: HashMap<u64, usize>,
-    /// `three_winding_transformer` id → its three legs' flat branch indices,
-    /// in side order. A sensor names the transformer and a side; this is what
-    /// turns that into a branch.
-    pub three_winding_idx: HashMap<u64, [usize; 3]>,
-    /// `line` id → physical flat branch index.
-    ///
-    /// The flat order is the one [`pgm_to_3ph_network`] produces and
-    /// `SeNetwork::from_3ph` consumes: the document's own lines that yield a
-    /// branch, then one synthesized branch per active source, then the
-    /// transformers. A line with both terminals open yields no branch and is
-    /// absent, which is why this cannot be derived from document position.
-    pub branch_idx: HashMap<u64, usize>,
-    /// `source` id → the physical index of its synthesized impedance branch.
-    pub source_branch_idx: HashMap<u64, usize>,
-    /// Appliance id → the physical node index it sits on.
-    pub appliance_bus: HashMap<u64, usize>,
-    /// Per *physical node*, whether its net injection is identically zero.
-    pub zero_injection: Vec<bool>,
-    /// Branch ids that collapsed to a self-loop because exactly one terminal was
-    /// connected, mapped to which PGM terminal is the live one — see
-    /// [`PgmNetwork::half_open_terminal`].
-    pub half_open_terminal: HashMap<u64, Terminal>,
-    /// Physical nodes including the virtual slack bus per active source.
-    pub n_nodes: usize,
-}
-
-/// Builds [`PgmNetwork3Ph`] for a document, without consuming it.
-///
-/// Deliberately separate from [`pgm_to_3ph_network`] rather than folded into it:
-/// that function consumes its input and is on the power-flow path, which has no
-/// use for any of this.
-///
-/// Returns an error for the components the three-phase conversion does not
-/// model, rather than letting them vanish. `pgm_to_3ph_network` drops all three
-/// silently, which is survivable for a power flow whose caller chose the
-/// document, and not for an estimate whose answer would quietly describe a
-/// different network.
-pub fn pgm_3ph_maps(input: &PgmInput) -> PgmNetwork3Ph {
-    // `voltage_regulator` is deliberately *ignored* rather than refused, and it
-    // used to be refused. These maps serve state estimation and nothing else,
-    // and a voltage regulator has no meaning in an estimate: it pins a
-    // generator's bus to `u_ref` and lets Q float, which is a *boundary
-    // condition* for a power flow, while an estimate treats every bus voltage
-    // as an unknown to be recovered from measurements. There are no PV buses
-    // here for it to create.
-    //
-    // Refusing it therefore made an estimable document inestimable for a reason
-    // that could not have changed the estimate — and inconsistently, since the
-    // symmetric path reads the same document without comment. `pgm_to_network`
-    // does set the bus type, and the estimator ignores it for exactly this
-    // reason: every bus carries a magnitude unknown whatever its type says.
-    // There used to be a winding-pair guard here, because
-    // `transformer_seq_params` panicked outside Dyn and YNyn and a panic
-    // reached from a document is not a diagnosis. That function now implements
-    // PGM's general zero-sequence algorithm and has no unsupported pairs left
-    // to guard against, so the check went with it.
-
-    let node_idx = node_id_to_idx(input);
-    let n_physical = input.data.node.len();
-
-    // Lines, in the order `pgm_to_3ph_network` emits them: a branch per line
-    // with at least one live terminal, skipping the fully-open ones.
-    let mut branch_idx = HashMap::new();
-    let mut half_open_terminal = HashMap::new();
-    let mut next = 0usize;
-    for ln in &input.data.line {
-        match (ln.from_status, ln.to_status) {
-            (1, 1) => {}
-            (1, 0) => {
-                half_open_terminal.insert(ln.id, Terminal::From);
-            }
-            (0, 1) => {
-                half_open_terminal.insert(ln.id, Terminal::To);
-            }
-            _ => continue,
-        }
-        branch_idx.insert(ln.id, next);
-        next += 1;
-    }
-
-    // Then one synthesized branch per active source, then the transformers.
-    let mut source_branch_idx = HashMap::new();
-    for src in input.data.source.iter().filter(|s| s.status != 0) {
-        source_branch_idx.insert(src.id, next);
-        next += 1;
-    }
-    for t in &input.data.transformer {
-        branch_idx.insert(t.id, next);
-        next += 1;
-    }
-    // Then the links, which `pgm_transformers_3ph` appends after the
-    // transformers. A fully-open link is not a branch and takes no index, the
-    // same rule a fully-open line follows above.
-    for lk in &input.data.link {
-        if lk.from_status == 0 && lk.to_status == 0 {
-            continue;
-        }
-        branch_idx.insert(lk.id, next);
-        next += 1;
-    }
-    // Then the three-winding transformers, three legs each. A sensor names the
-    // transformer and a *side*, so all three indices are recorded against the
-    // one id — `three_winding_idx` is what resolves a side to its leg, exactly
-    // as the symmetric `three_winding_pos` does.
-    let mut three_winding_idx = HashMap::new();
-    for t in &input.data.three_winding_transformer {
-        three_winding_idx.insert(t.id, [next, next + 1, next + 2]);
-        next += 3;
-    }
-
-    let mut appliance_bus = HashMap::new();
-    for (id, node) in input
-        .data
-        .sym_load
-        .iter()
-        .map(|a| (a.id, a.node))
-        .chain(input.data.asym_load.iter().map(|a| (a.id, a.node)))
-        .chain(input.data.sym_gen.iter().map(|a| (a.id, a.node)))
-        .chain(input.data.asym_gen.iter().map(|a| (a.id, a.node)))
-        .chain(input.data.shunt.iter().map(|a| (a.id, a.node)))
-        .chain(input.data.source.iter().map(|a| (a.id, a.node)))
-    {
-        if let Some(&k) = node_idx.get(&node) {
-            appliance_bus.insert(id, k);
-        }
-    }
-
-    // A node with any load or generator injects something; sources and shunts
-    // are structural here exactly as in the scalar case. Virtual slack buses are
-    // excluded, being where a source's own unknown power enters.
-    let n_sources = input.data.source.iter().filter(|s| s.status != 0).count();
-    let n_3wdg = input.data.three_winding_transformer.len();
-    let mut zero_injection = vec![true; n_physical + n_3wdg + n_sources];
-    // A three-winding transformer's star node is internal: nothing is attached
-    // to it, so it injects nothing, and saying so is real information rather
-    // than an assumption — it is the one place a hard zero-injection constraint
-    // is unarguable. The virtual buses behind sources are the opposite case,
-    // and are where a source's own unknown power enters.
-    for flag in zero_injection.iter_mut().skip(n_physical + n_3wdg) {
-        *flag = false;
-    }
-    for node in input
-        .data
-        .sym_load
-        .iter()
-        .map(|a| a.node)
-        .chain(input.data.asym_load.iter().map(|a| a.node))
-        .chain(input.data.sym_gen.iter().map(|a| a.node))
-        .chain(input.data.asym_gen.iter().map(|a| a.node))
-    {
-        if let Some(&k) = node_idx.get(&node) {
-            zero_injection[k] = false;
-        }
-    }
-
-    PgmNetwork3Ph {
-        node_idx,
-        branch_idx,
-        three_winding_idx,
-        source_branch_idx,
-        appliance_bus,
-        zero_injection,
-        half_open_terminal,
-        n_nodes: n_physical + n_3wdg + n_sources,
-    }
-}
-
-/// Converts a document's `line` entries to per-unit three-phase branches.
-///
-/// Extracted from [`pgm_to_3ph_network`] so the short-circuit path
-/// ([`pgm_to_3ph_sc_network`](shortcircuit::pgm_to_3ph_sc_network)) can reuse
-/// the conversion without also picking up that function's injection
-/// accumulation and virtual slack buses, neither of which a short-circuit
-/// calculation wants. `pgm_transformers_3ph` and
-/// `pgm_shunts_3ph` were already standalone; the line conversion was the last
-/// piece still inlined.
-///
-/// A line with exactly one live terminal collapses to a self-loop carrying
-/// only its own shunt, and a fully open line yields no branch at all — so the
-/// returned order is *not* document order, which is why `PgmNetwork3Ph`
-/// derives its `branch_idx` from the same rules rather than from position.
-pub fn pgm_lines_3ph(
-    input: &PgmInput,
-    id_to_idx: &HashMap<u64, usize>,
-    s_base_va: f64,
-    freq_hz: f64,
-) -> Vec<Line3Ph> {
-    let id_to_u_rated: HashMap<u64, f64> =
-        input.data.node.iter().map(|n| (n.id, n.u_rated)).collect();
-    let two_pi_f = 2.0 * std::f64::consts::PI * freq_hz;
-
-    let mut lines: Vec<Line3Ph> = Vec::new();
-    for ln in &input.data.line {
-        let u_rated_from = id_to_u_rated[&ln.from_node];
-        let z_base = u_rated_from * u_rated_from / s_base_va;
-        let b1 = two_pi_f * ln.c1 * z_base;
-        let b0 = two_pi_f * ln.c0 * z_base;
-        // power-grid-model's line shunt is `2πf·c·(tan δ + j)`, so the loss
-        // factor turns into a conductance alongside the susceptance. `tan1`
-        // and `tan0` are zero in almost every fixture, which is why this term
-        // went unmodelled until a short-circuit fixture that sets them
-        // (`dummy-test-line-into-itself`) made it visible.
-        let g1 = b1 * ln.tan1;
-        let g0 = b0 * ln.tan0;
-        let r1_pu = ln.r1 / z_base;
-        let x1_pu = ln.x1 / z_base;
-        let r0_pu = ln.r0 / z_base;
-        let x0_pu = ln.x0 / z_base;
-        let from_phys = id_to_idx[&ln.from_node];
-        let to_phys = id_to_idx[&ln.to_node];
-
-        match (ln.from_status, ln.to_status) {
-            (1, 1) => {
-                lines.push(Line3Ph {
-                    from: from_phys,
-                    to: to_phys,
-                    r1: r1_pu,
-                    x1: x1_pu,
-                    b1,
-                    g1,
-                    r0: r0_pu,
-                    x0: x0_pu,
-                    b0,
-                    g0,
-                });
-            }
-            (1, 0) => {
-                lines.push(Line3Ph {
-                    from: from_phys,
-                    to: from_phys,
-                    r1: 0.0,
-                    x1: 0.0,
-                    b1,
-                    g1,
-                    r0: 0.0,
-                    x0: 0.0,
-                    b0,
-                    g0,
-                });
-            }
-            (0, 1) => {
-                lines.push(Line3Ph {
-                    from: to_phys,
-                    to: to_phys,
-                    r1: 0.0,
-                    x1: 0.0,
-                    b1,
-                    g1,
-                    r0: 0.0,
-                    x0: 0.0,
-                    b0,
-                    g0,
-                });
-            }
-            _ => {}
-        }
-    }
-    lines
-}
-
-pub fn pgm_to_3ph_network(
-    input: PgmInput,
-    s_base_va: f64,
-    freq_hz: f64,
-) -> (Vec<Bus>, Vec<Line3Ph>, HashMap<u64, usize>) {
-    let id_to_idx = node_id_to_idx(&input);
-    let id_to_u_rated: HashMap<u64, f64> =
-        input.data.node.iter().map(|n| (n.id, n.u_rated)).collect();
-
-    let n_nodes = input.data.node.len();
-    let phase_ang = [
-        0.0_f64,
-        -2.0 * std::f64::consts::PI / 3.0,
-        2.0 * std::f64::consts::PI / 3.0,
-    ];
-
-    // Per-node, per-phase net injection [phase_a, phase_b, phase_c] in p.u.,
-    // plus per-phase ZIP terms for constant-current/-impedance loads and gens.
-    // The phase-domain power flow equations naturally work in units of S_base/3
-    // (per-phase base), so per-phase Watts must be divided by s_base_va/3.
-    let mut p_inj: HashMap<u64, [f64; 3]> = HashMap::new();
-    let mut q_inj: HashMap<u64, [f64; 3]> = HashMap::new();
-    let mut zip_map: HashMap<u64, [Vec<ZipTerm>; 3]> = HashMap::new();
-    let s_base_1ph = s_base_va / 3.0;
-    let mut accumulate3 = |node: u64,
-                           load_type: u8,
-                           p: [f64; 3],
-                           q: [f64; 3],
-                           sign: f64,
-                           base: f64| {
-        match load_type {
-            1 | 2 => {
-                let kind = if load_type == 1 {
-                    ZipKind::ConstImpedance
-                } else {
-                    ZipKind::ConstCurrent
-                };
-                let entry = zip_map
-                    .entry(node)
-                    .or_insert_with(|| [Vec::new(), Vec::new(), Vec::new()]);
-                for ph in 0..3 {
-                    entry[ph].push(ZipTerm {
-                        s_const: Complex::new(p[ph], q[ph]) * sign / base,
-                        kind,
-                    });
-                }
-            }
-            _ => {
-                let pe = p_inj.entry(node).or_insert([0.0; 3]);
-                let qe = q_inj.entry(node).or_insert([0.0; 3]);
-                for ph in 0..3 {
-                    pe[ph] += sign * p[ph] / base;
-                    qe[ph] += sign * q[ph] / base;
-                }
-            }
-        }
-    };
-    for load in &input.data.asym_load {
-        if load.status == 0 {
-            continue;
-        }
-        accumulate3(
-            load.node,
-            load.load_type,
-            load.p_specified,
-            load.q_specified,
-            -1.0,
-            s_base_1ph,
-        );
-    }
-    for agen in &input.data.asym_gen {
-        if agen.status == 0 {
-            continue;
-        }
-        accumulate3(
-            agen.node,
-            agen.load_type,
-            agen.p_specified,
-            agen.q_specified,
-            1.0,
-            s_base_1ph,
-        );
-    }
-    // sym_load/sym_gen p_specified is 3-phase total; each phase gets 1/3 of
-    // total, and P_1ph_pu = (P_total/3) / (s_base/3) = P_total / s_base.
-    for load in &input.data.sym_load {
-        if load.status == 0 {
-            continue;
-        }
-        let p = [load.p_specified; 3];
-        let q = [load.q_specified; 3];
-        accumulate3(load.node, load.load_type, p, q, -1.0, s_base_va);
-    }
-    for sgen in &input.data.sym_gen {
-        if sgen.status == 0 {
-            continue;
-        }
-        let p = [sgen.p_specified; 3];
-        let q = [sgen.q_specified; 3];
-        accumulate3(sgen.node, sgen.load_type, p, q, 1.0, s_base_va);
-    }
-
-    // Build 3N buses: physical node k → buses 3k, 3k+1, 3k+2.
-    let mut sorted_ids: Vec<u64> = input.data.node.iter().map(|n| n.id).collect();
-    sorted_ids.sort_unstable();
-
-    let mut buses: Vec<Bus> = Vec::with_capacity(3 * n_nodes);
-    for _ in 0..3 * n_nodes {
-        buses.push(Bus {
-            idx: 0,
-            bus_type: BusType::PQ,
-            voltage_mag: 1.0,
-            voltage_ang: 0.0,
-            p_spec: 0.0,
-            q_spec: 0.0,
-            q_min: -f64::INFINITY,
-            q_max: f64::INFINITY,
-            u_rated: 0.0,
-            zip_terms: Vec::new(),
-        });
-    }
-    for id in &sorted_ids {
-        let phys = id_to_idx[id];
-        let p_arr = p_inj.get(id).copied().unwrap_or([0.0; 3]);
-        let q_arr = q_inj.get(id).copied().unwrap_or([0.0; 3]);
-        let mut zip_arr = zip_map.remove(id).unwrap_or_default();
-        for ph in 0..3 {
-            let bus_idx = 3 * phys + ph;
-            buses[bus_idx] = Bus {
-                idx: bus_idx,
-                bus_type: BusType::PQ,
-                voltage_mag: 1.0,
-                voltage_ang: phase_ang[ph],
-                p_spec: p_arr[ph],
-                q_spec: q_arr[ph],
-                q_min: -f64::INFINITY,
-                q_max: f64::INFINITY,
-                u_rated: id_to_u_rated[id],
-                zip_terms: std::mem::take(&mut zip_arr[ph]),
-            };
-        }
-    }
-
-    let mut lines = pgm_lines_3ph(&input, &id_to_idx, s_base_va, freq_hz);
-
-    // Star nodes for the three-winding transformers, three buses each, between
-    // the physical nodes and the sources' virtual ones — the same layout the
-    // symmetric conversion uses, so a bus index means the same thing in both.
-    // Their branches are built by `pgm_transformers_3ph`, which is where every
-    // three-phase caller gets its transformers.
-    for (i, t) in input.data.three_winding_transformer.iter().enumerate() {
-        let star_phys = n_nodes + i;
-        for ph in 0..3 {
-            buses.push(Bus {
-                idx: 3 * star_phys + ph,
-                bus_type: BusType::PQ,
-                voltage_mag: 1.0,
-                voltage_ang: phase_ang[ph],
-                p_spec: 0.0,
-                q_spec: 0.0,
-                q_min: -f64::INFINITY,
-                q_max: f64::INFINITY,
-                u_rated: id_to_u_rated[&t.node_1],
-                zip_terms: Vec::new(),
-            });
-        }
-    }
-    let n_3wdg = input.data.three_winding_transformer.len();
-
-    // Virtual Slack buses + source-impedance lines for each active source.
-    for (i, src) in input
-        .data
-        .source
-        .iter()
-        .filter(|s| s.status != 0)
-        .enumerate()
-    {
-        let virtual_phys = n_nodes + n_3wdg + i;
-        let (r1_s, x1_s, r0_s, x0_s) =
-            source_impedance_pu_seq(src.sk, src.rx_ratio, src.z01_ratio, s_base_va);
-
-        for ph in 0..3 {
-            let bus_idx = 3 * virtual_phys + ph;
-            buses.push(Bus {
-                idx: bus_idx,
-                bus_type: BusType::Slack,
-                voltage_mag: src.u_ref,
-                voltage_ang: phase_ang[ph],
-                p_spec: 0.0,
-                q_spec: 0.0,
-                q_min: -f64::INFINITY,
-                q_max: f64::INFINITY,
-                u_rated: id_to_u_rated[&src.node],
-                zip_terms: Vec::new(),
-            });
-        }
-
-        // A source's internal impedance is a pure series branch — no shunt at
-        // all, hence no charging susceptance and no dielectric loss.
-        lines.push(Line3Ph {
-            from: virtual_phys,
-            to: id_to_idx[&src.node],
-            r1: r1_s,
-            x1: x1_s,
-            b1: 0.0,
-            g1: 0.0,
-            r0: r0_s,
-            x0: x0_s,
-            b0: 0.0,
-            g0: 0.0,
-        });
-    }
-
-    (buses, lines, id_to_idx)
+    (buses, lines, transformers)
 }

@@ -86,25 +86,25 @@ does, at iteration 3. That is why the factor has to be able to *recover*: see
 ## Measured cost
 
 `examples/bench_se.rs` runs both methods over the MATPOWER benchmark grids, with measurements
-synthesized from a converged power flow — a voltage magnitude at every bus and flows at both ends of
-every branch, giving a redundancy around 4x.
+synthesized from a converged power flow — a voltage magnitude at every bus, the power of every load
+and generator and the flows at both ends of every branch, giving a redundancy around 4x.
 
 | case | buses | measurements | Newton-Raphson | iters | iterative-linear | iters | speedup |
 |---|---|---|---|---|---|---|---|
-| case14 | 15 | 125 | 0.4 ms | 6 | 0.1 ms | 16 | 4x |
-| case118 | 119 | 1,083 | 4.2 ms | 6 | 1.0 ms | 50 | 4x |
-| case300 | 301 | 2,419 | 9.9 ms | 6 | 1.9 ms | 29 | 5x |
-| case1354pegase | 1,355 | 11,189 | 82.3 ms | 6 | 15.3 ms | 61 | 5x |
-| case2869pegase | 2,870 | 25,204 | 233 ms | 6 | 26.1 ms | 26 | 9x |
+| case14 | 15 | 120 | 0.4 ms | 5 | 0.1 ms | 14 | 4x |
+| case118 | 119 | 1,078 | 4.0 ms | 6 | 1.0 ms | 46 | 4x |
+| case300 | 301 | 2,414 | 10.6 ms | 6 | 1.7 ms | 24 | 6x |
+| case1354pegase | 1,355 | 11,184 | 90.9 ms | 6 | 11.8 ms | 38 | 8x |
+| case2869pegase | 2,870 | 25,199 | 256 ms | 6 | 27.3 ms | 33 | 9x |
 
-Both the benefit and the cost show up plainly. Newton-Raphson takes **exactly six iterations at every
-scale** — quadratic convergence — while the linearized method takes 16 to 61. It still wins on wall
+Both the benefit and the cost show up plainly. Newton-Raphson takes **five or six iterations at every
+scale** — quadratic convergence — while the linearized method takes 14 to 46. It still wins on wall
 clock because each of its iterations is so much cheaper, and the margin tends to *widen* with size:
 prefactorization amortizes better the larger the matrix.
 
 The accuracy trade is equally visible. Against the state the measurements were read from,
 Newton-Raphson lands at ~1e-14 throughout — the data is perfectly consistent here, so it is limited
-only by arithmetic. The linearized method runs 8.7e-10, 4.4e-9, 3.6e-8, 6.0e-8, 2.7e-6 down that same
+only by arithmetic. The linearized method runs 1.3e-9, 3.7e-9, 9.6e-8, 3.6e-7, 3.0e-6 down that same
 column: still far below any real measurement noise, but degrading with size rather than holding
 constant. That is the linearization and the constant-|U| weighting showing through, and it is why
 Newton-Raphson remains the default.
@@ -223,24 +223,22 @@ cargo run --release --example se_converge case1354pegase
 Convergence has three phases:
 
 ```text
-iter      1       2       3       5      10      20      30      40      50      55      60
-step  1.2e0   1.7e0  8.6e-1  9.8e-2  8.3e-3  6.1e-4  3.8e-5  2.4e-6  1.7e-7  2.1e-8  1.3e-8
-error 5.0e-1  1.2e0  3.2e-1  2.0e-2  3.6e-3  2.5e-4  1.6e-5  9.8e-7  6.8e-8  6.1e-8  6.0e-8
+iter      1       2       3       5      10      15      20      25      30      35      38
+step  1.2e0   1.6e0  8.2e-1  9.3e-2  1.0e-3  3.6e-5  1.5e-6  4.4e-7  5.2e-8  3.9e-8  8.7e-9
+error 4.9e-1  1.1e0  3.0e-1  1.7e-2  1.2e-3  1.5e-5  9.6e-7  4.8e-7  3.6e-7  3.5e-7  3.6e-7
 ```
 
 1. **A transient** from the flat start, where the step first grows and the relaxation engages.
-2. **A geometric decay** at a strikingly stable ratio, close to 0.76 from iteration 18 to iteration 41:
-   a single dominant mode.
-3. **A floor.** From about iteration 50 the step stops falling steadily and bounces, and the
-   relaxation, which a step that fails to shrink halves, helps it under the 1e-8 tolerance at
-   iteration 61.
+2. **A decay** by about a third per iteration on average, unevenly.
+3. **A floor.** From about iteration 30 the step no longer falls steadily and bounces, until it is
+   under the 1e-8 tolerance at iteration 38.
 
-The error against the true state is at its own floor of 6e-8 by iteration 51. That is the method's
+The error against the true state is at its own floor of 3.6e-7 by iteration 29. That is the method's
 linearization bias, the same figure as in the table above, and no amount of iterating goes below it, so
 the last ten iterations buy no accuracy.
 
-Accelerating that mode (Aitken or Anderson) would therefore shorten the second phase and leave the
-third. A step floor near 1e-7 on a gain matrix whose weights span 1e4 to 1e6, with exact KKT
+Accelerating the decay (Aitken or Anderson) would therefore shorten the second phase and leave the
+third. A step floor near 5e-8 on a gain matrix whose weights span 1e4 to 1e6, with exact KKT
 constraints augmented in, has the shape of linear-solve accuracy rather than of the fixed-point map.
 
 ## Agreement with Newton-Raphson
@@ -264,10 +262,8 @@ gridox estimate grid.json --iterative-linear
 ```
 
 ```python
-model = gridoxide.StateEstimationModel.from_pgm_json(
-    "grid.json", method="iterative_linear", max_iter=100
-)
+gridoxide.Model.load("grid.json").state_estimation(method="iterative_linear")
 ```
 
-The larger iteration budget is deliberate: this method converges linearly where Newton-Raphson
+Its iteration limit is 100 rather than Newton-Raphson's 20: this method converges linearly where Newton-Raphson
 converges quadratically. Spending more iterations to make each one far cheaper is the entire point.

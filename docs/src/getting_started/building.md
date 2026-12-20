@@ -50,15 +50,14 @@ each GitHub release carries it for Linux, Windows and macOS.
 `gridox --help` prints the full argument list. `solve`, `dc`, `sensitivity`, `qv` and
 `continuation` read any network: a [power-grid-model JSON](../cgmes/index.md) document (`.json`),
 MATPOWER (`.m`), UCTE-DEF (`.uct`), IIDM (`.xiidm`) or CGMES, each format behind its importer
-feature. `estimate` and `opf` also read a MATPOWER case: `estimate case.m --measurements
-meas.json` takes the measurements a `.m` does not carry from a JSON list (the layout of grid-bench's
-measurement sets), and `opf case.m` solves what `runopf` would, from the case's own `gencost`
+feature. `estimate` reads power-grid-model JSON with its sensors, and CGMES and MATPOWER with a
+[measurement file](../state_estimation/index.md#from-a-matpower-case). `opf case.m` solves what `runopf` would, from the case's own `gencost`
 and limits. `short-circuit` reads power-grid-model JSON, MATPOWER and
 CGMES. The DC `opf` reads power-grid-model JSON alone, with its companion costs; `switches` reads CGMES profiles.
 
 | Command | What it does |
 |---|---|
-| `estimate <path> [--iterative-linear]` | [State estimation](../state_estimation/index.md) over a document containing sensors. Newton-Raphson by default; the flag selects the faster linearized method. |
+| `estimate <path> [--iterative-linear]` | [State estimation](../state_estimation/index.md) from a grid's measurements. Newton-Raphson by default; the flag selects the faster linearized method. `--asymmetric` estimates the phases, `--partial` the part of the grid that the measurements determine. |
 | `dc <path> [--ignore-g] [--ptdf <bus>] [--lodf <branch>]` | [DC power flow](../powerflow/dc.md), optionally printing one sensitivity column. |
 | `sensitivity <path> [--dp\|--dq <bus>] [--dk\|--dalpha <branch>] [--watch <branch>] [--terminal from\|to]` | [AC sensitivity](../sensitivity/ac.md). The first four flags each pick one variable and report what responds; `--watch` picks one branch and reports what would move it. |
 | `short-circuit <path> [--node <id>] [--type <type>] [--phase <phase>] [--r <ohm>] [--x <ohm>] [--method iec60909\|sources] [--scaling max\|min]` | [Short-circuit currents](../short_circuit/index.md) of a fault at `--node`, or of the faults in a power-grid-model document, and what feeds them. Without either, the current of a fault at every node. `--scaling` picks the voltage factor `c`. |

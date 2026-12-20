@@ -1,15 +1,12 @@
-"""Tests for the `StateEstimationModel` bindings (src/python.rs).
+"""State estimation of a `Model` from Python.
 
-Build first: `maturin develop --release --features python`.
-
-Uses the committed power-grid-model state-estimation fixtures under
-`tests/data/pgm/state_estimation/`, so these check the same answers the Rust
-integration tests do, reached through the Python surface. `1os2msr` is
-power-grid-model's canonical worked example; `node-injection-sensor-and-zero-injection`
-is its conflicting-sensor case, which exists to be rejected.
+The numbers are gated in `tests/state_estimation_test.rs`; what is checked here is
+that the binding reaches them, with the fixtures under
+`tests/data/pgm/state_estimation/`. `1os2msr` is power-grid-model's canonical
+worked example; `node-injection-sensor-and-zero-injection` is its
+conflicting-sensor case, which exists to be rejected.
 """
 import json
-import math
 from pathlib import Path
 
 import pytest
@@ -19,318 +16,146 @@ import gridoxide
 FIXTURES = Path(__file__).resolve().parent.parent.parent / "tests/data/pgm/state_estimation"
 
 
-def expected_nodes(name):
-    """`{node id: (u_pu, u_angle)}` from a fixture's published output."""
-    data = json.loads((FIXTURES / name / "sym_output.json").read_text())["data"]
-    return {n["id"]: (n["u_pu"], n["u_angle"]) for n in data["node"]}
+def model(name):
+    return gridoxide.Model.load(FIXTURES / name / "input.json")
 
 
-def model(name, **kwargs):
-    return gridoxide.StateEstimationModel.from_pgm_json(
-        str(FIXTURES / name / "input.json"), **kwargs
-    )
+def test_an_estimate_is_power_grid_models():
+    got = model("1os2msr").state_estimation()
+    data = json.loads((FIXTURES / "1os2msr/sym_output.json").read_text())["data"]
+    assert len(got.v_pu) == len(data["node"])
+    for node in data["node"]:
+        id = str(node["id"])
+        assert got.v_pu[id] == pytest.approx(node["u_pu"], abs=1e-6)
+        assert got.v_kv[id] == pytest.approx(node["u"] / 1e3, rel=1e-6)
+        assert got.angle[id] == pytest.approx(node["u_angle"] * 57.29577951308232, abs=1e-4)
+    for line in data["line"]:
+        (p, q), _ = got.lines[str(line["id"])]
+        assert p == pytest.approx(line["p_from"] / 1e6, abs=1e-5)
+        assert q == pytest.approx(line["q_from"] / 1e6, abs=1e-5)
+    assert got.converged and not got.unused and not got.undetermined
+    assert got.objective == pytest.approx(0.0, abs=1e-12)
+    assert got.residuals and all(abs(r.residual) < 1e-5 * r.sigma for r in got.residuals)
+    _, _, p_value = got.chi_squared
+    assert p_value > 0.05
 
 
-def test_estimate_matches_pgm():
-    """The canonical fixture, end to end through the bindings.
-
-    Its voltage sensors carry angles, so the phase is determined by the data
-    and absolute angles are comparable — see the Rust test's module comment for
-    why that is not true of every fixture.
-    """
-    m = model("1os2msr")
-    assert m.n_measurements == 20
-    m.solve()
-
-    vm, va = m.voltage_mag(), m.voltage_ang()
-    # Node ids sort to gridoxide's 0-based indices in order, and the physical
-    # nodes come before the virtual slack bus gridoxide adds per source.
-    for idx, (u_pu, u_angle) in enumerate(expected_nodes("1os2msr").values()):
-        assert vm[idx] == pytest.approx(u_pu, abs=1e-6)
-        assert va[idx] == pytest.approx(u_angle, abs=1e-6)
-
-
-def test_residuals_and_objective_are_available_after_solve():
-    m = model("1os2msr")
-    m.solve()
-    assert len(m.residuals()) == m.n_measurements
-    # The fixture's readings were generated from the true state without noise,
-    # so a correct estimate reproduces them and the objective collapses.
-    assert m.objective == pytest.approx(0.0, abs=1e-12)
-
-
-def test_backends_agree():
-    """The gain matrix is an ordinary sparse system, so the backend choice must
-    not change the answer."""
-    answers = []
-    for backend in ("scalar", "block", "klu_native"):
-        m = model("1os2msr", backend=backend)
-        m.solve()
-        answers.append(m.voltage_mag())
-    for other in answers[1:]:
-        assert other == pytest.approx(answers[0], abs=1e-9)
-
-
-def test_iterative_linear_method_agrees():
-    """power-grid-model's default method, reached through the bindings.
-
-    It converges linearly rather than quadratically, hence the larger iteration
-    budget — trading more iterations for much cheaper ones is the point of it.
-    """
-    newton = model("transmission-case")
-    newton.solve()
-
-    linear = model("transmission-case", method="iterative_linear", max_iter=100)
-    linear.solve()
-
-    assert linear.voltage_mag() == pytest.approx(newton.voltage_mag(), abs=1e-6)
-
-
-def test_unknown_method_is_rejected():
+def test_methods_and_backends_agree():
+    m = model("transmission-case")
+    reference = m.state_estimation().v_pu
+    for options in (
+        {"backend": "scalar"},
+        {"backend": "block"},
+        {"method": "iterative_linear"},
+    ):
+        assert m.state_estimation(**options).v_pu == pytest.approx(reference, abs=1e-6)
     with pytest.raises(ValueError, match="unknown method"):
-        model("1os2msr", method="bogus")
+        m.state_estimation(method="bogus")
 
 
-def test_bad_data_rejects_the_conflicting_sensor():
-    """A 0.1 p.u. injection sensor on a node with nothing attached to it.
-
-    The zero-injection constraint holds the state at the truth, so the whole
-    conflict lands in that measurement's residual — and the chi-squared test
-    should say so rather than the estimate quietly absorbing it.
-    """
+def test_the_conflicting_sensor_is_the_suspect():
+    """It measures an injection at a node with nothing attached."""
     m = model("node-injection-sensor-and-zero-injection")
-    m.solve()
+    held = m.state_estimation()
+    value, degrees_of_freedom, p_value = held.chi_squared
+    assert value > 1e3 and degrees_of_freedom > 0 and p_value < 0.05
+    worst = held.suspects()[0]
+    assert abs(worst.normalized) > 3.0
+    assert m.measurements[worst.measurements[0]].at == {"node": "2"}
+    assert worst.measurements[0] in repr(worst)
+    assert m.state_estimation(suspects=0).suspects() == []
 
-    chi_squared, dof, p_value, suspects = m.bad_data()
-    assert chi_squared > 1e3, chi_squared
-    assert dof > 0
-    assert p_value < 0.05, "a 100-sigma conflict must be rejected"
-    assert suspects, "the culprit should be identified"
-    _, normalized = suspects[0]
-    assert normalized > 3.0
-
-
-def test_zero_injection_can_be_turned_off():
-    """The same conflicting sensor without the constraint: plain weighted
-    least squares fits it exactly, so there is no conflict left to flag."""
-    constrained = model("node-injection-sensor-and-zero-injection")
-    constrained.solve()
-    plain = model("node-injection-sensor-and-zero-injection", zero_injection=False)
-    plain.solve()
-    assert constrained.objective > 1e3
-    assert plain.objective == pytest.approx(0.0, abs=1e-12)
-    assert plain.voltage_mag() != pytest.approx(constrained.voltage_mag(), abs=1e-6)
+    fitted = m.state_estimation(zero_injection=False)
+    assert fitted.objective == pytest.approx(0.0, abs=1e-12)
+    assert fitted.v_pu != pytest.approx(held.v_pu, abs=1e-6)
 
 
-def test_ideal_sources_estimate_the_same_state():
-    """With every magnitude and the other injections measured, the state does
-    not depend on how the source is modelled: the ideal one only drops the
-    virtual bus and moves the angle reference onto the source's node."""
-    name = "node-injection-sensor-with-shunt"
-    m = model(name, ideal_sources=True)
-    m.solve()
-    expected = expected_nodes(name)
-    assert m.n_nodes == len(expected)
-    assert m.objective == pytest.approx(0.0, abs=1e-12)
-    vm, va = m.voltage_mag(), m.voltage_ang()
-    reference = expected[1][1]
-    for node, idx in m.nodes():
-        u_pu, u_angle = expected[node]
-        assert vm[idx] == pytest.approx(u_pu, abs=1e-6)
-        assert va[idx] == pytest.approx(u_angle - reference, abs=1e-6)
-
-
-def test_ideal_sources_are_symmetric_only():
-    with pytest.raises(ValueError, match="symmetric only"):
-        model("1os2msr", asymmetric=True, ideal_sources=True)
-
-
-def test_bad_data_is_quiet_on_consistent_data():
-    m = model("1os2msr")
-    m.solve()
-    _, _, p_value, _ = m.bad_data()
-    assert p_value > 0.05, "consistent data must not be flagged"
-
-
-def test_bad_data_requires_solve_first():
-    m = model("1os2msr")
-    with pytest.raises(RuntimeError):
-        m.bad_data()
-
-
-def test_observability_reports_only_synthesized_buses():
-    """Anything undetermined must be one of gridoxide's own synthesized buses.
-
-    A source's virtual slack bus is unobservable whenever the source's own
-    power is unmeasured — that is a property of gridoxide's network model, not
-    of the fixture. A *physical* node appearing here would mean the estimate
-    cannot determine something power-grid-model evidently does.
-    """
+def test_a_measurement_can_be_added_changed_and_removed():
     m = model("transmission-case")
-    m.solve()
-    n_physical = len(expected_nodes("transmission-case"))
-    for bus, quantity in m.observability():
-        assert bus >= n_physical, f"physical bus {bus} ({quantity}) is unobservable"
-
-
-def test_document_without_sensors_is_rejected():
-    """A power-flow document has nothing to estimate, and saying so beats
-    returning an empty answer."""
-    power_flow_input = (
-        Path(__file__).resolve().parent.parent.parent
-        / "tests/data/pgm/powerflow/symmetric/line/input.json"
+    before = m.state_estimation()
+    extra = m.measurements.add(
+        "extra", at={"node": "1"}, voltage=before.v_kv["1"] * 1.1, sigma=1e-3
     )
-    with pytest.raises(ValueError, match="no usable sensors"):
-        gridoxide.StateEstimationModel.from_pgm_json(str(power_flow_input))
+    got = m.state_estimation()
+    # The power sensors are far more accurate, and say otherwise.
+    assert got.v_kv["1"] == pytest.approx(before.v_kv["1"], rel=1e-3)
+    assert "extra" in got.suspects()[0].measurements
+    extra.voltage = before.v_kv["1"]
+    assert m.state_estimation().v_pu == pytest.approx(before.v_pu, abs=1e-6)
+    del m.measurements["extra"]
+    assert m.state_estimation().v_pu == before.v_pu
 
 
-def test_solve_batch_is_order_and_thread_invariant():
-    """A batch returns scenario order regardless of thread count, and an empty
-    scenario reproduces the single-shot solve exactly.
-
-    The bit-for-bit comparison is the point: a batch that merely agreed to
-    1e-12 would have order-dependence in it, and the shared factorization is
-    supposed to leave none to have.
-    """
+def test_three_phases():
     m = model("transmission-case")
-    m.solve()
-    single = list(m.voltage_mag())
-
-    # Scenario 0 changes nothing, so it must reproduce the single-shot answer.
-    # The others reweight the first row rather than moving its value: what is
-    # under test is ordering and thread invariance, and a perturbation large
-    # enough to be interesting is also large enough to diverge, which would
-    # test something else.
-    scenarios = [[], [(0, m.measurement_value(0), 0.05)], [(0, m.measurement_value(0), 0.5)]]
-
-    reference = m.solve_batch(scenarios, 1)
-    assert [r.converged for r in reference] == [True, True, True]
-    assert reference[0].voltage_mag == pytest.approx(single, abs=0.0)
-
-    for threads in (2, 4):
-        out = m.solve_batch(scenarios, threads)
-        assert len(out) == len(scenarios)
-        for got, want in zip(out, reference):
-            assert got.voltage_mag == pytest.approx(want.voltage_mag, abs=0.0)
-            assert got.voltage_ang == pytest.approx(want.voltage_ang, abs=0.0)
-            assert got.iterations == want.iterations
+    one, three = m.state_estimation(), m.state_estimation(three_phase=True)
+    assert set(one.v_pu) == set(three.v_pu)
+    for id, phases in three.v_pu.items():
+        assert phases == pytest.approx([one.v_pu[id]] * 3, abs=1e-6)
+        turns = [three.angle[id][k] - one.angle[id] - turn for k, turn in enumerate((0, -120, 120))]
+        assert [(t + 180) % 360 - 180 for t in turns] == pytest.approx([0, 0, 0], abs=1e-4)
+    for id, ends in three.lines.items():
+        assert sum(ends[0][0]) == pytest.approx(one.lines[id][0][0], abs=1e-4)
+    assert {r.phase for r in three.residuals} == {0, 1, 2}
+    assert len(m.state_estimation(three_phase=True, suspects=5).suspects()) <= 5
 
 
-def test_solve_batch_rejects_an_out_of_range_measurement():
-    """An override past the end of the measurement set names the offending
-    index rather than panicking across the FFI boundary."""
-    m = model("transmission-case")
-    n = m.n_measurements
-    with pytest.raises(ValueError, match="only .* measurement"):
-        m.solve_batch([[(n, 1.0, 0.1)]])
-
-
-# ---------------------------------------------------------------------------
-# The phase domain
-# ---------------------------------------------------------------------------
-#
-# The estimator is the same object in either domain — `solve`, `solve_batch`,
-# `observability` and `bad_data` do not know which one they are in. What these
-# check is that the binding reaches the phase domain at all, that it says which
-# domain answered, and that the two agree about a network where they must.
-
-
-def test_asymmetric_estimates_in_the_phase_domain():
-    """Three buses per node rather than one, and the model says so."""
-    m = model("transmission-case", asymmetric=True)
-    m.solve()
-
-    assert m.phases == 3
-    sym = model("transmission-case")
-    sym.solve()
-    assert sym.phases == 1
-
-    # Three times the buses, including the synthesized one behind each source.
-    assert m.n_nodes == 3 * sym.n_nodes
-    assert len(m.voltage_mag()) == m.n_nodes
-    assert len(m.nodes()) == len(sym.nodes())
-
-    # A node's phases are consecutive from the index `nodes()` reports.
-    node_id, base = m.nodes()[0]
-    assert base % 3 == 0
-    assert base + 2 < m.n_nodes
-
-
-def test_the_two_domains_agree_about_a_balanced_network():
-    """The check that the phase domain is solving the same problem.
-
-    This fixture is balanced, so each node's three phases must come back at the
-    symmetric magnitude with the angles 120 degrees apart. A phase-domain
-    estimator with its sequence transform backwards would still converge, and
-    would still look plausible read on its own.
-    """
-    sym = model("transmission-case")
-    sym.solve()
-    asym = model("transmission-case", asymmetric=True)
-    asym.solve()
-
-    sym_mag, sym_ang = sym.voltage_mag(), sym.voltage_ang()
-    mag, ang = asym.voltage_mag(), asym.voltage_ang()
-    sym_base = {node: base for node, base in sym.nodes()}
-
-    for node, base in asym.nodes():
-        s = sym_base[node]
-        for phase, rotation in enumerate([0.0, -2 * math.pi / 3, 2 * math.pi / 3]):
-            assert mag[base + phase] == pytest.approx(sym_mag[s], abs=1e-6)
-            assert ang[base + phase] == pytest.approx(sym_ang[s] + rotation, abs=1e-6)
-
-
-def test_asymmetric_carries_the_analyses():
-    """Observability and bad-data reach the phase domain too."""
-    m = model("transmission-case", asymmetric=True)
-    m.solve()
-
-    # Nothing undetermined but gridoxide's own synthesized buses, of which
-    # there are three per source rather than one.
-    physical = 3 * len(m.nodes())
-    for bus, _quantity in m.observability():
-        assert bus >= physical
-
-    chi_squared, dof, p_value, suspects = m.bad_data(5)
-    assert dof > 0
-    assert p_value > 0.05, "nothing is wrong with this data"
-    assert len(suspects) <= 5
-
-
-def test_asymmetric_reads_every_component_the_symmetric_path_does():
-    """Nothing is refused any more, and four things used to be.
-
-    `link`, `three_winding_transformer` and `voltage_regulator` each made a
-    document inestimable in the phase domain; the fourth, a transformer winding
-    pair outside Dyn/YNyn, had already gone when `transformer_seq_params` grew
-    power-grid-model's general zero-sequence algorithm. Every committed fixture
-    now builds in both domains, which is the check — a refusal that came back
-    would show up here as a `ValueError` rather than as a quietly narrower tool.
-    """
-    seen = {"link": 0, "three_winding_transformer": 0}
+def test_every_document_with_sensors_is_read_in_three_phases():
     for d in sorted(FIXTURES.iterdir()):
-        if not (d / "input.json").is_file():
-            continue
-        data = json.loads((d / "input.json").read_text())["data"]
-        for key in seen:
-            if data.get(key):
-                seen[key] += 1
+        if (d / "input.json").is_file():
+            m = model(d.name)
+            if m.measurements:
+                try:
+                    m.observability(three_phase=True)
+                except ValueError as e:
+                    assert "needs the zero sequence" in str(e)
+                    assert any(x.zero is None for x in m.lines.values())
 
-        try:
-            m = model(d.name, asymmetric=True)
-        except ValueError as e:
-            # A document with no sensors is refused in both domains and for a
-            # reason that is about the sensors, not the components. Anything
-            # else is the regression this test is for.
-            assert "no usable sensors" in str(e), f"{d.name}: {e}"
-            with pytest.raises(ValueError, match="no usable sensors"):
-                model(d.name)
-            continue
 
-        assert m.phases == 3
-        # And the same document symmetrically, so a difference is about the
-        # domain rather than about the document.
-        assert model(d.name).phases == 1
+def test_observability():
+    m = model("transmission-case")
+    for three_phase in (False, True):
+        seen = m.observability(three_phase)
+        assert seen.observable and not seen.partial and seen.undetermined == []
+    # Node 6 is all that connects the first five to the rest.
+    lines = [id for id, x in m.lines.items() if "6" in (getattr(x, "from"), x.to)]
+    for id, x in m.measurements.items():
+        if x.at.get("node") == "6" or x.at.get("branch", {}).get("id") in lines:
+            del m.measurements[id]
+    seen = m.observability()
+    assert not seen.observable
+    node, phase, quantity = seen.undetermined[0]
+    assert node in m.nodes and phase is None and quantity in ("angle", "magnitude")
+    got = m.state_estimation(partial=True)
+    assert got.undetermined == ["1", "2", "3", "4", "5", "6"]
+    assert set(got.v_pu) == set(m.nodes) - set(got.undetermined)
+    assert got.unused and not set(got.lines) & set(lines)
 
-    assert seen["link"] >= 6, seen
-    assert seen["three_winding_transformer"] >= 1, seen
+
+def test_a_model_without_measurements_is_refused():
+    path = FIXTURES.parent / "powerflow/symmetric/line/input.json"
+    with pytest.raises(ValueError, match="no measurements"):
+        gridoxide.Model.load(path).state_estimation()
+
+
+def test_a_batch_has_a_result_for_each_scenario():
+    m = model("transmission-case")
+    single = m.state_estimation().v_pu
+    id = next(id for id, x in m.measurements.items() if x.voltage is not None)
+    scenarios = [{}, {id: {"sigma": 5.0}}, {id: None}]
+    for three_phase in (False, True):
+        reference = m.state_estimation_batch(scenarios, three_phase, threads=1)
+        assert [r.converged for r in reference] == [True] * 3
+        assert len(reference[2].residuals) < len(reference[0].residuals)
+        for threads in (2, 4):
+            got = m.state_estimation_batch(scenarios, three_phase, threads=threads)
+            assert [r.v_pu for r in got] == [r.v_pu for r in reference]
+        if not three_phase:
+            assert reference[0].v_pu == pytest.approx(single, abs=1e-9)
+    # The model keeps its own.
+    assert id in m.measurements
+
+    with pytest.raises(KeyError, match="no measurement"):
+        m.state_estimation_batch([{"nowhere": {"sigma": 1.0}}])
+    with pytest.raises(ValueError, match='has no "value"'):
+        m.state_estimation_batch([{id: {"value": 1.0}}])

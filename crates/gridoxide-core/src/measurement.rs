@@ -5,9 +5,9 @@
 //! Newton-Raphson WLS and the iterative-linear method consume the same
 //! aggregated [`Measurement`] list; they differ only in what they do with it,
 //! so sensor aggregation and per-unit conversion happen exactly once, before
-//! either sees the list. For PGM documents that is
-//! gridoxide's `pgm::measurement`, which also states the
-//! aggregation rules and sign conventions it applies.
+//! either sees the list:
+//! [`EstimationNetwork::rows`](crate::model::EstimationNetwork::rows) makes it
+//! from a model's measurements.
 //!
 //! # Scalar rows, not sensors
 //!
@@ -91,8 +91,7 @@ pub enum Target {
     /// power-grid-model treats a source as an appliance at the node, but
     /// gridoxide synthesizes a virtual slack bus behind a source-impedance
     /// branch, so the source's power is that branch's flow rather than any bus
-    /// injection. `branch` is the synthesized branch, from
-    /// gridoxide's `PgmNetwork::source_branch_idx`.
+    /// injection. `branch` is that branch.
     SourceInjection { branch: usize },
     /// The injection of the shunts attached to a bus.
     ///

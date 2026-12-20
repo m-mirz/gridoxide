@@ -162,72 +162,37 @@ large batches; the CPU's `solve_batch` on all cores is faster on most cases.
 
 ## State estimation
 
-`StateEstimationModel` recovers the most likely grid state from measurements, rather than computing
-voltages from known injections. Its input is a PGM document carrying `sym_voltage_sensor` and/or
-`sym_power_sensor` entries — and notably it does *not* need `p_specified` on its loads or `u_ref` on
-its sources, since those are quantities the estimator solves for rather than inputs it consumes.
+`state_estimation` finds the state that fits a model's measurements best, rather than computing it
+from known injections. The measurements come with the model: the sensors of a power-grid-model
+document, the `Analog`s of a CGMES model with a file of readings, or a file of meters beside a
+MATPOWER case.
 
 ```python
-import gridoxide
+m = gridoxide.Model.load("tests/data/pgm/state_estimation/1os2msr/input.json")
+r = m.state_estimation()
 
-model = gridoxide.StateEstimationModel.from_pgm_json("grid_with_sensors.json")
-model.solve()
-
-print(model.voltage_mag())      # per-unit magnitude, one entry per bus
-print(model.voltage_ang())      # radians
-print(model.residuals())        # z - h(x), one per measurement
-print(model.objective)          # J(x) = 1/2 r^T W r
+r.v_pu["1"], r.angle["1"]   # per unit and degrees
+r.lines["4"]                # what flows in at each end, MW and MVAr
+r.unused                    # measurements without influence, and why
 ```
 
-A converged estimate is not automatically a trustworthy one, so two analyses come with it:
+A converged estimate is not automatically a trustworthy one:
 
 ```python
-# What the measurements fail to determine, as (bus, "angle" | "magnitude").
-# Empty means fully observable. Entries beyond the physical node count are
-# gridoxide's own synthesized buses (one virtual slack bus per source), which
-# are expected whenever a source's own power is unmeasured.
-print(model.observability())
+# Nodes whose voltage the measurements do not determine. With partial=True the rest is estimated.
+m.observability().undetermined
 
-# (chi_squared, degrees_of_freedom, p_value, [(measurement_index, normalized_residual), ...])
-# p below 0.05 conventionally means the measurements are not merely noisy;
-# a normalized residual above 3 conventionally identifies the culprit.
-print(model.bad_data())
+# How likely errors within the meters' sigmas explain the residuals, and what fits worst. A
+# normalized residual above 3 is suspicious.
+value, degrees_of_freedom, p_value = r.chi_squared
+for residual in r.suspects():
+    print(residual.measurements, residual.quantity, residual.normalized)
 ```
 
-`from_pgm_json` takes `backend`, `tol`, `max_iter`, `s_base_va` and `freq_hz`. Every backend produces the same estimate — the gain matrix is an ordinary square
-sparse system — so the choice is performance only.
-
-### From a MATPOWER case
-
-A `.m` case is read with no conversion to PGM
-in between, so phase shifts and transformer line charging are exactly the case's. Measurements are
-given in MATPOWER's own terms: buses by number, branches by their 0-based row in `mpc.branch`, values
-and sigmas in per unit (|V|) or MW and MVAr.
-
-```python
-measurements = [
-    ("vm", 1, 1.06, 0.004),          # |V| at bus 1, p.u.
-    ("p_inj", 2, 18.3, 0.5),         # injection at bus 2, MW, generation less load
-    ("q_inj", 2, 30.9, 0.5),         # MVAr
-    ("p_from", 0, 156.9, 3.2),       # flow at the from end of branch row 0, MW
-    ("q_to", 0, 27.6, 0.7),          # at its to end, MVAr ("p_to" likewise)
-    # ...
-]
-model = gridoxide.StateEstimationModel.from_matpower("case14.m", measurements)
-model.solve()
-```
-
-The case's reference bus is the angle reference; its magnitude is estimated like any other bus's. No
-bus is held at zero injection: a bus without load or generator injects what its measurements say.
-
-### Options on a PGM document
-
-- `zero_injection=False` drops the constraint that holds every node without a load or generator at
-  exactly zero injection, as power-grid-model does. What remains is plain weighted least squares,
-  which is what most textbook estimators solve. A node without sensors is then unobservable.
-- `ideal_sources=True` makes each `source`'s node the slack, with no impedance behind it, instead of
-  power-grid-model's virtual bus behind the source impedance. A sensor on the source then reads part
-  of its node's injection. Symmetric only.
+Other options are `three_phase`, `method="iterative_linear"`, `zero_injection`, `tol`, `max_iter` and
+`backend`. `state_estimation_batch` estimates many sets of readings at once. The
+[documentation](https://m-mirz.github.io/gridoxide/state_estimation/index.html) has what can be
+measured and the files that measurements are read from.
 
 ## License
 

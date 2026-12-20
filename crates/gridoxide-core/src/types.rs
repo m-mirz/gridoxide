@@ -115,13 +115,8 @@ pub struct Transformer {
     pub tap: Complex<f64>,
 }
 
-/// Three-phase line parameters in per-unit.
-/// Positive- and zero-sequence values are stored separately;
-/// `build_ybus_3ph` converts them to the phase-domain 3×3 admittance matrix.
-/// `b1`/`b0` are the *total* shunt susceptances (ω·c·Z_base); the π-model
-/// splits them equally to both terminals, analogous to `Line::b_shunt`.
 /// Sequence-domain (0, 1, 2) branch admittance parameters for an asymmetric
-/// (3-phase) transformer branch. Each `[Complex<f64>; 4]` holds the four
+/// (3-phase) branch, a line or a transformer. Each `[Complex<f64>; 4]` holds the four
 /// branch entries `[yff, yft, ytf, ytt]` for that sequence; `network::
 /// stamp_transformers_3ph` converts them to phase-domain 3×3 blocks via the
 /// Fortescue transform and stamps them into the Y-bus.
@@ -132,33 +127,6 @@ pub struct Transformer3PhSeq {
     pub y0: [Complex<f64>; 4],
     pub y1: [Complex<f64>; 4],
     pub y2: [Complex<f64>; 4],
-}
-
-#[derive(Clone, Debug)]
-pub struct Line3Ph {
-    pub from: usize, // physical node index
-    pub to: usize,
-    pub r1: f64,
-    pub x1: f64,
-    pub b1: f64, // total positive-sequence shunt susceptance (p.u.)
-    pub r0: f64,
-    pub x0: f64,
-    pub b0: f64, // total zero-sequence shunt susceptance (p.u.)
-    /// Total positive-sequence shunt *conductance* (p.u.), the dielectric-loss
-    /// term power-grid-model writes as `tan δ`: its line shunt is
-    /// `2πf·c·(tan δ + j)`, so `g = b · tan δ`.
-    ///
-    /// Defaulted to zero throughout the symmetric fixtures (which all specify
-    /// `tan1 = tan0 = 0`) and therefore invisible to them — but not to a real
-    /// cable, and not to `dummy-test-line-into-itself`, which is where its
-    /// absence first showed up. Kept as a separate field rather than folding
-    /// the shunt into one complex so that `Line3Ph` stays parallel to
-    /// [`Line`]'s own `b_shunt`/`g_shunt` pair.
-    #[doc(alias = "tan1")]
-    pub g1: f64,
-    /// Total zero-sequence shunt conductance (p.u.) — `b0 · tan δ₀`.
-    #[doc(alias = "tan0")]
-    pub g0: f64,
 }
 
 /// One machine that holds a voltage, retained.

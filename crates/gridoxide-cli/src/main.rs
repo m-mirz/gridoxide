@@ -16,11 +16,6 @@ use gridoxide::linear::{DcApproximation, DcOptions, DcSensitivity, dc_branches, 
 use gridoxide::network::{build_ybus, stamp_shunts};
 use gridoxide::pgm::{PgmInput, pgm_to_buses_and_branches};
 use gridoxide::run_power_flow;
-use gridoxide::se::bad_data::{self, Candidates};
-use gridoxide::se::constraints::Constraints;
-use gridoxide::se::jacobian::StateLayout;
-use gridoxide::se::nr::{SeMethod, SeOptions, SeStatus, estimate, linear_start};
-use gridoxide::se::observability;
 use gridoxide::shortcircuit::{SequenceValue, VoltageScaling};
 use gridoxide::solver::SolveStatus;
 
@@ -160,65 +155,6 @@ fn is_matpower(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".m")
 }
 
-/// A PGM document's state-estimation case: its sensors on its network.
-fn pgm_se_case(
-    path: &str,
-    phases: usize,
-    ideal_sources: bool,
-) -> Result<gridoxide::se::case::SeCase, String> {
-    let s_base_va = 1e6;
-    let raw = fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?;
-    let input: PgmInput = serde_json::from_str(&raw).map_err(|e| format!("parsing {path}: {e}"))?;
-    if phases == 3 {
-        if ideal_sources {
-            return Err(
-                "--ideal-sources is symmetric only: the phase domain models every \
-                        source with its impedance"
-                    .into(),
-            );
-        }
-        gridoxide::pgm::se::se_case_from_pgm_3ph(&input, s_base_va, 50.0)
-    } else {
-        let sources = if ideal_sources {
-            gridoxide::pgm::SourceModel::Ideal
-        } else {
-            gridoxide::pgm::SourceModel::Impedance
-        };
-        gridoxide::pgm::se::se_case_from_pgm_with(&input, s_base_va, 50.0, sources)
-    }
-    .map_err(|e| format!("{path}: {e}"))
-}
-
-/// A MATPOWER case's state-estimation case: the measurements at
-/// `measurements_path` on the network as `runpf` sees it.
-///
-/// The JSON is grid-bench's measurement set: an object with `measurements`, or
-/// the list alone. A flow names its branch by its 0-based row; where it also
-/// names the row's `from_bus` and `to_bus`, they are checked against the case,
-/// so a set written for another case is refused rather than read onto this one.
-#[cfg(feature = "matpower")]
-fn matpower_se_case(
-    path: &str,
-    measurements_path: &str,
-) -> Result<gridoxide::se::case::SeCase, String> {
-    let text = fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?;
-    let case = gridoxide::matpower::parse(&text).map_err(|e| format!("{path}: {e}"))?;
-    let net = gridoxide::matpower::to_network(&case).map_err(|e| format!("{path}: {e}"))?;
-    let file = read_measurement_file(measurements_path)?;
-    let measurements = gridoxide::matpower::case_measurements(&case, &file)
-        .map_err(|e| format!("{measurements_path}: {e}"))?;
-    gridoxide::matpower::se_case(&net, &measurements).map_err(|e| format!("{path}: {e}"))
-}
-
-/// A measurement file ([`gridoxide::measurement_file`]), read.
-#[cfg(feature = "matpower")]
-fn read_measurement_file(
-    path: &str,
-) -> Result<Vec<gridoxide::measurement_file::FileMeasurement>, String> {
-    let raw = fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?;
-    gridoxide::measurement_file::parse(&raw).map_err(|e| format!("{path}: {e}"))
-}
-
 /// The CGMES profiles (.xml) in the directory `path`, as one model.
 #[cfg(feature = "cgmes")]
 fn load_cgmes_directory(path: &str) -> Result<gridoxide::cgmes::CimDataset, String> {
@@ -300,287 +236,191 @@ fn print_gridox_fit(
     }
 }
 
-/// A CGMES model's state-estimation case: the measurements at `measurements_path`, or those of
-/// the `.gridox.json` file beside the profiles, placed by node and terminal mRID on the profiles
-/// in the directory `path`, with each bus's name.
-#[cfg(feature = "cgmes")]
-fn cgmes_se_case(
-    path: &str,
-    measurements_path: Option<&str>,
-) -> Result<(gridoxide::se::case::SeCase, Vec<String>), String> {
-    use gridoxide::cgmes::{cgmes_to_network, gridox, se};
-    use gridoxide::gridox_file::GridoxFile;
+/// The model in `path` with the measurements it is to be estimated from.
+fn estimate_model(a: &args::EstimateArgs) -> Result<gridoxide::model::Model, String> {
+    if std::path::Path::new(&a.path).is_dir() {
+        return cgmes_estimate_model(a);
+    }
+    if is_matpower(&a.path) && a.measurements.is_none() {
+        return Err(
+            "a MATPOWER case carries no measurements; give them with --measurements <json>".into(),
+        );
+    }
+    let options = gridoxide::load::ReadOptions {
+        measurements: a.measurements.as_ref().map(Into::into),
+        ..Default::default()
+    };
+    gridoxide::load::model(&[a.path.as_str().into()], &options)
+}
 
-    let ds = load_cgmes_directory(path)?;
-    let s_base_va = 100e6;
-    let net = cgmes_to_network(&ds, s_base_va).map_err(|e| format!("{path}: {e}"))?;
-    let (measurements_path, file) = match measurements_path {
-        Some(p) => {
-            let raw = fs::read_to_string(p).map_err(|e| format!("reading {p}: {e}"))?;
-            let file = if serde_json::from_str(&raw).is_ok_and(|doc| GridoxFile::is_one(&doc)) {
-                GridoxFile::parse(&raw).map_err(|e| format!("{p}: {e}"))?
-            } else {
-                GridoxFile {
-                    measurements: gridoxide::measurement_file::parse_file(&raw)
-                        .map_err(|e| format!("{p}: {e}"))?,
-                    ..Default::default()
-                }
-            };
-            (p.to_string(), file)
-        }
+/// The profiles in a directory, with the measurements of a file or of the `.gridox.json` file in it
+/// that has some.
+#[cfg(feature = "cgmes")]
+fn cgmes_estimate_model(a: &args::EstimateArgs) -> Result<gridoxide::model::Model, String> {
+    let path = a.path.as_str();
+    let (from, file) = match &a.measurements {
+        Some(p) => (p.clone(), gridoxide::load::measurements(p.as_ref())?),
         None => find_gridox_file(path, "measurements", "--measurements", |f| {
             !f.measurements.is_empty()
         })?,
     };
-    let (file, fit) = gridox::fit(&file, &ds);
-    print_gridox_fit(&measurements_path, &file, &fit);
-    let file = file.measurements;
-    let mut measurements =
-        se::measurements(&file.meters).map_err(|e| format!("{measurements_path}: {e}"))?;
-    // Readings of the model's own Analogs, placed by its OP profile.
-    if !file.readings.is_empty() {
-        let op =
-            gridoxide::cgmes::analogs::op_meters(&ds, &net).map_err(|e| format!("{path}: {e}"))?;
-        for s in &op.skipped {
-            eprintln!("note: Analog {} skipped: {}", s.analog, s.why);
-        }
-        measurements.extend(
-            gridoxide::cgmes::analogs::read(&op, &file.readings)
-                .map_err(|e| format!("{measurements_path}: {e}"))?,
-        );
-    }
-    let case = se::se_case(&net, s_base_va, &measurements)
-        .map_err(|e| format!("{measurements_path}: {e}"))?;
-    Ok((case, net.bus_ids))
+    let ds = load_cgmes_directory(path)?;
+    let (file, fit) = gridoxide::cgmes::gridox::fit(&file, &ds);
+    print_gridox_fit(&from, &file, &fit);
+    let buses = gridoxide::load::reported_buses(&ds);
+    let mut model =
+        gridoxide::cgmes::model::to_model(&ds, buses).map_err(|e| format!("{path}: {e}"))?;
+    gridoxide::cgmes::measurements::add_measurements(&mut model, &ds, &file.measurements)
+        .map_err(|e| format!("{from}: {e}"))?;
+    Ok(model)
 }
 
 #[cfg(not(feature = "cgmes"))]
-fn cgmes_se_case(
-    _: &str,
-    _: Option<&str>,
-) -> Result<(gridoxide::se::case::SeCase, Vec<String>), String> {
-    Err("this build has no CGMES support; rebuild with `cargo build --features cgmes`".to_string())
-}
-
-#[cfg(not(feature = "matpower"))]
-fn matpower_se_case(_: &str, _: &str) -> Result<gridoxide::se::case::SeCase, String> {
-    Err("this build reads no MATPOWER; rebuild with `--features matpower`".into())
+fn cgmes_estimate_model(_: &args::EstimateArgs) -> Result<gridoxide::model::Model, String> {
+    Err("this build has no CGMES support; rebuild with `cargo build --features cgmes`".into())
 }
 
 /// Estimates the state of the grid in `path` and prints it, along with the two
 /// analyses that say whether the answer should be trusted.
 fn run_estimate(a: &args::EstimateArgs) -> Result<(), String> {
-    use gridoxide::se::case::{PHASE_NAMES, SeCase};
+    use gridoxide::model::EstimationOptions;
+    use gridoxide::se::nr::SeMethod;
 
-    let path = a.path.as_str();
-    let method = if a.iterative_linear {
-        SeMethod::IterativeLinear
-    } else {
-        SeMethod::NewtonRaphson
-    };
-    let phases = if a.asymmetric { 3 } else { 1 };
-
-    let is_cgmes = std::path::Path::new(path).is_dir();
-    // A CGMES bus has a name, its TopologicalNode's mRID; the others are numbered.
-    let mut names: Option<Vec<String>> = None;
-    let mut case = if is_cgmes {
-        if a.asymmetric || a.ideal_sources {
-            return Err(
-                "--asymmetric and --ideal-sources model power-grid-model's components; \
-                 a CGMES model is read symmetric, its sources as machines"
-                    .into(),
-            );
+    let mut model = estimate_model(a)?;
+    if a.ideal_sources {
+        let ids = model.external_grids.ids().to_vec();
+        for id in ids {
+            let grid = model.external_grids.get_mut(&id).expect("its own id");
+            grid.short_circuit_mva = None;
         }
-        let (case, bus_ids) = cgmes_se_case(path, a.measurements.as_deref())?;
-        names = Some(bus_ids);
-        case
-    } else if is_matpower(path) {
-        if a.asymmetric || a.ideal_sources {
-            return Err(
-                "--asymmetric and --ideal-sources model power-grid-model's components; \
-                 a MATPOWER case has neither phases nor sources"
-                    .into(),
-            );
-        }
-        let measurements = a.measurements.as_deref().ok_or(
-            "a MATPOWER case carries no measurements; give them with --measurements <json>",
-        )?;
-        matpower_se_case(path, measurements)?
-    } else {
-        if a.measurements.is_some() {
-            return Err(format!(
-                "--measurements is for a MATPOWER case or a CGMES model; {path} carries its \
-                 own sensors"
-            ));
-        }
-        pgm_se_case(path, phases, a.ideal_sources)?
-    };
-    if a.no_zero_injection {
-        case.drop_zero_injection();
     }
-
-    let nodes = case.nodes();
-    let n_physical = case.phases * nodes.len();
-    let SeCase {
-        network: se_net,
-        mut buses,
-        measurements,
-        ..
-    } = case;
-
-    linear_start(&mut buses, &se_net, &measurements);
-    // The linearized method converges linearly rather than quadratically, so it
-    // wants a larger budget for the same tolerance — that trade, a cheaper
-    // iteration for more of them, is the point of it.
-    let max_iter = match method {
-        SeMethod::IterativeLinear => 100,
-        SeMethod::NewtonRaphson => 20,
+    let mut options = EstimationOptions {
+        zero_injection: !a.no_zero_injection,
+        partial: a.partial,
+        ..Default::default()
     };
-    let report = estimate(
-        &measurements,
-        &mut buses,
-        &se_net,
-        &SeOptions {
-            method,
-            max_iter,
-            ..SeOptions::default()
-        },
-    );
+    if a.iterative_linear {
+        options.solver.method = SeMethod::IterativeLinear;
+        // It converges linearly rather than quadratically, so it wants a larger
+        // budget for the same tolerance: a cheaper iteration for more of them is
+        // the point of it.
+        options.solver.max_iter = 100;
+    }
+    let failed = |e: gridoxide::model::ModelError| format!("{}: {e}", a.path);
+    if a.asymmetric {
+        let result = model.state_estimation_3ph(&options).map_err(failed)?;
+        print_estimate(&model, &result, &options, |v| v.to_vec())
+    } else {
+        let result = model.state_estimation(&options).map_err(failed)?;
+        print_estimate(&model, &result, &options, |v| vec![v])
+    }
+    .map_err(failed)
+}
 
+/// `phases` has the values of each phase of a three-phase result.
+fn print_estimate<T: gridoxide::model::PerPhase>(
+    model: &gridoxide::model::Model,
+    result: &gridoxide::model::StateEstimation<T>,
+    options: &gridoxide::model::EstimationOptions,
+    phases: impl Fn(T) -> Vec<f64>,
+) -> Result<(), gridoxide::model::ModelError> {
+    use gridoxide::se::nr::SeStatus;
+
+    const PHASE: [&str; 3] = ["a", "b", "c"];
+    let three_phase = T::PHASES == 3;
+    // A number alone does not say that it is a node.
+    let node = |id: &str, phase: Option<usize>| {
+        let phase = phase.map_or(String::new(), |p| format!(" phase {}", PHASE[p]));
+        match id.parse::<u64>() {
+            Ok(_) => format!("node {id}{phase}"),
+            Err(_) => format!("{id}{phase}"),
+        }
+    };
+    for note in model.notes.iter().chain(&result.notes) {
+        println!("note: {note}");
+    }
     println!(
-        "{} bus(es) ({}), {} measurement(s) after aggregation",
-        buses.len(),
-        if phases == 3 {
-            "phase domain, three per node"
+        "{} node(s) ({}), {} measurement(s), {} value(s) estimated from",
+        result.voltages.len(),
+        if three_phase {
+            "phases a, b and c"
         } else {
-            "symmetric, one per node"
+            "balanced"
         },
-        measurements.len()
+        model.measurements.len(),
+        result.residuals.len()
     );
-    match report.status {
-        SeStatus::Converged => {
-            println!("Converged in {} iteration(s)", report.iterations)
-        }
-        SeStatus::MaxIterations => println!(
-            "Did not converge in {} iteration(s); last step {:.3e}",
-            report.iterations, report.last_step
-        ),
-        SeStatus::Singular => println!(
-            "Gain matrix is singular after {} iteration(s) — see the observability \
-             report below",
-            report.iterations
-        ),
+    for (id, why) in result.unused.iter() {
+        println!("  {id} is not used: {why}");
     }
-    println!("Objective J(x) = {:.6e}", report.objective);
-
-    println!("\nEstimated voltages:");
-    for (id, idx) in &nodes {
-        for phase in 0..phases {
-            // A node owns one bus symmetrically and three in the phase domain,
-            // laid out `3*node + phase`, which is the same arithmetic every
-            // functional in the model uses.
-            let bus = phases * idx + phase;
-            let label = if phases == 3 {
-                format!("node {id} phase {}", PHASE_NAMES[phase])
-            } else if let Some(name) = names.as_ref().and_then(|n| n.get(*idx)) {
-                format!("node {name}")
-            } else {
-                format!("node {id}")
-            };
-            println!(
-                "  {label}: |V| = {:.6} p.u., angle = {:.6} deg",
-                buses[bus].voltage_mag,
-                buses[bus].voltage_ang.to_degrees()
-            );
+    let converged = result.status == SeStatus::Converged;
+    match result.status {
+        SeStatus::Converged => println!("Converged in {} iteration(s)", result.iterations),
+        SeStatus::MaxIterations => {
+            println!("Did not converge in {} iteration(s)", result.iterations)
+        }
+        SeStatus::Singular => println!("The measurements do not determine the state"),
+    }
+    if converged {
+        println!("Objective J(x) = {:.6e}", result.objective);
+        println!("\nEstimated voltages:");
+        for (id, v) in result.voltages.iter() {
+            for (k, (pu, angle)) in phases(v.pu).into_iter().zip(phases(v.angle)).enumerate() {
+                let name = node(id, three_phase.then_some(k));
+                println!("  {name}: |V| = {pu:.6} p.u., angle = {angle:.6} deg");
+            }
+        }
+        for id in &result.undetermined {
+            println!("  {}: not determined", node(id, None));
         }
     }
 
-    let layout = StateLayout::new(&buses, &measurements, &se_net);
-    // The same constraints the estimator itself enforces — a state a
-    // zero-injection constraint determines is observable, and reporting it
-    // otherwise would send the user hunting for a sensor they do not need.
-    let obs = observability::analyze(
-        &measurements,
-        &buses,
-        &se_net,
-        &layout,
-        &Constraints::new(&se_net),
-    );
-    println!(
-        "\nObservability: rank {} of {} unknown(s)",
-        obs.rank, obs.n_unknowns
-    );
-    if obs.skipped_numerical {
+    let seen = model.observability(three_phase, options.zero_injection)?;
+    println!("\nObservability:");
+    for u in &seen.undetermined {
+        println!(
+            "  undetermined: {} ({:?})",
+            node(&u.node, u.phase),
+            u.quantity
+        );
+    }
+    if seen.current_without_reference {
+        println!("  a current's angle is measured, and no voltage's to refer it to");
+    } else if seen.undetermined.is_empty() {
+        println!("  the measurements determine the state");
+    }
+    if seen.partial {
         println!("  (too large for the dense rank check; structural analysis only)");
     }
-    // Buses beyond the physical count are gridoxide's own synthesized ones — a
-    // virtual slack bus per source, a star point per three-winding transformer
-    // — and are expected to be unobservable when the source's own power is
-    // unmeasured. Saying which is which avoids a false alarm. In the phase
-    // domain the physical count is three per node, for the same reason.
 
-    // The two lists overlap by design — a structurally unmeasured column is
-    // also rank-deficient — so they are merged before printing rather than
-    // reported twice.
-    let mut undetermined: Vec<_> = obs
-        .unobservable
-        .iter()
-        .chain(&obs.structurally_unmeasured)
-        .copied()
-        .collect();
-    undetermined.sort_by_key(|u| (u.bus, format!("{:?}", u.quantity)));
-    undetermined.dedup();
-    for unknown in undetermined {
-        let kind = if unknown.bus >= n_physical {
-            "synthesized"
+    if let Some(test) = result.chi_squared {
+        println!(
+            "\nBad data: chi-squared {:.4e} on {} dof, p = {:.4e}",
+            test.value, test.degrees_of_freedom, test.p_value
+        );
+        if test.p_value < 0.05 {
+            println!("  REJECTED at 5%: the measurements are not merely noisy");
+            let mut suspects: Vec<_> = (result.residuals.iter())
+                .filter_map(|r| Some((r.normalized?, r)))
+                .collect();
+            suspects.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
+            for (normalized, r) in suspects.into_iter().take(5) {
+                let phase = r
+                    .phase
+                    .map_or(String::new(), |p| format!(", phase {}", PHASE[p]));
+                println!(
+                    "  suspect: {} ({:?}{phase}), {:.4} where the estimate has {:.4}, normalized \
+                     residual {normalized:.2}",
+                    r.measurements.join(" + "),
+                    r.kind,
+                    r.value,
+                    r.value - r.residual
+                );
+            }
         } else {
-            "physical"
-        };
-        let where_ = if phases == 3 && unknown.bus < n_physical {
-            format!(
-                "bus {} (node index {}, phase {})",
-                unknown.bus,
-                unknown.bus / 3,
-                PHASE_NAMES[unknown.bus % 3]
-            )
-        } else if let Some(name) = names.as_ref().and_then(|n| n.get(unknown.bus)) {
-            format!("bus {} ({name})", unknown.bus)
-        } else {
-            format!("bus {}", unknown.bus)
-        };
-        println!("  undetermined: {kind} {where_} ({:?})", unknown.quantity);
-    }
-    if obs.is_observable() {
-        println!("  fully observable");
-    }
-
-    let constraints = Constraints::new(&se_net);
-    let bad = bad_data::analyze(
-        &measurements,
-        &report.residuals,
-        &buses,
-        &se_net,
-        &layout,
-        &constraints,
-        Candidates::default(),
-    );
-    println!(
-        "\nBad data: chi-squared {:.4e} on {} dof, p = {:.4e}",
-        bad.chi_squared, bad.degrees_of_freedom, bad.p_value
-    );
-    if bad.rejects_at(0.05) {
-        println!("  REJECTED at 5%: the measurements are not merely noisy");
-        for suspect in bad.suspects.iter().take(5) {
-            let m = &measurements[suspect.measurement];
-            println!(
-                "  suspect: measurement {} ({:?} on {:?}), normalized residual {:.2}",
-                suspect.measurement, m.kind, m.target, suspect.normalized_residual
-            );
+            println!("  not rejected at 5%");
         }
-    } else {
-        println!("  not rejected at 5%");
     }
-
     Ok(())
 }
 

@@ -25,13 +25,12 @@ use crate::dc::{DcBus, DcBusRole, DcLine, DcSolveStatus, injected_currents, solv
 use crate::network::ShuntAdm;
 use crate::types::{Bus, BusType, Line, RegulatingMachine, Transformer};
 
-pub mod analogs;
 #[cfg(feature = "dynamics")]
 pub mod dynamics;
 pub mod gridox;
 mod limits;
+pub mod measurements;
 pub mod model;
-pub mod se;
 
 /// Loads and merges a set of CGMES profile files (e.g. EQ, SSH, TP, SV) into
 /// one `CimDataset`, keyed by MRID across all of them.

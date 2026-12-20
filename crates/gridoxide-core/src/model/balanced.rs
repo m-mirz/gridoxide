@@ -39,7 +39,7 @@ pub struct BalancedNetwork {
     /// By place in [`Model::transformers3`].
     pub transformer3_ends: Vec<[Option<(usize, Terminal)>; 3]>,
     /// By place in [`Model::external_grids`], for one behind an impedance.
-    grid_branch: Vec<Option<usize>>,
+    pub(super) grid_branch: Vec<Option<usize>>,
     /// By place in [`Model::switches`], the flat branch index of one that stays a branch.
     pub switch_branch: Vec<Option<usize>>,
     /// The generators and converters that hold a voltage, with the bus they feed in at and the one they hold.

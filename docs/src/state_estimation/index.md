@@ -148,6 +148,11 @@ linear solve, the DC state (the schedule's angles at 1 p.u.) and the flat one, e
 without the measured magnitudes. `linear_start` takes the first; `estimate_from_starts` tries
 them in turn until one converges, as the best fit is not always one Gauss-Newton converges from.
 
+In a [`Model`](../getting_started/model.md), `EstimationOptions::partial` (`partial=True`, `--partial`)
+estimates the determined part; the result lists the other nodes as `undetermined` and has no value
+that depends on them. Without it, an estimate whose state is not determined ends as singular, or by
+rounding at one of the many states that fit the measurements: `Model::observability` tells.
+
 ## Running it
 
 From the shell:
@@ -156,43 +161,88 @@ From the shell:
 gridox estimate tests/data/pgm/state_estimation/1os2msr/input.json
 ```
 
-From Python:
+From Python, on a model with measurements from any of the formats below:
 
 ```python
 import gridoxide
 
-model = gridoxide.StateEstimationModel.from_pgm_json("grid_with_sensors.json")
-model.solve()
-print(model.voltage_mag())          # per-unit, one entry per bus
-print(model.observability())        # what the measurements fail to determine
-print(model.bad_data())             # chi-squared, p-value, ranked suspects
+m = gridoxide.Model.load("tests/data/pgm/state_estimation/1os2msr/input.json")
+r = m.state_estimation()
+print(r.v_pu)                # by node
+print(r.lines)               # what flows in at each end, MW and MVAr
+print(r.chi_squared)         # value, degrees of freedom, p-value
+print(r.suspects())          # the values that fit worst
+print(r.unused)              # the measurements without influence, and why
+print(m.observability().undetermined)
 ```
 
-Note the input needs sensors, but does *not* need `p_specified` on its loads or `u_ref` on its
-sources — those are quantities state estimation solves for rather than inputs it consumes.
+What the loads and generators are scheduled to have is a start and not an input.
+`three_phase=True` estimates the phases. `state_estimation_batch` estimates many sets of readings
+on one grid, sharing the factorization.
+
+Measurements can be added and changed like the rest of the model:
+
+```python
+m.measurements.add("U 1", at={"node": "1"}, voltage=10.7, sigma=0.1)
+m.measurements.add("S 1", at={"branch": {"id": "4", "end": 0}}, p=1.2, q=0.3, sigma=0.05)
+```
+
+### What a measurement is
+
+| `at` | Measured | Positive |
+|---|---|---|
+| `node` | Voltage, or what is fed in at that node | Into the grid |
+| `bus` | What is fed in at the node and all that closed switches join to it | Into the grid |
+| `branch`, with `id` and `end` | Power, or a current with its angle, at one end of a line, transformer or switch | Into the branch |
+| `load`, `shunt`, `converter` | Its power | Into it |
+| `generator`, `external_grid` | Its power | Into the grid |
+
+Values are in kV, MW, MVAr, A and degrees, each one number, or one per phase with `None` for a phase
+that is not measured. Voltages by phase are to ground. `sigma` is the standard deviation in the unit
+of the value, `sigma_q` and `sigma_angle` those of the reactive power and of an angle.
+
+Several readings of one quantity become one value, weighted by their certainty. What is measured at
+the loads and generators of a bus is a statement about the bus only if all of them are measured; a
+reading that stands alone among others is in `unused`. So is one at a place without supply, or of
+what is out of service.
+
+Closed switches make their nodes one bus. A switch whose own power or current is measured stays a
+branch, and its flow is estimated (balanced only).
+
+### Zero injections
+
+A bus without a load, generator, external grid or converter feeds in nothing, and the estimate holds
+it there exactly ([why](./measurements.md#zero-injection-buses)). `zero_injection=False`
+(`--no-zero-injection`) drops this. What remains is plain weighted least squares, and a node without
+measurements of its own may then not be determined.
+
+### From power-grid-model input
+
+The sensors of the document are the measurements, by their ids. A `source` has an impedance and a
+voltage behind it. With `--ideal-sources`, or `short_circuit_mva = None` on the external grid, it
+holds its node itself.
 
 ### From a MATPOWER case
 
-A `.m` case is read with no conversion to PGM
-in between, so phase shifts and transformer line charging are exactly the case's. Measurements are
-given in MATPOWER's own terms: buses by number, branches by their 0-based row in `mpc.branch`, values
-and sigmas in per unit (|V|) or MW and MVAr.
+The measurements come from a file, in MATPOWER's own terms: buses by number, branches by their
+0-based row in `mpc.branch`, values and sigmas per unit (|V|) or in MW and MVAr. `from_bus` and
+`to_bus` may say which branch a row is meant to be, and are then checked.
 
-```python
-measurements = [
-    ("vm", 1, 1.06, 0.004),          # |V| at bus 1, p.u.
-    ("p_inj", 2, 18.3, 0.5),         # injection at bus 2, MW, generation less load
-    ("q_inj", 2, 30.9, 0.5),         # MVAr
-    ("p_from", 0, 156.9, 3.2),       # flow at the from end of branch row 0, MW
-    ("q_to", 0, 27.6, 0.7),          # at its to end, MVAr ("p_to" likewise)
-    # ...
-]
-model = gridoxide.StateEstimationModel.from_matpower("case14.m", measurements)
-model.solve()
+```json
+{"measurements": [
+  {"kind": "vm",     "bus": 1,        "value": 1.06,  "sigma": 0.004},
+  {"kind": "p_inj",  "bus": 2,        "value": 18.3,  "sigma": 0.5},
+  {"kind": "q_inj",  "bus": 2,        "value": 30.9,  "sigma": 0.5},
+  {"kind": "p_from", "branch_row": 0, "value": 156.9, "sigma": 3.2},
+  {"kind": "q_to",   "branch_row": 0, "value": 27.6,  "sigma": 0.7}
+]}
 ```
 
-The case's reference bus is the angle reference; its magnitude is estimated like any other bus's. No
-bus is held at zero injection: a bus without load or generator injects what its measurements say.
+```bash
+gridox estimate case14.m --measurements meters.json
+```
+
+In Python it is `gridoxide.Model.load("case14.m", measurements="meters.json")`.
 
 ### From a CGMES model
 
@@ -220,8 +270,7 @@ In the directory of the profiles it is found without `--measurements`.
 
 A flow is positive from the terminal's node into its equipment, as `SvPowerFlow`; an injection is
 what the node's loads, machines and sources put in, not its shunts, which are part of the network.
-The same file format reads a MATPOWER case's meters, placed by `bus` and `branch_row` instead
-(`gridox estimate case14.m --measurements meters.json`); one file places its meters one way.
+A flow at a load's or machine's terminal is that equipment's own power.
 
 A model with an OP profile places its own meters, and a file can then give readings by `Analog`
 mRID alone, in the `Analog`'s unit and sign as a SCADA system reports them, with or without a
@@ -234,29 +283,13 @@ sigma of their own:
 ]}
 ```
 
-`cgmes::analogs` turns each `Analog` into a meter or says why not: an active or reactive power at
-a branch's terminal is that flow, signed by `positiveFlowIn`; at a load's, machine's or source's
-it is that equipment's own power, and the meters at one node are summed into its injection, any
-equipment there left unmetered joining by its SSH schedule as a pseudo-measurement at a sigma of
-20 % of it (at least 1 MW or MVAr); a voltage, or a phase voltage times √3, is the node's |V|.
-Angles, currents, apparent power, frequency, tap positions, meters on shunts and powers with no
-`positiveFlowIn` are skipped. A sigma is the value's `sensorAccuracy` of a full scale from the
-equipment (its permanent current limit, a machine's rated power, 1.2 times the nominal voltage)
-where both are there and the accuracy is at most 10 %; otherwise the default (0.4 % of the
-nominal voltage, 0.8 MW or MVAr for a flow, 1 for an injection); a reading's own sigma beats
-either.
+Those used are active and reactive power at the terminal of a branch or of equipment, signed by
+`positiveFlowIn`, and voltages, where a phase voltage counts √3 times. Angles, currents, apparent
+power, frequency, tap positions and powers with no `positiveFlowIn` are not, which the model's
+notes say. Where some of a bus's equipment is metered, the rest is given its SSH schedule as a
+measurement of its own, `schedule of …`, with a sigma of 20 % of it and at least 1 MW or MVAr.
 
-Unlike a MATPOWER case, a CGMES model says which nodes can inject nothing at all, with no load,
-machine, source or shunt on them, and those are held at exactly zero injection
-(`CgmesNetwork::zero_injection`; `--no-zero-injection` drops it). In Rust:
-`measurement_file::parse`, then `cgmes::se::measurements` and `cgmes::se::se_case` on the network
-`cgmes_to_network` read.
-
-### Options on a PGM document
-
-- `zero_injection=False` drops the constraint that holds every node without a load or generator at
-  exactly zero injection, as power-grid-model does. What remains is plain weighted least squares,
-  which is what most textbook estimators solve. A node without sensors is then unobservable.
-- `ideal_sources=True` makes each `source`'s node the slack, with no impedance behind it, instead of
-  power-grid-model's virtual bus behind the source impedance. A sensor on the source then reads part
-  of its node's injection. Symmetric only.
+A sigma is the reading's own, or else the value's `sensorAccuracy` of a full scale from the
+equipment (its permanent current limit, a machine's rated power, 1.2 times the nominal voltage),
+where both are there and the accuracy is at most 10 %. Otherwise it is a default: 0.4 % of the
+nominal voltage, 0.8 MW or MVAr for a flow, 1 at equipment.
