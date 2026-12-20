@@ -12,10 +12,10 @@ use std::path::{Path, PathBuf};
 
 use num_complex::Complex;
 
-use gridoxide::PowerFlowOptions;
 use gridoxide::matpower::{self, MatpowerCase, add_measurements};
 use gridoxide::measurement_file::{FileMeasurement, Kind, Place};
 use gridoxide::model::{EstimationNetwork, EstimationOptions, Model, PowerFlow, StateEstimation};
+use gridoxide::powerflow::PowerFlowOptions;
 use gridoxide::se::nr::{SeOptions, SeStatus, estimate, estimate_from_starts, linear_start};
 
 pub(crate) fn case_path(name: &str) -> Option<PathBuf> {

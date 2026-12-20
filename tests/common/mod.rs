@@ -5,8 +5,34 @@ use std::path::Path;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use gridoxide::network::{YBus, linear_initial_guess};
 use gridoxide::pgm::{PgmBatchOutput, PgmInput, PgmNodeAsymOutput, PgmNodeOutput, PgmOutput};
+use gridoxide::powerflow::{PowerFlowOptions, PowerFlowReport};
+use gridoxide::solver::PersistentSolver;
 use gridoxide::types::Bus;
+
+/// The power flow on an admittance matrix made by the test, as of three phases.
+#[allow(dead_code)]
+pub fn solve_ybus(mut buses: Vec<Bus>, ybus: YBus) -> PowerFlowReport {
+    let ybus = ybus.finish();
+    linear_initial_guess(&mut buses, &ybus);
+    let PowerFlowOptions {
+        backend,
+        tol,
+        max_iter,
+        ..
+    } = PowerFlowOptions::default();
+    let (islands, stats) =
+        PersistentSolver::new(backend).solve_with_stats(&mut buses, &ybus, tol, max_iter);
+    PowerFlowReport {
+        buses,
+        islands,
+        stats,
+        dc: None,
+        linear: None,
+        outer: None,
+    }
+}
 
 #[allow(dead_code)]
 pub fn load_json(path: &Path) -> Value {

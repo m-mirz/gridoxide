@@ -15,8 +15,8 @@
 //! either. A test asserting they agree would have been asserting something
 //! untrue about the physics.
 
-use gridoxide::PowerFlowOptions;
 use gridoxide::network::{build_ybus, power_injections};
+use gridoxide::powerflow::PowerFlowOptions;
 use gridoxide::qv::{QvError, QvOptions, QvStatus, qv_curve};
 use gridoxide::types::{Bus, BusType, Line};
 
@@ -167,12 +167,12 @@ fn every_point_is_a_power_flow_at_its_own_setpoint() {
         state[1].voltage_mag = p.voltage;
         state[1].q_min = f64::NEG_INFINITY;
         state[1].q_max = f64::INFINITY;
-        let report = gridoxide::run_power_flow(
+        let report = gridoxide::powerflow::run_power_flow(
             state,
-            &lines,
-            &[],
-            &[],
-            gridoxide::TapData::none(),
+            gridoxide::powerflow::NetworkView {
+                lines: &lines,
+                ..Default::default()
+            },
             PowerFlowOptions {
                 max_iter: 60,
                 ..Default::default()

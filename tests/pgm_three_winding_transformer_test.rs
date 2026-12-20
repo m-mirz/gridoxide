@@ -2,7 +2,6 @@ mod common;
 
 use gridoxide::network::build_ybus;
 use gridoxide::pgm::{PgmNodeOutput, node_id_to_idx, pgm_to_buses_and_branches};
-use gridoxide::run_power_flow_analysis_from_ybus;
 use std::path::PathBuf;
 
 #[test]
@@ -27,7 +26,7 @@ fn test_pgm_three_winding_transformer_batch() {
         let (buses, lines, transformers) = pgm_to_buses_and_branches(input, 1e6, 50.0);
         let n = buses.len();
         let ybus = build_ybus(n, &lines, &transformers);
-        let result = run_power_flow_analysis_from_ybus(buses, ybus).buses;
+        let result = common::solve_ybus(buses, ybus).buses;
 
         for node_out in &expected_scenario.node {
             common::assert_sym_node(&result, &id_to_idx, node_out, tol);

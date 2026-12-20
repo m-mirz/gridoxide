@@ -742,6 +742,18 @@ pub fn stamp_transformers_3ph(ybus: &mut YBus, transformers: &[Transformer3PhSeq
     }
 }
 
+/// The finished admittance matrix of `n` buses with these branches and shunts.
+pub fn admittance_matrix(
+    n: usize,
+    lines: &[Line],
+    transformers: &[Transformer],
+    shunts: &[ShuntAdm],
+) -> YBusSparse {
+    let mut ybus = build_ybus(n, lines, transformers);
+    stamp_shunts(&mut ybus, shunts);
+    ybus.finish()
+}
+
 /// Adds a set of lumped shunt admittances to the Y-bus diagonal.
 pub fn stamp_shunts(ybus: &mut YBus, shunts: &[ShuntAdm]) {
     for s in shunts {

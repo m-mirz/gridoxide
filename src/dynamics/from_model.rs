@@ -23,10 +23,10 @@ use super::json::UnitSpec;
 use super::models::InitError;
 use super::models::load::{ExponentialLoad, ZipLoad};
 use super::{DynamicSystem, Trajectory, typical};
-use crate::PowerFlowOptions;
 use crate::model::dynamics::{EnergySource, GeneratorDynamics, MachineSpec, UnitDynamics};
 use crate::model::{Model, ModelError, Solved};
-use crate::network::{build_ybus, connected_components, power_injections, stamp_shunts};
+use crate::network::{admittance_matrix, connected_components, power_injections};
+use crate::powerflow::PowerFlowOptions;
 
 /// Below this voltage, per unit, a source's current falls with the voltage.
 const SOURCE_CUTOFF: f64 = 0.5;
@@ -265,9 +265,7 @@ pub fn build(model: &Model, options: &Options) -> Result<ModelDynamics, ModelErr
         ));
     }
 
-    let mut ybus = build_ybus(buses.len(), &network.lines, &transformers);
-    stamp_shunts(&mut ybus, &network.shunts);
-    let ybus = ybus.finish();
+    let ybus = admittance_matrix(buses.len(), &network.lines, &transformers, &network.shunts);
     let bus_ids = network.bus_ids(model);
     let mut held: Vec<bool> = (0..buses.len())
         .map(|i| !energized[i] || infinite[i].is_some())

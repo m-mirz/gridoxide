@@ -20,7 +20,7 @@ use super::{
     GridoxideIslandStatus, Status, guard, invalid, island_status_code, set_error, write_slice,
 };
 use crate::branch_flow::{BranchParams, Terminal, branch_params, bus_voltages, terminal_flow};
-use crate::network::{ShuntAdm, YBusSparse, build_ybus, stamp_shunts};
+use crate::network::{ShuntAdm, YBusSparse, admittance_matrix};
 use crate::outerloop::SlackDistribution;
 use crate::solver::{IslandReport, IslandStatus, JacobianBackend, PersistentSolver, SolveStats};
 use crate::types::{Bus, Line, Transformer};
@@ -74,9 +74,7 @@ impl GridoxidePowerFlow {
         options: GridoxideOptions,
     ) -> Result<Self, String> {
         let backend = backend_of(options.backend)?;
-        let mut ybus = build_ybus(buses.len(), &lines, &transformers);
-        stamp_shunts(&mut ybus, &shunts);
-        let ybus = ybus.finish();
+        let ybus = admittance_matrix(buses.len(), &lines, &transformers, &shunts);
         let branches = branch_params(&lines, &transformers);
         Ok(Self {
             buses: buses.clone(),

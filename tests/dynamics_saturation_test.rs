@@ -147,10 +147,14 @@ fn chain(reactances: &[f64]) -> (Vec<Bus>, Vec<Line>, Complex<f64>) {
             g_shunt: 0.0,
         })
         .collect();
-    let report = gridoxide::run_power_flow_analysis(gridoxide::json::NetworkData {
+    let report = gridoxide::powerflow::run_power_flow(
         buses,
-        lines: lines.clone(),
-    });
+        gridoxide::powerflow::NetworkView {
+            lines: &lines,
+            ..Default::default()
+        },
+        Default::default(),
+    );
     assert_eq!(
         report.stats.status,
         gridoxide::solver::SolveStatus::Converged

@@ -17,12 +17,12 @@ use serde_json::Value;
 use super::compiled::CompiledModel;
 use super::estimation::{self, PyObservability, PyStateEstimation};
 use super::security::{self, PySecurityAnalysis};
-use crate::PowerFlowOptions;
 use crate::model::{
     Fault, Flow, IecNetwork, Model, ModelError, PowerFlow, ShortCircuit, ShortCircuitMethod,
     ShortCircuitOptions, StateEstimation, Table, TapResult, Voltage,
 };
 use crate::outerloop::ControllerOutcome;
+use crate::powerflow::PowerFlowOptions;
 use crate::shortcircuit::{FaultType, VoltageScaling};
 
 type Shared = Arc<Mutex<Model>>;

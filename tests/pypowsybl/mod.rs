@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use gridoxide::PowerFlowOptions;
 use gridoxide::model::Model;
+use gridoxide::powerflow::PowerFlowOptions;
 
 #[derive(Debug, Default)]
 pub struct Solved {

@@ -85,10 +85,14 @@ fn smib(damping: f64) -> (DynamicSystem, f64, f64) {
         g_shunt: 0.0,
     }];
 
-    let report = gridoxide::run_power_flow_analysis(gridoxide::json::NetworkData {
+    let report = gridoxide::powerflow::run_power_flow(
         buses,
-        lines: lines.clone(),
-    });
+        gridoxide::powerflow::NetworkView {
+            lines: &lines,
+            ..Default::default()
+        },
+        Default::default(),
+    );
     assert_eq!(
         report.stats.status,
         gridoxide::solver::SolveStatus::Converged,
@@ -424,10 +428,14 @@ fn a_mis_declared_split_is_silent_and_changes_the_machine() {
             b_shunt: 0.0,
             g_shunt: 0.0,
         }];
-        let report = gridoxide::run_power_flow_analysis(gridoxide::json::NetworkData {
+        let report = gridoxide::powerflow::run_power_flow(
             buses,
-            lines: lines.clone(),
-        });
+            gridoxide::powerflow::NetworkView {
+                lines: &lines,
+                ..Default::default()
+            },
+            Default::default(),
+        );
         let model = GenCls::new(params(0.0), S_BASE, F_NOM).unwrap();
         build(SystemSpec {
             buses: &report.buses,
@@ -471,8 +479,14 @@ fn a_mis_declared_split_is_silent_and_changes_the_machine() {
             b_shunt: 0.0,
             g_shunt: 0.0,
         }];
-        let report =
-            gridoxide::run_power_flow_analysis(gridoxide::json::NetworkData { buses, lines });
+        let report = gridoxide::powerflow::run_power_flow(
+            buses,
+            gridoxide::powerflow::NetworkView {
+                lines: &lines,
+                ..Default::default()
+            },
+            Default::default(),
+        );
         let (p, q) = power_injections(&report.buses, &ybus);
         Complex::new(p[0], q[0])
     };

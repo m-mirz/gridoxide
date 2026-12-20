@@ -1,5 +1,5 @@
 use gridoxide::json::NetworkData;
-use gridoxide::run_power_flow_analysis;
+use gridoxide::powerflow::{NetworkView, run_power_flow};
 use std::fs;
 use std::path::PathBuf;
 
@@ -11,7 +11,15 @@ fn test_power_flow_analysis() {
     let network_data: NetworkData =
         serde_json::from_str(&network_json).expect("Unable to parse network.json");
 
-    let buses = run_power_flow_analysis(network_data).buses;
+    let buses = run_power_flow(
+        network_data.buses,
+        NetworkView {
+            lines: &network_data.lines,
+            ..Default::default()
+        },
+        Default::default(),
+    )
+    .buses;
 
     // Expected values would be derived from a known correct power flow solution.
     // For this test, we are doing a snapshot/regression test.

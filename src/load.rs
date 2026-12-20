@@ -7,10 +7,10 @@
 
 use std::path::Path;
 
-use crate::network::{build_ybus, stamp_shunts, without_supply};
+use crate::network::without_supply;
 use crate::outerloop::AreaDefinition;
+use crate::powerflow::{NetworkView, PowerFlowOptions, PowerFlowReport, run_power_flow};
 use crate::types::{Bus, Line, RegulatingMachine, TapChanger, Transformer};
-use crate::{PowerFlowOptions, PowerFlowReport, RemoteControlData, TapData};
 
 /// The file formats [`load`] reads, each behind its importer's feature.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,22 +175,19 @@ impl Network {
                 );
             }
         };
-        let mut ybus = build_ybus(self.buses.len(), &self.lines, &self.transformers);
-        stamp_shunts(&mut ybus, &self.shunts);
+        let network = NetworkView {
+            lines: &self.lines,
+            transformers: &self.transformers,
+            shunts: &self.shunts,
+            changers: &self.tap_changers,
+            regulation: &self.regulation,
+            machines: &self.machines,
+        };
         let mut start = self.buses.clone();
-        without_supply(&mut start, &ybus.finish());
-        Ok(crate::run_power_flow_with_remote(
+        without_supply(&mut start, &network.ybus(self.buses.len()));
+        Ok(run_power_flow(
             start,
-            &self.lines,
-            &self.transformers,
-            &self.shunts,
-            TapData {
-                changers: &self.tap_changers,
-                regulation: &self.regulation,
-            },
-            RemoteControlData {
-                machines: &self.machines,
-            },
+            network,
             PowerFlowOptions {
                 control_taps: settings.control_taps,
                 control_remote_voltage: settings.control_remote_voltage,

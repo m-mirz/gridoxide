@@ -15,12 +15,12 @@
 //!    `svedala_brings_every_controller_into_its_deadband` for why this is
 //!    weaker evidence than it looks.
 
-use gridoxide::PowerFlowOptions;
 use gridoxide::model::{Model, PowerFlow, TapControl, TapResult};
 use gridoxide::outerloop::{ControllerOutcome, RegulationMode, TapRegulation};
+use gridoxide::powerflow::PowerFlowOptions;
+use gridoxide::powerflow::{NetworkView, PowerFlowReport, run_power_flow};
 use gridoxide::solver::SolveStatus;
 use gridoxide::types::{Bus, BusType, Line, TapChanger, Transformer};
-use gridoxide::{PowerFlowReport, TapData, run_power_flow};
 
 use num_complex::Complex;
 
@@ -112,12 +112,12 @@ fn solve(
 ) -> PowerFlowReport {
     run_power_flow(
         buses,
-        lines,
-        transformers,
-        &[],
-        TapData {
+        NetworkView {
+            lines,
+            transformers,
             changers,
             regulation,
+            ..Default::default()
         },
         PowerFlowOptions {
             control_taps,
@@ -274,10 +274,11 @@ fn control_taps_off_changes_nothing() {
     );
     let bare = run_power_flow(
         buses,
-        &lines,
-        &transformers,
-        &[],
-        TapData::none(),
+        NetworkView {
+            lines: &lines,
+            transformers: &transformers,
+            ..Default::default()
+        },
         PowerFlowOptions {
             tol: 1e-10,
             max_iter: 40,

@@ -6,7 +6,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use gridoxide::PowerFlowOptions;
 use gridoxide::cgmes::CgmesTopologyMode::{self, BusBranchFromTp, NodeBreakerFromEq};
 use gridoxide::cgmes::model::to_model;
 use gridoxide::cgmes::security::{SarHeader, read_contingencies, to_sar};
@@ -16,6 +15,7 @@ use gridoxide::model::{
     SecurityOptions, Table, Violation,
 };
 use gridoxide::network::{build_ybus, connected_components};
+use gridoxide::powerflow::PowerFlowOptions;
 use gridoxide::types::BusType;
 
 mod cgmes_common;

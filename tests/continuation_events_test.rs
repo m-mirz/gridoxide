@@ -15,12 +15,12 @@
 mod common;
 use crate::pglib;
 
-use gridoxide::PowerFlowOptions;
 use gridoxide::continuation::{
     ContinuationOptions, CriticalPointKind, LoadingDirection, run_continuation,
 };
 use gridoxide::network::{build_ybus, power_injections};
 use gridoxide::pgm::{PgmInput, pgm_to_buses_and_branches};
+use gridoxide::powerflow::PowerFlowOptions;
 use gridoxide::types::{Bus, BusType, Line};
 
 fn fixture(
@@ -79,12 +79,13 @@ fn located_events_match_a_brute_force_bisection() {
         let direction = LoadingDirection::scale_loads(&start);
 
         let clamped_at = |lambda: f64| -> Vec<usize> {
-            let report = gridoxide::run_power_flow(
+            let report = gridoxide::powerflow::run_power_flow(
                 scaled(&start, &direction, lambda),
-                &lines,
-                &transformers,
-                &[],
-                gridoxide::TapData::none(),
+                gridoxide::powerflow::NetworkView {
+                    lines: &lines,
+                    transformers: &transformers,
+                    ..Default::default()
+                },
                 PowerFlowOptions {
                     enforce_q_limits: true,
                     max_iter: 60,
@@ -315,12 +316,13 @@ fn case118_maximum_is_limit_induced_and_sits_on_its_event() {
         critical.lambda_max
     );
 
-    let past = gridoxide::run_power_flow(
+    let past = gridoxide::powerflow::run_power_flow(
         scaled(&start, &direction, critical.lambda_max * 1.05),
-        &lines,
-        &transformers,
-        &[],
-        gridoxide::TapData::none(),
+        gridoxide::powerflow::NetworkView {
+            lines: &lines,
+            transformers: &transformers,
+            ..Default::default()
+        },
         PowerFlowOptions {
             enforce_q_limits: true,
             max_iter: 80,

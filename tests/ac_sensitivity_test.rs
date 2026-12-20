@@ -15,12 +15,12 @@ use std::path::PathBuf;
 
 use num_complex::Complex;
 
-use gridoxide::PowerFlowOptions;
 use gridoxide::ac_sensitivity::{AcSensitivity, Function, Variable};
 use gridoxide::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
 use gridoxide::network::build_ybus;
 use gridoxide::pgm::pgm_to_buses_and_branches;
-use gridoxide::run_power_flow;
+use gridoxide::powerflow::PowerFlowOptions;
+use gridoxide::powerflow::{NetworkView, run_power_flow};
 use gridoxide::solver::SolveStatus;
 use gridoxide::types::{Bus, BusType, Line, Transformer};
 
@@ -80,10 +80,11 @@ impl Case {
         };
         let report = run_power_flow(
             buses,
-            &self.lines,
-            &self.transformers,
-            &[],
-            gridoxide::TapData::none(),
+            NetworkView {
+                lines: &self.lines,
+                transformers: &self.transformers,
+                ..Default::default()
+            },
             opts,
         );
         assert_eq!(
@@ -498,10 +499,11 @@ fn flows_with_tap(
     };
     let report = run_power_flow(
         std::mem::take(&mut buses),
-        &case.lines,
-        &transformers,
-        &[],
-        gridoxide::TapData::none(),
+        NetworkView {
+            lines: &case.lines,
+            transformers: &transformers,
+            ..Default::default()
+        },
         opts,
     );
     assert_eq!(report.stats.status, SolveStatus::Converged);

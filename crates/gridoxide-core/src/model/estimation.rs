@@ -14,7 +14,6 @@ use super::{
 };
 use crate::branch_flow::{Terminal, bus_voltages};
 use crate::measurement::{AngleFrame, Measurement as Row, MeasurementKind, Target};
-use crate::network::{build_ybus, stamp_shunts};
 use crate::se::SeNetwork;
 use crate::se::bad_data::{self, Candidates};
 use crate::se::batch::{SeBatchSolver, align_scenarios};
@@ -225,8 +224,7 @@ impl EstimationNetwork {
     /// The balanced network. A switch that is measured stays a branch of it.
     pub fn balanced(model: &Model, zero_injection: bool) -> Result<Self, ModelError> {
         let net = BalancedNetwork::retaining(model, &measured_switches(model))?;
-        let mut ybus = build_ybus(net.buses.len(), &net.lines, &net.transformers);
-        stamp_shunts(&mut ybus, &net.shunts);
+        let ybus = net.ybus();
         let parts = Parts {
             topology: net.topology,
             buses: net.buses.len(),
@@ -241,7 +239,7 @@ impl EstimationNetwork {
         Self::assemble(model, zero_injection, 1, buses, parts, |flags, grids| {
             SeNetwork::from_bus_network(
                 &net.buses,
-                ybus.finish(),
+                ybus,
                 &net.lines,
                 &net.transformers,
                 &net.shunts,
@@ -268,7 +266,7 @@ impl EstimationNetwork {
         Self::assemble(model, zero_injection, 3, buses, parts, |flags, grids| {
             SeNetwork::from_3ph(
                 &net.buses,
-                net.ybus().finish(),
+                net.ybus(),
                 &net.branches,
                 &net.shunts,
                 grids,

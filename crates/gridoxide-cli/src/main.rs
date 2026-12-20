@@ -9,13 +9,13 @@ use std::fs;
 #[cfg(feature = "opf")]
 use std::path::PathBuf;
 
-use gridoxide::PowerFlowOptions;
 use gridoxide::ac_sensitivity::{AcSensitivity, Function, Variable};
 use gridoxide::branch_flow::{Terminal, branch_params, terminal_flow};
 use gridoxide::linear::{DcApproximation, DcOptions, DcSensitivity, dc_branches, dc_power_flow};
-use gridoxide::network::{build_ybus, stamp_shunts};
+use gridoxide::network::admittance_matrix;
 use gridoxide::pgm::{PgmInput, pgm_to_buses_and_branches};
-use gridoxide::run_power_flow;
+use gridoxide::powerflow::PowerFlowOptions;
+use gridoxide::powerflow::run_power_flow;
 use gridoxide::shortcircuit::{SequenceValue, VoltageScaling};
 use gridoxide::solver::SolveStatus;
 
@@ -1672,10 +1672,12 @@ fn run_sensitivity(a: &args::SensitivityArgs) -> Result<(), String> {
     // printing derivatives of nothing.
     let report = run_power_flow(
         buses,
-        &lines,
-        &transformers,
-        &shunts,
-        gridoxide::TapData::none(),
+        gridoxide::powerflow::NetworkView {
+            lines: &lines,
+            transformers: &transformers,
+            shunts: &shunts,
+            ..Default::default()
+        },
         PowerFlowOptions::default(),
     );
     if report.stats.status != SolveStatus::Converged {
@@ -1688,11 +1690,7 @@ fn run_sensitivity(a: &args::SensitivityArgs) -> Result<(), String> {
     let buses = report.buses;
     let n_branches = lines.len() + transformers.len();
 
-    let ybus = {
-        let mut y = build_ybus(buses.len(), &lines, &transformers);
-        stamp_shunts(&mut y, &shunts);
-        y.finish()
-    };
+    let ybus = admittance_matrix(buses.len(), &lines, &transformers, &shunts);
     let sensitivity = AcSensitivity::new(&buses, &ybus, &lines, &transformers)
         .ok_or("the Jacobian is singular at the solved point")?;
 
@@ -2875,10 +2873,8 @@ fn run_solve(a: &args::SolveArgs) -> Result<(), String> {
                  attribute"
             );
         } else {
-            let mut y =
-                gridoxide::network::build_ybus(net.buses.len(), &net.lines, &net.transformers);
-            gridoxide::network::stamp_shunts(&mut y, &net.shunts);
-            let ybus = y.finish();
+            let ybus =
+                admittance_matrix(net.buses.len(), &net.lines, &net.transformers, &net.shunts);
             let split = gridoxide::dispatch::allocate(
                 &net.machines,
                 &net.nonregulating_q,

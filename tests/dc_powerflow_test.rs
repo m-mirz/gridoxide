@@ -19,7 +19,6 @@ use gridoxide::linear::{
 };
 use gridoxide::network::{build_ybus, stamp_shunts};
 use gridoxide::pgm::{PgmInput, node_id_to_idx, pgm_shunts_1ph, pgm_to_buses_and_branches};
-use gridoxide::run_power_flow_analysis_from_ybus;
 use gridoxide::types::{Bus, BusType, Line, Transformer};
 
 mod common;
@@ -338,10 +337,7 @@ fn solve_ac(input: PgmInput) -> (Vec<Bus>, HashMap<u64, usize>) {
     let (buses, lines, transformers) = pgm_to_buses_and_branches(input, 1e6, 50.0);
     let mut ybus = build_ybus(buses.len(), &lines, &transformers);
     stamp_shunts(&mut ybus, &shunts);
-    (
-        run_power_flow_analysis_from_ybus(buses, ybus).buses,
-        id_to_idx,
-    )
+    (common::solve_ybus(buses, ybus).buses, id_to_idx)
 }
 
 /// How closely DC tracks AC, and — more usefully — *where* it stops doing so.

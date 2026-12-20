@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 
-use gridoxide::PowerFlowOptions;
 use gridoxide::model::{MeasuredAt, Measurement, Model, PowerFlow};
+use gridoxide::powerflow::PowerFlowOptions;
 
 /// Roughly what instruments have: voltage transducers are trusted far more than power meters.
 const SIGMA_V: f64 = 1e-3;

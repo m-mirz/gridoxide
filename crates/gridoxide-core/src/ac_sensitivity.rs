@@ -249,7 +249,7 @@ impl AcSensitivity {
     /// `transformers` must be the same network that solution came from.
     ///
     /// Takes the branch lists rather than a finished `Vec<BranchParams>` for
-    /// the same reason [`crate::run_power_flow`] does: the tap sensitivities
+    /// the same reason [`crate::powerflow::run_power_flow`] does: the tap sensitivities
     /// need each transformer's own `tap`, which `BranchParams` has already
     /// folded into its four admittance entries. Deriving both here also means
     /// a caller cannot pass a branch list that disagrees with the Y-bus.

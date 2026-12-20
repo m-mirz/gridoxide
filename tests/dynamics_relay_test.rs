@@ -76,10 +76,14 @@ fn network() -> DynamicSystem {
             g_shunt: 0.0,
         },
     ];
-    let report = gridoxide::run_power_flow_analysis(gridoxide::json::NetworkData {
+    let report = gridoxide::powerflow::run_power_flow(
         buses,
-        lines: lines.clone(),
-    });
+        gridoxide::powerflow::NetworkView {
+            lines: &lines,
+            ..Default::default()
+        },
+        Default::default(),
+    );
     assert_eq!(
         report.stats.status,
         gridoxide::solver::SolveStatus::Converged

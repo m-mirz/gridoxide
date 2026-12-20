@@ -35,7 +35,7 @@
 //! enough.
 //!
 //! That is a real difference in kind, not an implementation shortcut, and it is
-//! why this module reuses [`crate::run_power_flow`] rather than
+//! why this module reuses [`crate::powerflow::run_power_flow`] rather than
 //! [`continuation`](crate::continuation)'s bordered corrector.
 //!
 //! # What the margin means
@@ -54,8 +54,8 @@
 //! strongest gate here: two independent methods agreeing is worth more than
 //! either agreeing with itself.
 
-use crate::PowerFlowOptions;
-use crate::network::{ShuntAdm, build_ybus, effective_injection, power_injections, stamp_shunts};
+use crate::network::{ShuntAdm, admittance_matrix, effective_injection, power_injections};
+use crate::powerflow::PowerFlowOptions;
 use crate::solver::SolveStatus;
 use crate::types::{Bus, BusType, Line, Transformer};
 
@@ -149,7 +149,7 @@ pub enum QvError {
     },
     /// `v_min >= v_max`, or a non-positive step.
     EmptyRange,
-    MethodUnsupported(crate::PowerFlowMethod),
+    MethodUnsupported(crate::powerflow::PowerFlowMethod),
 }
 
 /// A bus's Q-V curve.
@@ -215,7 +215,7 @@ pub fn qv_curve(
     if buses[bus].bus_type == BusType::Slack {
         return QvCurve::rejected(bus, QvError::SlackBus(bus));
     }
-    if opts.pf.method != crate::PowerFlowMethod::NewtonRaphson {
+    if opts.pf.method != crate::powerflow::PowerFlowMethod::NewtonRaphson {
         return QvCurve::rejected(bus, QvError::MethodUnsupported(opts.pf.method));
     }
     // Every case spelled out, so a NaN bound is visibly refused rather than
@@ -225,17 +225,17 @@ pub fn qv_curve(
         return QvCurve::rejected(bus, QvError::EmptyRange);
     }
 
-    let mut y = build_ybus(buses.len(), lines, transformers);
-    stamp_shunts(&mut y, shunts);
-    let ybus = y.finish();
+    let ybus = admittance_matrix(buses.len(), lines, transformers, shunts);
 
     // Where the bus actually sits, for context.
-    let base = crate::run_power_flow(
+    let base = crate::powerflow::run_power_flow(
         buses.to_vec(),
-        lines,
-        transformers,
-        shunts,
-        crate::TapData::none(),
+        crate::powerflow::NetworkView {
+            lines,
+            transformers,
+            shunts,
+            ..Default::default()
+        },
         opts.pf.clone(),
     );
     let base_voltage = if base.stats.status == SolveStatus::Converged {
@@ -264,12 +264,14 @@ pub fn qv_curve(
         trial[bus].q_min = f64::NEG_INFINITY;
         trial[bus].q_max = f64::INFINITY;
 
-        let report = crate::run_power_flow(
+        let report = crate::powerflow::run_power_flow(
             trial,
-            lines,
-            transformers,
-            shunts,
-            crate::TapData::none(),
+            crate::powerflow::NetworkView {
+                lines,
+                transformers,
+                shunts,
+                ..Default::default()
+            },
             opts.pf.clone(),
         );
         if report.stats.status != SolveStatus::Converged {

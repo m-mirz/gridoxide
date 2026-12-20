@@ -864,13 +864,13 @@ fn continuation(
     s_base_va: Option<f64>,
     freq_hz: f64,
 ) -> PyResult<ContinuationCurve> {
-    use crate::PowerFlowOptions;
     use crate::continuation::augmented::Parametrization;
     use crate::continuation::{
         ContinuationOptions, ContinuationStatus, CriticalPointKind, CurveBranch, LoadingDirection,
         QLimitKind, StopCriterion, run_continuation,
     };
     use crate::pgm::pgm_to_buses_and_branches;
+    use crate::powerflow::PowerFlowOptions;
 
     // `None` takes the library default rather than naming it here: the choice
     // is a performance cliff (pseudo-arclength's bordering row is dense, and
@@ -1092,17 +1092,18 @@ impl AcSensitivityModel {
         let (buses, lines, transformers) =
             crate::pgm::pgm_to_buses_and_branches(input, s_base_va, freq_hz);
 
-        let opts = crate::PowerFlowOptions {
+        let opts = crate::powerflow::PowerFlowOptions {
             tol,
             max_iter,
             ..Default::default()
         };
-        let report = crate::run_power_flow(
+        let report = crate::powerflow::run_power_flow(
             buses,
-            &lines,
-            &transformers,
-            &[],
-            crate::TapData::none(),
+            crate::powerflow::NetworkView {
+                lines: &lines,
+                transformers: &transformers,
+                ..Default::default()
+            },
             opts,
         );
         if report.stats.status != SolveStatus::Converged {

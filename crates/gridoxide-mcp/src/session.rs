@@ -10,8 +10,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use gridoxide::PowerFlowReport;
 use gridoxide::load::{self, Format, Network, SolveSettings};
+use gridoxide::powerflow::PowerFlowReport;
 
 pub struct Loaded {
     /// The network as named, relative to the workspace.

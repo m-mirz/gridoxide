@@ -1,7 +1,8 @@
 use gridoxide::network::{build_ybus, linear_initial_guess};
-use gridoxide::run_power_flow_analysis_from_ybus;
 use gridoxide::solver::{IslandStatus, JacobianBackend, PersistentSolver};
 use gridoxide::types::{Bus, BusType, Line};
+
+mod common;
 
 /// A minimal 2-bus slack+PQ pair, given as its own `(from, to)` bus-index
 /// pair so callers can place it anywhere in a larger multi-island fixture.
@@ -77,7 +78,7 @@ fn slack_bus(idx: usize) -> Bus {
 
 /// Two independent, well-formed slack+PQ islands solved in one shared call.
 /// Cross-checks against each island solved entirely on its own (a separate
-/// `run_power_flow_analysis_from_ybus` call, single component) to prove the
+/// `common::solve_ybus` call, single component) to prove the
 /// shared multi-island solve reaches the *same* numeric answer, not just
 /// "some" plausible one — the mathematical claim this whole feature rests
 /// on (disconnected components have no Jacobian coupling, so one combined
@@ -86,21 +87,19 @@ fn slack_bus(idx: usize) -> Bus {
 #[test]
 fn two_well_formed_islands_match_independent_single_island_solves() {
     let (a, line_a) = slack_pq_pair(0, 1, -0.1, -0.05);
-    let a_alone =
-        run_power_flow_analysis_from_ybus(a.clone(), build_ybus(2, &[line_a.clone()], &[]));
+    let a_alone = common::solve_ybus(a.clone(), build_ybus(2, &[line_a.clone()], &[]));
     assert_eq!(a_alone.islands.len(), 1);
     assert_eq!(a_alone.islands[0].status, IslandStatus::Converged);
 
     let (b, line_b) = slack_pq_pair(0, 1, -0.2, -0.02);
-    let b_alone =
-        run_power_flow_analysis_from_ybus(b.clone(), build_ybus(2, &[line_b.clone()], &[]));
+    let b_alone = common::solve_ybus(b.clone(), build_ybus(2, &[line_b.clone()], &[]));
     assert_eq!(b_alone.islands.len(), 1);
     assert_eq!(b_alone.islands[0].status, IslandStatus::Converged);
 
     let (mut buses, line_a2) = slack_pq_pair(0, 1, -0.1, -0.05);
     let (buses_b, line_b2) = slack_pq_pair(2, 3, -0.2, -0.02);
     buses.extend(buses_b);
-    let report = run_power_flow_analysis_from_ybus(buses, build_ybus(4, &[line_a2, line_b2], &[]));
+    let report = common::solve_ybus(buses, build_ybus(4, &[line_a2, line_b2], &[]));
 
     assert_eq!(report.islands.len(), 2);
     assert!(
@@ -136,7 +135,7 @@ fn no_slack_island_reports_placeholder_without_poisoning_the_other_island() {
         g_shunt: 0.0,
     };
 
-    let report = run_power_flow_analysis_from_ybus(buses, build_ybus(4, &[line_a, line_b], &[]));
+    let report = common::solve_ybus(buses, build_ybus(4, &[line_a, line_b], &[]));
     assert_eq!(report.islands.len(), 2);
 
     assert_eq!(report.islands[0].bus_indices, vec![0, 1]);
@@ -179,7 +178,7 @@ fn ambiguous_island_does_not_poison_a_well_formed_island_either() {
     buses.extend(well_formed);
     let all_lines = [lines, vec![line_c]].concat();
 
-    let report = run_power_flow_analysis_from_ybus(buses, build_ybus(5, &all_lines, &[]));
+    let report = common::solve_ybus(buses, build_ybus(5, &all_lines, &[]));
     assert_eq!(report.islands.len(), 2);
 
     assert_eq!(report.islands[0].bus_indices, vec![0, 1, 2]);
@@ -235,7 +234,7 @@ fn three_islands_at_once_report_all_three_statuses_in_ascending_bus_order() {
     };
 
     let lines = vec![line_a, line_b, line_c1, line_c2];
-    let report = run_power_flow_analysis_from_ybus(buses, build_ybus(7, &lines, &[]));
+    let report = common::solve_ybus(buses, build_ybus(7, &lines, &[]));
 
     assert_eq!(report.islands.len(), 3);
     assert_eq!(report.islands[0].bus_indices, vec![0, 1]);
@@ -255,7 +254,7 @@ fn three_islands_at_once_report_all_three_statuses_in_ascending_bus_order() {
 /// and correctly reported `Converged` even though the hard island alone
 /// drags the whole shared solve to `MaxIterationsReached`. Uses
 /// `PersistentSolver::solve` directly rather than
-/// `run_power_flow_analysis_from_ybus`, since the latter's `tol`/`max_iter`
+/// `common::solve_ybus`, since the latter's `tol`/`max_iter`
 /// aren't caller-configurable.
 #[test]
 fn easy_island_converges_independently_of_a_hard_one_under_a_custom_max_iter() {

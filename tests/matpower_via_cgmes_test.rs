@@ -16,7 +16,10 @@ use std::path::{Path, PathBuf};
 use gridoxide::cgmes::{CgmesTopologyMode, CimDataset, load_profiles, model::to_model};
 use gridoxide::model::{Model, PowerFlow};
 use gridoxide::types::BusType;
-use gridoxide::{PowerFlowInit, PowerFlowOptions, matpower};
+use gridoxide::{
+    matpower,
+    powerflow::{PowerFlowInit, PowerFlowOptions},
+};
 
 /// Per bus, on |V| in per-unit and on the angle from the reference in radians. The two paths
 /// agree to 3e-12 on every case; this leaves room for the larger cases' rounding.

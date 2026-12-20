@@ -254,7 +254,7 @@ pub struct TapStep {
 }
 
 /// What a tap changer moves to hold. Its position stays where it is unless an analysis is asked to
-/// move it: see [`PowerFlowOptions::control_taps`](crate::PowerFlowOptions::control_taps).
+/// move it: see [`PowerFlowOptions::control_taps`](crate::powerflow::PowerFlowOptions::control_taps).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "holds", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TapControl {

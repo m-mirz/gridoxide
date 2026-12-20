@@ -15,7 +15,6 @@ use gridoxide::network::{
     ShuntAdm, build_ybus, build_ybus_with_outages, stamp_shunts, structural_component_count,
 };
 use gridoxide::pgm::{node_id_to_idx, pgm_shunts_1ph, pgm_to_buses_and_branches};
-use gridoxide::run_power_flow_analysis_from_ybus;
 use gridoxide::solver::{IslandStatus, JacobianBackend, SolveStatus};
 use gridoxide::types::{Bus, Line, Transformer};
 
@@ -59,7 +58,7 @@ fn direct_solve(
         .collect();
     let mut ybus = build_ybus(buses.len(), &keep_lines, &keep_transformers);
     stamp_shunts(&mut ybus, shunts);
-    run_power_flow_analysis_from_ybus(buses.to_vec(), ybus).buses
+    common::solve_ybus(buses.to_vec(), ybus).buses
 }
 
 /// **The oracle.** Every single-branch contingency must reproduce a direct
@@ -106,7 +105,7 @@ fn contingencies_match_a_direct_solve_of_the_outaged_network() {
                     build_ybus(buses.len(), &keep_lines, &keep_transformers)
                 };
                 stamp_shunts(&mut ybus, &shunts);
-                let report = run_power_flow_analysis_from_ybus(buses.clone(), ybus);
+                let report = common::solve_ybus(buses.clone(), ybus);
                 (report.stats.status, report.buses)
             })
             .collect();

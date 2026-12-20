@@ -12,7 +12,7 @@ fn data_dir(rel: &str) -> PathBuf {
         .join(rel)
 }
 
-/// Mirrors `run_power_flow_analysis_from_ybus`, but runs the experimental
+/// Mirrors `common::solve_ybus`, but runs the experimental
 /// `JacobianBackend::Klu` path instead of the default `Scalar` one — the
 /// linear initial guess is backend-agnostic (touches only the Y-bus, never
 /// the Jacobian) so it's reused unchanged.

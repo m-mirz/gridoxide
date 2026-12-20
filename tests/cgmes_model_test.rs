@@ -3,11 +3,11 @@
 
 use std::path::PathBuf;
 
-use gridoxide::PowerFlowOptions;
 use gridoxide::cgmes::CgmesTopologyMode::{self, BusBranchFromTp, NodeBreakerFromEq};
 use gridoxide::cgmes::CimDataset;
 use gridoxide::cgmes::model::to_model;
 use gridoxide::model::{ConverterControl, Model};
+use gridoxide::powerflow::PowerFlowOptions;
 use num_complex::Complex;
 
 mod cgmes_common;

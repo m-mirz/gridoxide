@@ -67,10 +67,14 @@ fn smib() -> (DynamicSystem, Analytic) {
         g_shunt: 0.0,
     }];
 
-    let report = gridoxide::run_power_flow_analysis(gridoxide::json::NetworkData {
+    let report = gridoxide::powerflow::run_power_flow(
         buses,
-        lines: lines.clone(),
-    });
+        gridoxide::powerflow::NetworkView {
+            lines: &lines,
+            ..Default::default()
+        },
+        Default::default(),
+    );
     let buses = report.buses;
     let ybus = build_ybus(buses.len(), &lines, &[]).finish();
     let (p_calc, q_calc) = power_injections(&buses, &ybus);
@@ -473,10 +477,14 @@ fn a_switched_off_island_is_reported() {
             g_shunt: 0.0,
         },
     ];
-    let report = gridoxide::run_power_flow_analysis(gridoxide::json::NetworkData {
+    let report = gridoxide::powerflow::run_power_flow(
         buses,
-        lines: lines.clone(),
-    });
+        gridoxide::powerflow::NetworkView {
+            lines: &lines,
+            ..Default::default()
+        },
+        Default::default(),
+    );
     assert_eq!(
         report.stats.status,
         gridoxide::solver::SolveStatus::Converged

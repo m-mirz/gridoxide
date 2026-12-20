@@ -8,9 +8,9 @@
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
-use gridoxide::PowerFlowOptions;
 use gridoxide::iidm;
 use gridoxide::model::{Model, TapChanger, TapControl, TemporaryLimit};
+use gridoxide::powerflow::PowerFlowOptions;
 use gridoxide::types::Bus;
 
 mod openrao;

@@ -22,10 +22,10 @@ use gridoxide::network::{
     ShuntAdm, YBusSparse, build_ybus, effective_injection, linear_initial_guess, power_injections,
     stamp_shunts,
 };
+use gridoxide::powerflow::{NetworkView, PowerFlowInit, PowerFlowOptions, run_power_flow};
 use gridoxide::solver::JacobianBackend;
 use gridoxide::sparse_klu::KluRealSystem;
 use gridoxide::types::{Bus, BusType, Line, Transformer};
-use gridoxide::{PowerFlowInit, PowerFlowOptions, TapData, run_power_flow};
 
 struct Network {
     name: String,
@@ -205,10 +205,12 @@ fn main() {
             for init in [PowerFlowInit::LinearImpedance, PowerFlowInit::Flat] {
                 let report = run_power_flow(
                     net.buses.clone(),
-                    &net.lines,
-                    &net.transformers,
-                    &net.shunts,
-                    TapData::none(),
+                    NetworkView {
+                        lines: &net.lines,
+                        transformers: &net.transformers,
+                        shunts: &net.shunts,
+                        ..Default::default()
+                    },
                     PowerFlowOptions {
                         backend,
                         init,
