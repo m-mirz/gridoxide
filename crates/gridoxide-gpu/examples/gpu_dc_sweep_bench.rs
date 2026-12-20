@@ -14,8 +14,8 @@
 
 use std::time::Instant;
 
-use gridoxide::linear::{DcBatchSolver, DcOptions};
-use gridoxide::scenario::{BusOverride, Scenario};
+use gridoxide::powerflow::linear::{DcBatchSolver, DcOptions};
+use gridoxide::powerflow::scenario::{BusOverride, Scenario};
 use gridoxide_gpu::GpuDcSolver;
 
 /// The median of three, after one untimed run; each run's result is dropped

@@ -5,11 +5,11 @@ use std::path::Path;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use gridoxide::network::Bus;
 use gridoxide::network::{YBus, linear_initial_guess};
 use gridoxide::pgm::{PgmBatchOutput, PgmInput, PgmNodeAsymOutput, PgmNodeOutput, PgmOutput};
+use gridoxide::powerflow::solver::PersistentSolver;
 use gridoxide::powerflow::{PowerFlowOptions, PowerFlowReport};
-use gridoxide::solver::PersistentSolver;
-use gridoxide::types::Bus;
 
 /// The power flow on an admittance matrix made by the test, as of three phases.
 #[allow(dead_code)]

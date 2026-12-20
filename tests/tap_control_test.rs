@@ -16,11 +16,11 @@
 //!    weaker evidence than it looks.
 
 use gridoxide::model::{Model, PowerFlow, TapControl, TapResult};
-use gridoxide::outerloop::{ControllerOutcome, RegulationMode, TapRegulation};
+use gridoxide::network::{Bus, BusType, Line, TapChanger, Transformer};
 use gridoxide::powerflow::PowerFlowOptions;
+use gridoxide::powerflow::outerloop::{ControllerOutcome, RegulationMode, TapRegulation};
+use gridoxide::powerflow::solver::SolveStatus;
 use gridoxide::powerflow::{NetworkView, PowerFlowReport, run_power_flow};
-use gridoxide::solver::SolveStatus;
-use gridoxide::types::{Bus, BusType, Line, TapChanger, Transformer};
 
 use num_complex::Complex;
 

@@ -10,13 +10,13 @@
 
 use std::path::PathBuf;
 
-use gridoxide::batch::{BatchError, BatchSolver, BusOverride, Scenario};
+use gridoxide::network::{Bus, Line, Transformer};
 use gridoxide::network::{
     ShuntAdm, build_ybus, build_ybus_with_outages, stamp_shunts, structural_component_count,
 };
 use gridoxide::pgm::{node_id_to_idx, pgm_shunts_1ph, pgm_to_buses_and_branches};
-use gridoxide::solver::{IslandStatus, JacobianBackend, SolveStatus};
-use gridoxide::types::{Bus, Line, Transformer};
+use gridoxide::powerflow::batch::{BatchError, BatchSolver, BusOverride, Scenario};
+use gridoxide::powerflow::solver::{IslandStatus, JacobianBackend, SolveStatus};
 
 mod common;
 
@@ -217,9 +217,9 @@ fn a_severing_contingency_reports_an_unreferenced_island() {
         g_shunt: 0.0,
     };
     let buses = vec![
-        mk(0, gridoxide::types::BusType::Slack, 0.0),
-        mk(1, gridoxide::types::BusType::PQ, -0.2),
-        mk(2, gridoxide::types::BusType::PQ, -0.1),
+        mk(0, gridoxide::network::BusType::Slack, 0.0),
+        mk(1, gridoxide::network::BusType::PQ, -0.2),
+        mk(2, gridoxide::network::BusType::PQ, -0.1),
     ];
     let lines = vec![line(0, 1), line(1, 2)];
 

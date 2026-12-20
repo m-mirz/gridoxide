@@ -58,8 +58,8 @@
 
 use num_complex::Complex;
 
+use crate::network::{Bus, Line, Transformer};
 use crate::network::{ShuntAdm, build_ybus, power_injections, stamp_shunts};
-use crate::types::{Bus, Line, Transformer};
 
 use super::DynamicSystem;
 use super::dae::{DaeLayout, DaePattern, residual};

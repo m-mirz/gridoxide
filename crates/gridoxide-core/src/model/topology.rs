@@ -6,8 +6,10 @@ use std::collections::HashSet;
 use num_complex::Complex;
 
 use super::{Ends, Model, ModelError, Node, Table, TapChanger, Winding};
-use crate::topology::{UnionFind, ZERO_IMPEDANCE_THRESHOLD, clamp_branch_impedance, merge_groups};
-use crate::types;
+use crate::network;
+use crate::network::topology::{
+    UnionFind, ZERO_IMPEDANCE_THRESHOLD, clamp_branch_impedance, merge_groups,
+};
 
 /// The buses of a model: its nodes in service, joined by its closed switches.
 #[derive(Clone, Debug)]
@@ -230,7 +232,7 @@ pub(super) struct Leg {
     /// Between each end's neutral and earth, on the base of that end.
     pub neutral: [Complex<f64>; 2],
     /// What each position of the tap changer does to the leg, where that is asked for.
-    pub changer: Option<types::TapChanger>,
+    pub changer: Option<network::TapChanger>,
 }
 
 pub(super) struct Branches {
@@ -512,12 +514,12 @@ fn positions(
     changer: &TapChanger,
     rated_kv: f64,
     at: impl Fn(Tapped) -> (Complex<f64>, Complex<f64>),
-) -> Result<types::TapChanger, ModelError> {
+) -> Result<network::TapChanger, ModelError> {
     let (low, high) = changer.range();
     let (series, steps) = (low..=high)
         .map(|position| Ok(at(winding_at(kind, id, changer, position, rated_kv)?)))
         .collect::<Result<(Vec<_>, Vec<_>), ModelError>>()?;
-    Ok(types::TapChanger {
+    Ok(network::TapChanger {
         low,
         position: changer.position.clamp(low, high),
         neutral: changer.neutral,

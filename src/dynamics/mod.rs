@@ -3,7 +3,7 @@
 //!
 //! Everything else in this crate answers a question about one *instant* — a
 //! power flow, a short circuit, a state estimate, an optimum — or, with
-//! [`continuation`](crate::continuation), about a curve of instants indexed by
+//! [`continuation`](crate::analysis::continuation), about a curve of instants indexed by
 //! loading. None of them can say whether the machines stay in step after a
 //! fault, how far the voltage dips, or how fast it recovers. That is a
 //! trajectory, and it needs a differential-algebraic system rather than an
@@ -71,11 +71,11 @@ pub mod watch;
 
 use num_complex::Complex;
 
+use crate::network::{Line, Transformer};
 use crate::network::{
     ShuntAdm, YBusSparse, build_ybus_with_outages, connected_components, stamp_shunts,
 };
-use crate::solver::JacobianBackend;
-use crate::types::{Line, Transformer};
+use crate::powerflow::solver::JacobianBackend;
 
 use dae::DaePattern;
 use models::DynamicModel;

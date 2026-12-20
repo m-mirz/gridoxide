@@ -44,8 +44,8 @@
 
 use num_complex::Complex;
 
-use crate::measurement::{AngleFrame, Measurement, MeasurementKind, Target};
-use crate::types::Bus;
+use crate::network::Bus;
+use crate::se::measurement::{AngleFrame, Measurement, MeasurementKind, Target};
 use gridoxide_sparse::sparse::ComplexSparseSystem;
 
 use super::SeNetwork;
@@ -468,7 +468,7 @@ pub fn estimate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::branch_flow::Terminal;
+    use crate::network::branch_flow::Terminal;
     use crate::se::measurement_functions;
     use crate::se::nr::flat_start;
 

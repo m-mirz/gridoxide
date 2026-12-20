@@ -16,7 +16,7 @@
 //! **1. Panics must not cross it.** A `panic!` unwinding out of an
 //! `extern "C"` function aborts the process — it would take the host C++
 //! program down with it, from inside a library it merely linked. That is not
-//! hypothetical: [`DistributedSlack`](crate::outerloop::DistributedSlack) asserts on a
+//! hypothetical: [`DistributedSlack`](crate::powerflow::outerloop::DistributedSlack) asserts on a
 //! wrong-length participation vector, `YBus::finish` expects its triplets to
 //! be well formed, and the PGM conversion unwraps in places. Every exported
 //! function therefore runs its body inside [`catch_unwind`], turning an abort
@@ -30,7 +30,7 @@
 //! apply here", so [`Status::NoAnswer`] is its own code.
 //!
 //! **3. Thread affinity, stated rather than enforced.** A handle owns a
-//! [`PersistentSolver`](crate::solver::PersistentSolver), and under the `klu`
+//! [`PersistentSolver`](crate::powerflow::solver::PersistentSolver), and under the `klu`
 //! or `pardiso` features that holds raw pointers into SuiteSparse or MKL state
 //! that is not safe for concurrent use. PyO3 encodes this as
 //! `#[pyclass(unsendable)]`; C has no equivalent, so the header says it and
@@ -230,14 +230,16 @@ pub enum GridoxideIslandStatus {
     AmbiguousReferenceBus = 4,
 }
 
-/// Maps an [`IslandStatus`](crate::solver::IslandStatus) onto the ABI's own
+/// Maps an [`IslandStatus`](crate::powerflow::solver::IslandStatus) onto the ABI's own
 /// enum.
 ///
 /// Written out rather than derived from the Rust enum's discriminant, so that
 /// reordering that enum — a change with no other consequence — cannot silently
 /// renumber a value a compiled C++ binary is comparing against.
-pub(crate) fn island_status_code(status: crate::solver::IslandStatus) -> GridoxideIslandStatus {
-    use crate::solver::IslandStatus::*;
+pub(crate) fn island_status_code(
+    status: crate::powerflow::solver::IslandStatus,
+) -> GridoxideIslandStatus {
+    use crate::powerflow::solver::IslandStatus::*;
     match status {
         Converged => GridoxideIslandStatus::Converged,
         MaxIterationsReached => GridoxideIslandStatus::MaxIterationsReached,

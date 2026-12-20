@@ -21,19 +21,19 @@
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
-#[cfg(feature = "gpu")]
-use crate::batch::{BatchSolver, BatchStart};
-use crate::batch::{BusOverride, Scenario};
-use crate::linear::DcApproximation;
-#[cfg(feature = "gpu")]
-use crate::linear::DcIslandStatus;
 use crate::network::build_ybus;
+#[cfg(feature = "gpu")]
+use crate::network::{Bus, Line, Transformer};
 #[cfg(feature = "gpu")]
 use crate::network::{ShuntAdm, linear_initial_guess};
 use crate::pgm::PgmInput;
-use crate::solver::{JacobianBackend, SolveStatus};
 #[cfg(feature = "gpu")]
-use crate::types::{Bus, Line, Transformer};
+use crate::powerflow::batch::{BatchSolver, BatchStart};
+use crate::powerflow::batch::{BusOverride, Scenario};
+use crate::powerflow::linear::DcApproximation;
+#[cfg(feature = "gpu")]
+use crate::powerflow::linear::DcIslandStatus;
+use crate::powerflow::solver::{JacobianBackend, SolveStatus};
 
 mod compiled;
 mod estimation;
@@ -312,8 +312,8 @@ impl DynamicsResult {
 }
 
 #[cfg(feature = "dynamics")]
-fn dynamics_backend(name: Option<&str>) -> PyResult<crate::solver::JacobianBackend> {
-    use crate::solver::JacobianBackend;
+fn dynamics_backend(name: Option<&str>) -> PyResult<crate::powerflow::solver::JacobianBackend> {
+    use crate::powerflow::solver::JacobianBackend;
     match name {
         None | Some("scalar") => Ok(JacobianBackend::Scalar),
         Some("klu_native") => Ok(JacobianBackend::KluNative),
@@ -864,8 +864,8 @@ fn continuation(
     s_base_va: Option<f64>,
     freq_hz: f64,
 ) -> PyResult<ContinuationCurve> {
-    use crate::continuation::augmented::Parametrization;
-    use crate::continuation::{
+    use crate::analysis::continuation::augmented::Parametrization;
+    use crate::analysis::continuation::{
         ContinuationOptions, ContinuationStatus, CriticalPointKind, CurveBranch, LoadingDirection,
         QLimitKind, StopCriterion, run_continuation,
     };
@@ -1060,15 +1060,15 @@ struct SensitivityRow {
 /// ```
 #[pyclass(unsendable)]
 struct AcSensitivityModel {
-    inner: crate::ac_sensitivity::AcSensitivity,
+    inner: crate::analysis::ac_sensitivity::AcSensitivity,
     n_buses: usize,
     n_branches: usize,
 }
 
-fn parse_terminal(name: &str) -> PyResult<crate::branch_flow::Terminal> {
+fn parse_terminal(name: &str) -> PyResult<crate::network::branch_flow::Terminal> {
     match name {
-        "from" => Ok(crate::branch_flow::Terminal::From),
-        "to" => Ok(crate::branch_flow::Terminal::To),
+        "from" => Ok(crate::network::branch_flow::Terminal::From),
+        "to" => Ok(crate::network::branch_flow::Terminal::To),
         other => Err(PyValueError::new_err(format!(
             "terminal must be \"from\" or \"to\", got {other:?}"
         ))),
@@ -1117,11 +1117,13 @@ impl AcSensitivityModel {
         let ybus = build_ybus(report.buses.len(), &lines, &transformers).finish();
         let n_buses = report.buses.len();
         let n_branches = lines.len() + transformers.len();
-        let inner =
-            crate::ac_sensitivity::AcSensitivity::new(&report.buses, &ybus, &lines, &transformers)
-                .ok_or_else(|| {
-                    PyRuntimeError::new_err("the Jacobian is singular at the solved point")
-                })?;
+        let inner = crate::analysis::ac_sensitivity::AcSensitivity::new(
+            &report.buses,
+            &ybus,
+            &lines,
+            &transformers,
+        )
+        .ok_or_else(|| PyRuntimeError::new_err("the Jacobian is singular at the solved point"))?;
         Ok(Self {
             inner,
             n_buses,
@@ -1158,7 +1160,7 @@ impl AcSensitivityModel {
         phase_shift: Option<usize>,
         terminal: &str,
     ) -> PyResult<SensitivityColumn> {
-        use crate::ac_sensitivity::Variable;
+        use crate::analysis::ac_sensitivity::Variable;
         let chosen: Vec<Variable> = [
             active_injection.map(Variable::ActiveInjection),
             reactive_injection.map(Variable::ReactiveInjection),
@@ -1205,7 +1207,7 @@ impl AcSensitivityModel {
         quantity: &str,
         terminal: &str,
     ) -> PyResult<SensitivityRow> {
-        use crate::ac_sensitivity::Function;
+        use crate::analysis::ac_sensitivity::Function;
         let function = match (branch, bus) {
             (Some(branch), None) => {
                 let terminal = parse_terminal(terminal)?;
@@ -2254,7 +2256,7 @@ struct GpuDcSolver {
     shunt_load: Vec<f64>,
     n_branches: usize,
     /// What `set_scenarios` stored, for `solve_sweep()`.
-    stored_scenarios: Vec<crate::scenario::Scenario>,
+    stored_scenarios: Vec<crate::powerflow::scenario::Scenario>,
 }
 
 /// The buses of `model`'s DC solve, and per bus the shunt conductance they
@@ -2266,7 +2268,7 @@ fn dc_buses(model: &compiled::CompiledModel) -> (Vec<Bus>, Vec<f64>) {
     for s in &model.network.shunts {
         shunt_load[s.at] += s.y.re;
     }
-    crate::linear::shunts_as_load(&mut buses, &model.network.shunts);
+    crate::powerflow::linear::shunts_as_load(&mut buses, &model.network.shunts);
     (buses, shunt_load)
 }
 

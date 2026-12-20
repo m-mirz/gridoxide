@@ -39,9 +39,11 @@ use std::env;
 use std::fs;
 use std::time::Instant;
 
-use gridoxide::batch::{Scenario, uniform_load_scaling};
-use gridoxide::linear::{DcBatchSolver, DcOptions, DcSensitivity, dc_branches, dc_power_flow};
 use gridoxide::pgm::pgm_to_buses_and_branches;
+use gridoxide::powerflow::batch::{Scenario, uniform_load_scaling};
+use gridoxide::powerflow::linear::{
+    DcBatchSolver, DcOptions, DcSensitivity, dc_branches, dc_power_flow,
+};
 
 fn main() {
     let mut args = env::args().skip(1);

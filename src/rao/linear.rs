@@ -73,11 +73,11 @@
 //! counter trade has no network sensitivity at all, which is why the reference
 //! leaves it out of its LP too.
 
-use crate::linear::DcOptions;
-use crate::linear::btheta::{DcBranch, dc_branches, dc_power_flow};
-use crate::linear::sensitivity::DcSensitivity;
+use crate::network::Transformer;
 use crate::opf::{LinearProgram, OpfError, OptStatus, Solver};
-use crate::types::Transformer;
+use crate::powerflow::linear::DcOptions;
+use crate::powerflow::linear::btheta::{DcBranch, dc_branches, dc_power_flow};
+use crate::powerflow::linear::sensitivity::DcSensitivity;
 
 use super::crac::{Crac, RangeActionKind, State};
 use super::evaluate::{FlowModel, Network, Resolution};
@@ -426,7 +426,7 @@ fn evaluate_in(
 /// Tap *indices* are shared either way, so what gets reported is unaffected.
 pub fn tap_table(
     declared: &[(i32, f64)],
-    tap_changers: &[Option<crate::types::TapChanger>],
+    tap_changers: &[Option<crate::network::TapChanger>],
     branch: usize,
     lines: usize,
 ) -> Vec<(i32, f64)> {
@@ -671,7 +671,7 @@ pub fn optimize(
     // pays one comparison. A CRAC large enough for this to matter would need
     // the MIP, and `TapModel::Discrete` is where that belongs.
     let usable = usable_range_actions(crac, perimeter, options);
-    let mut best: Option<(LinearResult, Vec<crate::types::Bus>, Vec<Transformer>)> = None;
+    let mut best: Option<(LinearResult, Vec<crate::network::Bus>, Vec<Transformer>)> = None;
     for subset in admissible_subsets(crac, &usable, &options.limits) {
         network.buses.clone_from(&before.0);
         network.transformers.clone_from(&before.1);
@@ -1200,8 +1200,8 @@ pub struct NetworkMut<'a> {
     /// Without that an injection range action can be optimized and then never
     /// take effect — the measurement sees an unchanged network, finds no
     /// improvement, and the action is silently dropped from every answer.
-    pub buses: &'a mut Vec<crate::types::Bus>,
-    pub lines: &'a [crate::types::Line],
+    pub buses: &'a mut Vec<crate::network::Bus>,
+    pub lines: &'a [crate::network::Line],
     pub transformers: &'a mut Vec<Transformer>,
     pub branch_ids: &'a [String],
     pub bus_ids: &'a [String],
@@ -1212,7 +1212,7 @@ pub struct NetworkMut<'a> {
     pub shunts: &'a [crate::network::ShuntAdm],
     /// Per-bus generation; see [`Network::generation`].
     pub generation: &'a [f64],
-    pub tap_changers: &'a [Option<crate::types::TapChanger>],
+    pub tap_changers: &'a [Option<crate::network::TapChanger>],
     /// Switches among the branches; see [`Network::switches`].
     pub switches: &'a [usize],
     pub base_mva: f64,
@@ -1725,7 +1725,7 @@ fn perimeter_cnecs(
 /// A key of zero contributes nothing and is skipped: it names an element the
 /// action does not move.
 fn injection_origin(
-    buses: &[crate::types::Bus],
+    buses: &[crate::network::Bus],
     base_mva: f64,
     keys: &[(usize, f64)],
 ) -> Option<f64> {
@@ -2368,11 +2368,11 @@ impl SensitivityPoints {
             let mut lines = network.lines.to_vec();
             let mut transformers = network.transformers.clone();
             let cut = |branch: usize,
-                       lines: &mut Vec<crate::types::Line>,
+                       lines: &mut Vec<crate::network::Line>,
                        transformers: &mut Vec<Transformer>| {
                 if branch < lines.len() {
-                    lines[branch].r = crate::topology::reduction::OPEN_BRANCH_Z;
-                    lines[branch].x = crate::topology::reduction::OPEN_BRANCH_Z;
+                    lines[branch].r = crate::network::topology::OPEN_BRANCH_Z;
+                    lines[branch].x = crate::network::topology::OPEN_BRANCH_Z;
                     lines[branch].b_shunt = 0.0;
                     lines[branch].g_shunt = 0.0;
                 } else if let Some(t) = transformers.get_mut(branch - lines.len()) {

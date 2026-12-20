@@ -36,14 +36,14 @@
 
 use std::collections::BTreeMap;
 
-use gridoxide_core::jacobian::JacobianPattern;
+use gridoxide_core::network::{Bus, BusType, Line, Transformer};
 use gridoxide_core::network::{
     ShuntAdm, YBusSparse, branch_stamp, build_ybus_with_outages, effective_injection,
     power_injections, stamp_shunts, structural_component_count,
 };
-use gridoxide_core::scenario::Scenario;
-use gridoxide_core::solver::{JacobianBackend, PersistentSolver, SolveStatus};
-use gridoxide_core::types::{Bus, BusType, Line, Transformer};
+use gridoxide_core::powerflow::jacobian::JacobianPattern;
+use gridoxide_core::powerflow::scenario::Scenario;
+use gridoxide_core::powerflow::solver::{JacobianBackend, PersistentSolver, SolveStatus};
 use num_complex::Complex;
 
 use crate::uniform::{CsrPattern, LinearCounts, LinearError, UniformBatch};

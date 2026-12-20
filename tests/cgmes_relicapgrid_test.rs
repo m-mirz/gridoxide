@@ -14,9 +14,9 @@ use gridoxide::model::{
     BranchEnd, ConverterControl, Curative, EndFlow, ImbalanceSharing, Model, SecurityAnalysis,
     SecurityOptions, Table, Violation,
 };
+use gridoxide::network::BusType;
 use gridoxide::network::{build_ybus, connected_components};
 use gridoxide::powerflow::PowerFlowOptions;
-use gridoxide::types::BusType;
 
 mod cgmes_common;
 

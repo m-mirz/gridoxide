@@ -13,15 +13,15 @@
 //! against an independently-constructed slow one, as `ac_contingency_test`'s
 //! `direct_solve` does.
 
-use gridoxide::continuation::augmented::Parametrization;
-use gridoxide::continuation::{
+use gridoxide::analysis::continuation::augmented::Parametrization;
+use gridoxide::analysis::continuation::{
     ContinuationError, ContinuationOptions, ContinuationStatus, CriticalPointKind, CurveBranch,
     LoadingDirection, StopCriterion, run_continuation,
 };
+use gridoxide::network::{Bus, BusType, Line};
 use gridoxide::network::{build_ybus, effective_injection, power_injections};
 use gridoxide::powerflow::PowerFlowOptions;
-use gridoxide::solver::JacobianBackend;
-use gridoxide::types::{Bus, BusType, Line};
+use gridoxide::powerflow::solver::JacobianBackend;
 
 use crate::pglib;
 
@@ -235,12 +235,12 @@ fn newton_converges_below_the_nose_and_fails_above() {
 
     assert_eq!(
         solve_at(lambda_max * 0.999),
-        gridoxide::solver::SolveStatus::Converged,
+        gridoxide::powerflow::solver::SolveStatus::Converged,
         "just below the nose there is a solution and Newton should find it"
     );
     assert_ne!(
         solve_at(lambda_max * 1.01),
-        gridoxide::solver::SolveStatus::Converged,
+        gridoxide::powerflow::solver::SolveStatus::Converged,
         "past the nose there is no solution at all, so nothing should converge"
     );
 }
@@ -412,9 +412,9 @@ fn a_degenerate_direction_is_refused() {
 #[test]
 fn zip_loads_are_refused_unless_explicitly_allowed() {
     let (mut buses, lines) = two_bus(0.02, 0.08, -0.8, -0.25);
-    buses[1].zip_terms.push(gridoxide::types::ZipTerm {
+    buses[1].zip_terms.push(gridoxide::network::ZipTerm {
         s_const: num_complex::Complex::new(-0.1, -0.02),
-        kind: gridoxide::types::ZipKind::ConstImpedance,
+        kind: gridoxide::network::ZipKind::ConstImpedance,
     });
     let direction = LoadingDirection::scale_loads(&buses);
 
@@ -450,8 +450,8 @@ fn zip_loads_are_refused_unless_explicitly_allowed() {
 /// verified is the collapse mode.
 #[test]
 fn the_tangent_at_the_nose_is_the_jacobians_null_vector() {
-    use gridoxide::jacobian::JacobianPattern;
     use gridoxide::network::power_injections;
+    use gridoxide::powerflow::jacobian::JacobianPattern;
 
     let (buses, lines) = two_bus(0.02, 0.08, -0.8, -0.25);
     let direction = LoadingDirection::scale_loads(&buses);
@@ -746,7 +746,7 @@ fn ieee_fixtures_have_a_recorded_nose() {
 /// of deferring to this one.
 #[test]
 fn the_default_parametrization_has_a_sparse_border_row() {
-    use gridoxide::continuation::augmented::{Parametrization, border_columns};
+    use gridoxide::analysis::continuation::augmented::{Parametrization, border_columns};
 
     let n = 500;
     let cols = border_columns(Parametrization::default(), 17, n);

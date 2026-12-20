@@ -22,8 +22,8 @@ use gridoxide::dynamics::{
     settle,
 };
 use gridoxide::model::dynamics::{GenClsParams, GenTransientParams};
+use gridoxide::network::{Bus, BusType, Line};
 use gridoxide::network::{build_ybus, power_injections};
-use gridoxide::types::{Bus, BusType, Line};
 
 const S_BASE: f64 = 100.0;
 const F_NOM: f64 = 50.0;

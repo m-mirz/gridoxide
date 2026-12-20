@@ -16,16 +16,16 @@
 
 use std::path::{Path, PathBuf};
 
-use gridoxide::jacobian::JacobianPattern;
 use gridoxide::klu_native::KluNativeSystem;
+use gridoxide::network::{Bus, BusType, Line, Transformer};
 use gridoxide::network::{
     ShuntAdm, YBusSparse, build_ybus, effective_injection, linear_initial_guess, power_injections,
     stamp_shunts,
 };
+use gridoxide::powerflow::jacobian::JacobianPattern;
+use gridoxide::powerflow::solver::JacobianBackend;
 use gridoxide::powerflow::{NetworkView, PowerFlowInit, PowerFlowOptions, run_power_flow};
-use gridoxide::solver::JacobianBackend;
 use gridoxide::sparse_klu::KluRealSystem;
-use gridoxide::types::{Bus, BusType, Line, Transformer};
 
 struct Network {
     name: String,

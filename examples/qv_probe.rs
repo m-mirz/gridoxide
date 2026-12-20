@@ -8,11 +8,11 @@
 //! The cases are converted from the `benchmark-grids` submodule by
 //! `tests/data/pglib_opf.py`, the same as the tests do, which needs a Python
 //! with numpy (`python3` unless `PYTHON` names another).
-use gridoxide::continuation::{ContinuationOptions, LoadingDirection, run_continuation};
+use gridoxide::analysis::continuation::{ContinuationOptions, LoadingDirection, run_continuation};
+use gridoxide::analysis::qv::{QvOptions, QvStatus, qv_curve};
+use gridoxide::network::{Bus, BusType};
 use gridoxide::pgm::{PgmInput, pgm_to_buses_and_branches};
 use gridoxide::powerflow::PowerFlowOptions;
-use gridoxide::qv::{QvOptions, QvStatus, qv_curve};
-use gridoxide::types::{Bus, BusType};
 
 /// Converts the pglib cases into a scratch directory and returns it, as
 /// `cpf_probe` does.
@@ -37,8 +37,8 @@ fn convert_pglib() -> std::path::PathBuf {
 /// Every bus's reactive margin, weakest first.
 fn margins(
     buses: &[Bus],
-    lines: &[gridoxide::types::Line],
-    transformers: &[gridoxide::types::Transformer],
+    lines: &[gridoxide::network::Line],
+    transformers: &[gridoxide::network::Transformer],
 ) -> Vec<(f64, usize, f64)> {
     let mut rows = Vec::new();
     for b in 0..buses.len() {

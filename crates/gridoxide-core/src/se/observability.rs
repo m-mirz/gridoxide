@@ -44,7 +44,7 @@
 //! largest pivot, and faer's own rank is an upper bound on the result.
 //!
 //! The alternative — reading zero pivots out of the LU that
-//! [`crate::solver::LinearSolver`] already computes — was the first choice,
+//! [`crate::powerflow::solver::LinearSolver`] already computes — was the first choice,
 //! but none of the five backends expose their pivots (`faer`'s
 //! `ColPivQr` has no rank accessor, and `klu_native::factor` returns only
 //! `Option<Numeric>`). Widening the trait would force all five to implement
@@ -70,8 +70,8 @@ use faer::dyn_stack::{MemBuffer, MemStack};
 use faer::linalg::cholesky::llt_pivoting::factor::{cholesky_in_place, cholesky_in_place_scratch};
 use faer::{Mat, Par};
 
-use crate::measurement::Measurement;
-use crate::types::Bus;
+use crate::network::Bus;
+use crate::se::measurement::Measurement;
 
 use super::SeNetwork;
 use super::constraints::Constraints;
@@ -294,15 +294,15 @@ pub fn analyze(
     let has_global_current = measurements.iter().any(|m| {
         matches!(
             m.target,
-            crate::measurement::Target::BranchTerminalCurrent {
-                frame: crate::measurement::AngleFrame::Global,
+            crate::se::measurement::Target::BranchTerminalCurrent {
+                frame: crate::se::measurement::AngleFrame::Global,
                 ..
             }
         ) && m.weight() > 0.0
     });
-    let has_voltage_angle = measurements
-        .iter()
-        .any(|m| m.kind == crate::measurement::MeasurementKind::VoltageAngle && m.weight() > 0.0);
+    let has_voltage_angle = measurements.iter().any(|m| {
+        m.kind == crate::se::measurement::MeasurementKind::VoltageAngle && m.weight() > 0.0
+    });
     let global_current_without_angle_reference = has_global_current && !has_voltage_angle;
 
     // Structural half: a column no row mentions with a nonzero coefficient.
@@ -435,8 +435,8 @@ fn unit_flow(at: usize, others: &[usize]) -> UnitRow {
 
 /// The unit rows a measurement adds to the angle half and the magnitude half.
 fn unit_rows(m: &Measurement, net: &SeNetwork, neighbours: &[Vec<usize>]) -> [Option<UnitRow>; 2] {
-    use crate::branch_flow::Terminal;
-    use crate::measurement::{MeasurementKind as K, Target as T};
+    use crate::network::branch_flow::Terminal;
+    use crate::se::measurement::{MeasurementKind as K, Target as T};
     let flow_at = |branch: usize, terminal: Terminal| {
         let f = &net.terminals.get(branch)?[match terminal {
             Terminal::From => 0,
@@ -663,7 +663,7 @@ pub fn observable_part(
                 }
             }
             angle_measured |= measurements[k].kind
-                == crate::measurement::MeasurementKind::VoltageAngle
+                == crate::se::measurement::MeasurementKind::VoltageAngle
                 && rows[k][0].is_some();
         }
         for (k, row) in constraint_rows.iter().enumerate() {
@@ -730,9 +730,9 @@ pub fn observable_part(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::branch_flow::Terminal;
-    use crate::measurement::{MeasurementKind, Target};
+    use crate::network::branch_flow::Terminal;
     use crate::se::constraints::Constraints;
+    use crate::se::measurement::{MeasurementKind, Target};
 
     fn m(kind: MeasurementKind, target: Target) -> Measurement {
         Measurement {

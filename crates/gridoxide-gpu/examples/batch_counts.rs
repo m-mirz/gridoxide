@@ -18,8 +18,8 @@
 //! bounded the same way, by its memory.
 
 use gridoxide::network::{build_ybus, linear_initial_guess, stamp_shunts};
-use gridoxide::scenario::{BusOverride, Scenario};
-use gridoxide::solver::{JacobianBackend, PersistentSolver};
+use gridoxide::powerflow::scenario::{BusOverride, Scenario};
+use gridoxide::powerflow::solver::{JacobianBackend, PersistentSolver};
 use gridoxide_gpu::{
     BatchOptions, CpuUniformBatch, Outcome, StepPolicy, solve_batch, solve_contingency_batch,
 };

@@ -2,7 +2,7 @@
 //!
 //! A [`Model`] holds loads, lines, transformers and so on by id, in physical units. It knows no
 //! file format; importers fill it. The solvers work on numbered buses in per unit instead, which
-//! [`balanced`] and [`phases`] make from the model: for one equivalent phase, and for phases a, b
+//! [`balanced`] and [`unbalanced`] make from the model: for one equivalent phase, and for phases a, b
 //! and c. A model may hold per-phase data and still be solved as balanced, and the other way round.
 //!
 //! The network made for a balanced analysis is kept until the model changes, so that several
@@ -30,19 +30,20 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub mod balanced;
+pub mod cost;
 mod dc;
 pub mod dynamics;
 mod equipment;
 mod estimation;
 mod iec;
 mod measurement;
-pub mod phases;
 mod result;
 mod reuse;
 mod security;
 mod short_circuit;
 mod table;
 mod topology;
+pub mod unbalanced;
 
 pub use balanced::{BalancedNetwork, Solved};
 pub use dc::{DcGrid, DcPoint};
@@ -57,7 +58,6 @@ pub use estimation::{
 };
 pub use iec::{Correction, Decision, IecNetwork};
 pub use measurement::{MeasuredAt, Measurement, Reading};
-pub use phases::PhaseNetwork;
 pub use result::{ConverterFlow, Flow, PowerFlow, TapResult, Voltage};
 pub use security::{
     BranchEnd, Contingency, Curative, EndFlow, ImbalanceSharing, Limit, PastLimit,
@@ -68,9 +68,10 @@ pub use short_circuit::{
 };
 pub use table::Table;
 pub use topology::Topology;
+pub use unbalanced::UnbalancedNetwork;
 
-use crate::outerloop::AreaDefinition;
 use crate::powerflow::PowerFlowOptions;
+use crate::powerflow::outerloop::AreaDefinition;
 use reuse::Reuse;
 
 /// Why a model cannot be analysed.
@@ -261,7 +262,7 @@ impl Model {
     ///
     /// An area's generators share what it has to move by their output. What the model's areas have
     /// no say in is the one with the angle reference: its export follows from the others' and the
-    /// losses. See [`AreaInterchange`](crate::outerloop::AreaInterchange) for why, and
+    /// losses. See [`AreaInterchange`](crate::powerflow::outerloop::AreaInterchange) for why, and
     /// [`PowerFlow::areas`] for the result. It may take more passes than
     /// [`PowerFlowOptions::max_outer_iter`] has by default.
     pub fn area_interchange(&self) -> Result<AreaDefinition, ModelError> {
@@ -273,7 +274,7 @@ impl Model {
     /// Lines, transformers and shunts need their zero sequence, and no generator may hold a
     /// voltage: an error names those in the way. Tap changers stay at their position.
     pub fn power_flow_3ph(&self) -> Result<PowerFlow<[f64; 3]>, ModelError> {
-        PhaseNetwork::new(self)?.solve(self)
+        UnbalancedNetwork::new(self)?.solve(self)
     }
 
     /// The currents of faults that are there at the same time, and what feeds them.
@@ -391,7 +392,7 @@ impl Load {
             in_service: true,
             p: p.into(),
             q: q.into(),
-            kind: crate::types::ZipKind::ConstPower,
+            kind: crate::network::ZipKind::ConstPower,
             infeed: None,
             exponents: None,
         }
@@ -415,7 +416,7 @@ impl Generator {
             q_min: None,
             q_max: None,
             cost: None,
-            kind: crate::types::ZipKind::ConstPower,
+            kind: crate::network::ZipKind::ConstPower,
             infeed: None,
             rated_mva: None,
             source: None,

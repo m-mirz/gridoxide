@@ -19,11 +19,15 @@ use super::types::{
 use super::{
     GridoxideIslandStatus, Status, guard, invalid, island_status_code, set_error, write_slice,
 };
-use crate::branch_flow::{BranchParams, Terminal, branch_params, bus_voltages, terminal_flow};
+use crate::network::branch_flow::{
+    BranchParams, Terminal, branch_params, bus_voltages, terminal_flow,
+};
+use crate::network::{Bus, Line, Transformer};
 use crate::network::{ShuntAdm, YBusSparse, admittance_matrix};
-use crate::outerloop::SlackDistribution;
-use crate::solver::{IslandReport, IslandStatus, JacobianBackend, PersistentSolver, SolveStats};
-use crate::types::{Bus, Line, Transformer};
+use crate::powerflow::outerloop::SlackDistribution;
+use crate::powerflow::solver::{
+    IslandReport, IslandStatus, JacobianBackend, PersistentSolver, SolveStats,
+};
 
 /// An opaque power-flow model. **Single-thread-affine** — see the module docs
 /// on [`capi`](super).
@@ -451,11 +455,12 @@ pub unsafe extern "C" fn gridoxide_powerflow_solve_enforcing_q_limits(
             Ok(b) => b,
             Err(message) => return invalid(message),
         };
-        let mut qlim = crate::outerloop::ReactiveLimits::new();
+        let mut qlim = crate::powerflow::outerloop::ReactiveLimits::new();
         let islands = {
-            let mut ctx = crate::outerloop::SolveContext::new(&mut model.buses, &mut model.ybus);
-            let mut list: Vec<&mut dyn crate::outerloop::OuterLoop> = vec![&mut qlim];
-            crate::outerloop::solve_with_loops(
+            let mut ctx =
+                crate::powerflow::outerloop::SolveContext::new(&mut model.buses, &mut model.ybus);
+            let mut list: Vec<&mut dyn crate::powerflow::outerloop::OuterLoop> = vec![&mut qlim];
+            crate::powerflow::outerloop::solve_with_loops(
                 &mut ctx,
                 model.options.tolerance,
                 model.options.max_iterations,
@@ -525,11 +530,12 @@ pub unsafe extern "C" fn gridoxide_powerflow_solve_distributing_slack(
             Err(message) => return invalid(message),
         };
         let cap = distribution.max_outer_iter;
-        let mut slack = crate::outerloop::DistributedSlack::new(distribution);
+        let mut slack = crate::powerflow::outerloop::DistributedSlack::new(distribution);
         let islands = {
-            let mut ctx = crate::outerloop::SolveContext::new(&mut model.buses, &mut model.ybus);
-            let mut list: Vec<&mut dyn crate::outerloop::OuterLoop> = vec![&mut slack];
-            crate::outerloop::solve_with_loops(
+            let mut ctx =
+                crate::powerflow::outerloop::SolveContext::new(&mut model.buses, &mut model.ybus);
+            let mut list: Vec<&mut dyn crate::powerflow::outerloop::OuterLoop> = vec![&mut slack];
+            crate::powerflow::outerloop::solve_with_loops(
                 &mut ctx,
                 model.options.tolerance,
                 model.options.max_iterations,
@@ -598,7 +604,9 @@ pub unsafe extern "C" fn gridoxide_powerflow_solve_with_controls(
         let distribution = if distribute_slack == 0 {
             None
         } else if slack_factors.is_null() {
-            Some(crate::outerloop::SlackDistribution::uniform(&model.buses))
+            Some(crate::powerflow::outerloop::SlackDistribution::uniform(
+                &model.buses,
+            ))
         } else {
             if n_factors != model.buses.len() {
                 return invalid(format!(
@@ -611,9 +619,7 @@ pub unsafe extern "C" fn gridoxide_powerflow_solve_with_controls(
             if weights.iter().any(|w| !w.is_finite() || *w < 0.0) {
                 return invalid("participation weights must be finite and non-negative");
             }
-            Some(crate::outerloop::SlackDistribution::from_weights(
-                weights.to_vec(),
-            ))
+            Some(crate::powerflow::outerloop::SlackDistribution::from_weights(weights.to_vec()))
         };
 
         let backend = match backend_of(model.options.backend) {
@@ -621,18 +627,20 @@ pub unsafe extern "C" fn gridoxide_powerflow_solve_with_controls(
             Err(message) => return invalid(message),
         };
 
-        let mut slack = distribution.map(crate::outerloop::DistributedSlack::new);
-        let mut qlim = (enforce_q_limits != 0).then(crate::outerloop::ReactiveLimits::new);
+        let mut slack = distribution.map(crate::powerflow::outerloop::DistributedSlack::new);
+        let mut qlim =
+            (enforce_q_limits != 0).then(crate::powerflow::outerloop::ReactiveLimits::new);
         let islands = {
-            let mut ctx = crate::outerloop::SolveContext::new(&mut model.buses, &mut model.ybus);
-            let mut list: Vec<&mut dyn crate::outerloop::OuterLoop> = Vec::new();
+            let mut ctx =
+                crate::powerflow::outerloop::SolveContext::new(&mut model.buses, &mut model.ybus);
+            let mut list: Vec<&mut dyn crate::powerflow::outerloop::OuterLoop> = Vec::new();
             if let Some(l) = slack.as_mut() {
                 list.push(l);
             }
             if let Some(l) = qlim.as_mut() {
                 list.push(l);
             }
-            crate::outerloop::solve_with_loops(
+            crate::powerflow::outerloop::solve_with_loops(
                 &mut ctx,
                 model.options.tolerance,
                 model.options.max_iterations,
@@ -659,14 +667,14 @@ pub unsafe extern "C" fn gridoxide_powerflow_solve_with_controls(
 fn stats_from_islands(islands: &[IslandReport]) -> SolveStats {
     SolveStats::from_loop(
         if islands.iter().any(|i| i.status == IslandStatus::Singular) {
-            crate::solver::SolveStatus::Singular
+            crate::powerflow::solver::SolveStatus::Singular
         } else if islands
             .iter()
             .any(|i| i.status == IslandStatus::MaxIterationsReached)
         {
-            crate::solver::SolveStatus::MaxIterationsReached
+            crate::powerflow::solver::SolveStatus::MaxIterationsReached
         } else {
-            crate::solver::SolveStatus::Converged
+            crate::powerflow::solver::SolveStatus::Converged
         },
         Vec::new(),
     )

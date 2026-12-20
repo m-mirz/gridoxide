@@ -9,22 +9,22 @@ use super::{
     ConverterFlow, DcGrid, Ends, Flow, Generator, ImbalanceSharing, Model, ModelError, PowerFlow,
     Switch, Table, TapControl, TapResult, Voltage,
 };
-use crate::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
+use crate::network::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
 use crate::network::power_injections;
+use crate::network::topology::UnionFind;
+use crate::network::topology::switch_admittance;
+use crate::network::{
+    Bus, BusType, Line, RegulatingMachine, TapChanger, Transformer, ZipKind, ZipTerm,
+};
 use crate::network::{ShuntAdm, YBusSparse, admittance_matrix, without_supply};
 use crate::network::{effective_injection, half_open_branch_shunt};
-use crate::outerloop::{
+use crate::powerflow::outerloop::{
     AreaDefinition, AreaInterchange, RegulationMode, SlackDistribution, TapRegulation,
 };
+use crate::powerflow::solver::{IslandStatus, PersistentSolver, SolveStatus};
 use crate::powerflow::{
     NetworkView, PowerFlowMethod, PowerFlowOptions, initialize_newton, newton_with_loops,
     run_power_flow,
-};
-use crate::solver::{IslandStatus, PersistentSolver, SolveStatus};
-use crate::switches::switch_admittance;
-use crate::topology::UnionFind;
-use crate::types::{
-    Bus, BusType, Line, RegulatingMachine, TapChanger, Transformer, ZipKind, ZipTerm,
 };
 
 /// What the solvers take, with where each element of the model went.

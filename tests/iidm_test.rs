@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 use gridoxide::iidm;
 use gridoxide::model::{Model, TapChanger, TapControl, TemporaryLimit};
+use gridoxide::network::Bus;
 use gridoxide::powerflow::PowerFlowOptions;
-use gridoxide::types::Bus;
 
 mod openrao;
 mod pypowsybl;

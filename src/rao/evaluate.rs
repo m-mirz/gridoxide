@@ -32,16 +32,16 @@
 
 use std::collections::HashMap;
 
-use crate::batch::{BatchSolver, Scenario};
-use crate::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
-use crate::linear::DcOptions;
-use crate::linear::btheta::{dc_branches, dc_power_flow};
-use crate::linear::sensitivity::DcSensitivity;
 use crate::network::ShuntAdm;
+use crate::network::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
+use crate::network::{Bus, Line, Transformer};
 use crate::network::{build_ybus_with_outages, stamp_shunts};
-use crate::outerloop::SlackDistribution;
-use crate::solver::{IslandStatus, JacobianBackend};
-use crate::types::{Bus, Line, Transformer};
+use crate::powerflow::batch::{BatchSolver, Scenario};
+use crate::powerflow::linear::DcOptions;
+use crate::powerflow::linear::btheta::{dc_branches, dc_power_flow};
+use crate::powerflow::linear::sensitivity::DcSensitivity;
+use crate::powerflow::outerloop::SlackDistribution;
+use crate::powerflow::solver::{IslandStatus, JacobianBackend};
 
 use super::crac::{Crac, FlowCnec, Side, State, Threshold, Unit};
 
@@ -196,7 +196,7 @@ pub enum FlowModel {
     #[default]
     Dc,
     /// A full Newton-Raphson per contingency, through
-    /// [`BatchSolver::solve_contingencies`](crate::batch::BatchSolver), which
+    /// [`BatchSolver::solve_contingencies`](crate::powerflow::batch::BatchSolver), which
     /// holds its symbolic factorization across the sweep.
     ///
     /// Slower by orders of magnitude and the only model that sees reactive
@@ -422,7 +422,7 @@ pub struct Network<'a> {
     /// written against a network that already describes it has no reason to
     /// repeat it. Without this, such an action has no positions to choose
     /// between and is silently skipped.
-    pub tap_changers: &'a [Option<crate::types::TapChanger>],
+    pub tap_changers: &'a [Option<crate::network::TapChanger>],
     /// Flat branch indices that are switches rather than branches. A CRAC names and a remedial action switches them like
     /// any branch, so they keep their slots, but the evaluations solve them as
     /// switches: a closed one's two buses merged into one, exactly, through
@@ -438,7 +438,11 @@ impl Network<'_> {
 
     /// Line-to-line base voltage at a branch's `from` bus, in volts. Needed to
     /// turn an ampere threshold into MW.
-    fn branch_voltage(&self, branch: usize, dc: &[crate::linear::btheta::DcBranch]) -> Option<f64> {
+    fn branch_voltage(
+        &self,
+        branch: usize,
+        dc: &[crate::powerflow::linear::btheta::DcBranch],
+    ) -> Option<f64> {
         let b = dc.iter().find(|b| b.index == branch)?;
         Some(self.buses.get(b.from)?.u_rated)
     }
@@ -450,7 +454,7 @@ impl Network<'_> {
     fn branch_far_voltage(
         &self,
         branch: usize,
-        dc: &[crate::linear::btheta::DcBranch],
+        dc: &[crate::powerflow::linear::btheta::DcBranch],
     ) -> Option<f64> {
         let b = dc.iter().find(|b| b.index == branch)?;
         Some(self.buses.get(b.to)?.u_rated)
@@ -723,7 +727,7 @@ impl Held {
     /// The network's own step is preferred over the angle, for the same reason
     /// `search::apply_taps` prefers it: a tap is a position the machine has and
     /// the angle is a description of it, and the two disagree in the last digit.
-    pub fn transformers_of(&self, network: &Network<'_>) -> Vec<crate::types::Transformer> {
+    pub fn transformers_of(&self, network: &Network<'_>) -> Vec<crate::network::Transformer> {
         let mut out = network.transformers.to_vec();
         for &(branch, tap, angle_deg) in &self.taps {
             let Some(i) = branch.checked_sub(network.lines.len()) else {
@@ -1086,8 +1090,8 @@ fn outaged_flows(network: &Network<'_>, outages: &[usize], options: DcOptions) -
             // is opened by making it non-conducting instead — the same trick
             // `network::build_ybus_with_outages` uses to keep the sparsity
             // pattern.
-            lines[branch].r = crate::topology::reduction::OPEN_BRANCH_Z;
-            lines[branch].x = crate::topology::reduction::OPEN_BRANCH_Z;
+            lines[branch].r = crate::network::topology::OPEN_BRANCH_Z;
+            lines[branch].x = crate::network::topology::OPEN_BRANCH_Z;
             lines[branch].b_shunt = 0.0;
             lines[branch].g_shunt = 0.0;
         } else if let Some(t) = transformers.get_mut(branch - lines.len()) {
@@ -1475,8 +1479,8 @@ fn solve_distributing_slack(
             .iter()
             .zip(ac.slack_weights)
             .map(|(b, w)| match b.bus_type {
-                crate::types::BusType::Slack | crate::types::BusType::PV => w.max(0.0),
-                crate::types::BusType::PQ => 0.0,
+                crate::network::BusType::Slack | crate::network::BusType::PV => w.max(0.0),
+                crate::network::BusType::PQ => 0.0,
             })
             .collect()
     } else {
@@ -1484,8 +1488,8 @@ fn solve_distributing_slack(
             .buses
             .iter()
             .map(|b| match b.bus_type {
-                crate::types::BusType::Slack | crate::types::BusType::PV => b.p_spec.max(0.0),
-                crate::types::BusType::PQ => 0.0,
+                crate::network::BusType::Slack | crate::network::BusType::PV => b.p_spec.max(0.0),
+                crate::network::BusType::PQ => 0.0,
             })
             .collect()
     };
@@ -1509,11 +1513,13 @@ fn solve_distributing_slack(
             stamp_shunts(&mut ybus, ac.shunts);
             let mut buses = network.buses.to_vec();
             let mut ybus = ybus.finish();
-            let mut slack = crate::outerloop::DistributedSlack::new(distribution.clone());
+            let mut slack =
+                crate::powerflow::outerloop::DistributedSlack::new(distribution.clone());
             let (islands, _) = {
-                let mut ctx = crate::outerloop::SolveContext::new(&mut buses, &mut ybus);
-                let mut list: Vec<&mut dyn crate::outerloop::OuterLoop> = vec![&mut slack];
-                crate::outerloop::solve_with_loops(
+                let mut ctx = crate::powerflow::outerloop::SolveContext::new(&mut buses, &mut ybus);
+                let mut list: Vec<&mut dyn crate::powerflow::outerloop::OuterLoop> =
+                    vec![&mut slack];
+                crate::powerflow::outerloop::solve_with_loops(
                     &mut ctx,
                     ac.tol,
                     ac.max_iter,
@@ -1529,11 +1535,11 @@ fn solve_distributing_slack(
             crate::powerflow::PowerFlowReport {
                 buses,
                 islands,
-                stats: crate::solver::SolveStats {
+                stats: crate::powerflow::solver::SolveStats {
                     status: if converged {
-                        crate::solver::SolveStatus::Converged
+                        crate::powerflow::solver::SolveStatus::Converged
                     } else {
-                        crate::solver::SolveStatus::MaxIterationsReached
+                        crate::powerflow::solver::SolveStatus::MaxIterationsReached
                     },
                     mismatch_history: Vec::new(),
                 },

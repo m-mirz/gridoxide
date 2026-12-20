@@ -8,12 +8,12 @@
 //! loop's own bookkeeping, the same discipline `distributed_slack_test.rs`
 //! keeps.
 
+use gridoxide::network::{Bus, BusType, Line, Transformer};
 use gridoxide::network::{YBusSparse, build_ybus, effective_injection, power_injections};
-use gridoxide::outerloop::{
+use gridoxide::powerflow::outerloop::{
     AreaDefinition, AreaInterchange, DistributedSlack, OuterLoop, SlackDistribution, SolveContext,
 };
-use gridoxide::solver::{IslandStatus, JacobianBackend};
-use gridoxide::types::{Bus, BusType, Line, Transformer};
+use gridoxide::powerflow::solver::{IslandStatus, JacobianBackend};
 
 fn bus(idx: usize, bus_type: BusType, p_spec: f64, q_spec: f64) -> Bus {
     Bus {
@@ -116,8 +116,8 @@ fn run_area(
     ybus: &YBusSparse,
     areas: AreaDefinition,
 ) -> (
-    Vec<gridoxide::solver::IslandReport>,
-    gridoxide::outerloop::AreaInterchangeReport,
+    Vec<gridoxide::powerflow::solver::IslandReport>,
+    gridoxide::powerflow::outerloop::AreaInterchangeReport,
 ) {
     let cap = areas.max_outer_iter;
     let mut ybus = ybus.clone();
@@ -129,7 +129,7 @@ fn run_area(
             .with_branches(lines, &mut transformers, &[])
             .with_taps(&mut changers, &[]);
         let mut list: Vec<&mut dyn OuterLoop> = vec![&mut loop_];
-        gridoxide::outerloop::solve_with_loops(
+        gridoxide::powerflow::outerloop::solve_with_loops(
             &mut ctx,
             1e-11,
             40,
@@ -167,7 +167,7 @@ fn area_interchange_with_one_area_is_distributed_slack() {
     {
         let mut ctx = SolveContext::new(&mut by_slack, &mut ybus_a);
         let mut list: Vec<&mut dyn OuterLoop> = vec![&mut slack];
-        gridoxide::outerloop::solve_with_loops(
+        gridoxide::powerflow::outerloop::solve_with_loops(
             &mut ctx,
             1e-11,
             40,
@@ -381,7 +381,7 @@ fn a_context_without_branches_fails_loudly() {
     let (_, report) = {
         let mut ctx = SolveContext::new(&mut buses, &mut ybus);
         let mut list: Vec<&mut dyn OuterLoop> = vec![&mut loop_];
-        gridoxide::outerloop::solve_with_loops(
+        gridoxide::powerflow::outerloop::solve_with_loops(
             &mut ctx,
             1e-10,
             40,
@@ -395,7 +395,7 @@ fn a_context_without_branches_fails_loudly() {
         .loop_named("AreaInterchange")
         .map(|l| l.status.clone());
     assert!(
-        matches!(status, Some(gridoxide::outerloop::OuterLoopStatus::Failed(ref m)) if m.contains("with_branches")),
+        matches!(status, Some(gridoxide::powerflow::outerloop::OuterLoopStatus::Failed(ref m)) if m.contains("with_branches")),
         "{status:?}"
     );
 }

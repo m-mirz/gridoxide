@@ -88,10 +88,10 @@ use num_complex::Complex;
 use quick_xml::Reader;
 use quick_xml::events::Event as XmlEvent;
 
+use crate::network::{Bus, Line, Transformer};
 use crate::network::{ShuntAdm, admittance_matrix, power_injections};
 use crate::powerflow::PowerFlowOptions;
-use crate::solver::SolveStatus;
-use crate::types::{Bus, Line, Transformer};
+use crate::powerflow::solver::SolveStatus;
 
 use super::init::{DeviceSpec, SystemSpec, build};
 use super::json::{LoadSpec, UnitSpec};
@@ -169,7 +169,7 @@ pub enum DydError {
     Iidm(String),
     /// The base-case power flow did not converge, so there is no operating
     /// point to initialize from.
-    PowerFlow(crate::solver::SolveStatus),
+    PowerFlow(crate::powerflow::solver::SolveStatus),
     /// Two dynamic models attached to generators on the same bus. Their share
     /// of that bus's solved reactive power cannot be recovered from the file —
     /// only the total is a fact — so it is refused rather than guessed.

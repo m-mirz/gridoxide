@@ -8,12 +8,12 @@
 
 use std::path::PathBuf;
 
-use gridoxide::linear::{
+use gridoxide::network::BusType;
+use gridoxide::powerflow::linear::{
     DcBatchSolver, DcContingencies, DcIslandStatus, DcOptions, DcSensitivity, DcSolver,
     dc_branches, dc_power_flow,
 };
-use gridoxide::scenario::{BusOverride, Scenario};
-use gridoxide::types::BusType;
+use gridoxide::powerflow::scenario::{BusOverride, Scenario};
 use gridoxide_gpu::GpuDcSolver;
 use gridoxide_gpu::newton::BatchError;
 

@@ -6,8 +6,8 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::dynamics::{EnergySource, GeneratorDynamics};
-use crate::cost::CostCurve;
-use crate::types::ZipKind;
+use crate::model::cost::CostCurve;
+use crate::network::ZipKind;
 
 /// A three-phase power, as its total or phase by phase.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

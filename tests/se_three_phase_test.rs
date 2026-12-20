@@ -5,10 +5,10 @@
 
 use std::path::PathBuf;
 
-use gridoxide::branch_flow::Terminal;
-use gridoxide::measurement::Target;
 use gridoxide::model::EstimationNetwork;
+use gridoxide::network::branch_flow::Terminal;
 use gridoxide::se::SeNetwork;
+use gridoxide::se::measurement::Target;
 use num_complex::Complex;
 
 /// With the number of its nodes, the virtual ones among them.
@@ -164,9 +164,9 @@ fn a_three_phase_terminal_couples_its_phases() {
 /// only voltage magnitudes the three rotations separate again.
 #[test]
 fn only_the_global_rotation_is_a_symmetry_of_the_phase_domain() {
-    use gridoxide::measurement::{Measurement, MeasurementKind};
+    use gridoxide::network::{Bus, BusType};
+    use gridoxide::se::measurement::{Measurement, MeasurementKind};
     use gridoxide::se::measurement_functions;
-    use gridoxide::types::{Bus, BusType};
 
     let (net, _) = load_3ph("tests/data/pgm/powerflow/asymmetric/transmission-case");
     let n = net.ybus.n();

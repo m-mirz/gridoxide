@@ -67,7 +67,7 @@
 //! whole reason to use this method rather than the dense one.
 //!
 //! The price is that the five pluggable
-//! [`LinearSolver`](crate::solver::LinearSolver) backends are real-only and do
+//! [`LinearSolver`](crate::powerflow::solver::LinearSolver) backends are real-only and do
 //! not apply here; `sparse::ComplexSparseSystem` serves, whose
 //! factorize-once/solve-many contract is exactly what an Arnoldi iteration
 //! wants. That is the same position the Y-bus's own complex solves are already

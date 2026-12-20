@@ -27,9 +27,9 @@ use gridoxide::dynamics::{
     settle,
 };
 use gridoxide::model::dynamics::GenClsParams;
+use gridoxide::network::{Bus, BusType, Line};
 use gridoxide::network::{build_ybus, power_injections};
-use gridoxide::solver::JacobianBackend;
-use gridoxide::types::{Bus, BusType, Line};
+use gridoxide::powerflow::solver::JacobianBackend;
 
 const S_BASE: f64 = 100.0;
 const F_NOM: f64 = 50.0;
@@ -95,7 +95,7 @@ fn smib(damping: f64) -> (DynamicSystem, f64, f64) {
     );
     assert_eq!(
         report.stats.status,
-        gridoxide::solver::SolveStatus::Converged,
+        gridoxide::powerflow::solver::SolveStatus::Converged,
         "the SMIB base case must solve"
     );
     let buses = report.buses;

@@ -24,12 +24,12 @@ use super::ac::{
 };
 use super::dc::{DcGenerator, DcLoad, DcOpfNetwork, DcOpfResult};
 use super::{OpfError, OptStatus};
-use crate::branch_flow::{Terminal, branch_params};
-use crate::linear::btheta::dc_branches;
-use crate::linear::{DcApproximation, DcOptions};
 use crate::model::{BalancedNetwork, DcPoint, Flow, Model, ModelError, Table, Voltage};
-use crate::topology::UnionFind;
-use crate::types::{BusType, Line, Transformer, ZipKind};
+use crate::network::branch_flow::{Terminal, branch_params};
+use crate::network::topology::UnionFind;
+use crate::network::{BusType, Line, Transformer, ZipKind};
+use crate::powerflow::linear::btheta::dc_branches;
+use crate::powerflow::linear::{DcApproximation, DcOptions};
 
 #[derive(Debug)]
 pub enum ModelOpfError {

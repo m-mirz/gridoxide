@@ -15,14 +15,14 @@ use std::path::PathBuf;
 
 use num_complex::Complex;
 
-use gridoxide::ac_sensitivity::{AcSensitivity, Function, Variable};
-use gridoxide::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
+use gridoxide::analysis::ac_sensitivity::{AcSensitivity, Function, Variable};
+use gridoxide::network::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
 use gridoxide::network::build_ybus;
+use gridoxide::network::{Bus, BusType, Line, Transformer};
 use gridoxide::pgm::pgm_to_buses_and_branches;
 use gridoxide::powerflow::PowerFlowOptions;
+use gridoxide::powerflow::solver::SolveStatus;
 use gridoxide::powerflow::{NetworkView, run_power_flow};
-use gridoxide::solver::SolveStatus;
-use gridoxide::types::{Bus, BusType, Line, Transformer};
 
 mod common;
 

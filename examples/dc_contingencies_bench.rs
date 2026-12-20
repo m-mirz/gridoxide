@@ -8,7 +8,7 @@
 
 use std::time::Instant;
 
-use gridoxide::linear::{DcOptions, DcSensitivity, dc_branches, dc_power_flow};
+use gridoxide::powerflow::linear::{DcOptions, DcSensitivity, dc_branches, dc_power_flow};
 
 fn main() {
     let path = std::env::args()

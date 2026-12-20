@@ -21,8 +21,8 @@ use crate::model::{
     Fault, Flow, IecNetwork, Model, ModelError, PowerFlow, ShortCircuit, ShortCircuitMethod,
     ShortCircuitOptions, StateEstimation, Table, TapResult, Voltage,
 };
-use crate::outerloop::ControllerOutcome;
 use crate::powerflow::PowerFlowOptions;
+use crate::powerflow::outerloop::ControllerOutcome;
 use crate::shortcircuit::{FaultType, VoltageScaling};
 
 type Shared = Arc<Mutex<Model>>;

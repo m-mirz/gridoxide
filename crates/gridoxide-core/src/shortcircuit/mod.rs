@@ -20,7 +20,7 @@
 //!   ([`VoltageScaling`]) rather than by their own setpoint.
 //! - **The problem is linear.** No iteration, no initial guess, no convergence
 //!   to fail — one sparse factorization, exactly like
-//!   [`crate::linear::impedance`]. A short-circuit calculation either has a
+//!   [`crate::powerflow::linear::impedance`]. A short-circuit calculation either has a
 //!   solvable network or it does not.
 //!
 //! # Formulation

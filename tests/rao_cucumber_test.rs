@@ -808,7 +808,7 @@ fn resting_tap(
     crac: &Crac,
     resolution: &Resolution,
     net: &gridoxide::rao::Case,
-    transformers: &[gridoxide::types::Transformer],
+    transformers: &[gridoxide::network::Transformer],
     action: &str,
 ) -> Option<i32> {
     let range = crac.range_actions.iter().find(|r| r.id == action)?;
@@ -842,7 +842,7 @@ fn tap_in_network(
     resolution: &Resolution,
     net: &gridoxide::rao::Case,
     setpoints: &[gridoxide::rao::Setpoint],
-    transformers: &[gridoxide::types::Transformer],
+    transformers: &[gridoxide::network::Transformer],
     element: &str,
 ) -> Option<i32> {
     // A range action on this element already knows the answer, and knows it
@@ -1408,7 +1408,7 @@ fn check(scenario: &Scenario) -> Outcome {
     // The transformers as that point in the plan left them. A shifter with no
     // set-point in this perimeter still has a tap — the one an earlier
     // perimeter put it on — and only this network knows which.
-    let transformers_at = |at: &Where| -> &[gridoxide::types::Transformer] {
+    let transformers_at = |at: &Where| -> &[gridoxide::network::Transformer] {
         let Where::After {
             contingency,
             instant,

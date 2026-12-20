@@ -1,6 +1,6 @@
+use gridoxide::network::{Bus, BusType, Line};
 use gridoxide::network::{build_ybus, linear_initial_guess};
-use gridoxide::solver::{IslandStatus, JacobianBackend, PersistentSolver};
-use gridoxide::types::{Bus, BusType, Line};
+use gridoxide::powerflow::solver::{IslandStatus, JacobianBackend, PersistentSolver};
 
 mod common;
 

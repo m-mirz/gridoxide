@@ -33,14 +33,14 @@
 
 use std::collections::HashMap;
 
-use gridoxide::linear::DcApproximation;
-use gridoxide::linear::btheta::DcBranch;
 use gridoxide::opf::ac::{AcOpf, AcOpfOptions};
 use gridoxide::opf::dc::{DcGenerator, DcLoad, DcOpf, DcOpfNetwork, DcOpfOptions};
 use gridoxide::opf::ipm::IpmSolver;
 use gridoxide::opf::model::{CostCurve, OpfData};
 use gridoxide::opf::{OptStatus, Solver};
 use gridoxide::pgm::PgmInput;
+use gridoxide::powerflow::linear::DcApproximation;
+use gridoxide::powerflow::linear::btheta::DcBranch;
 
 use crate::pglib;
 

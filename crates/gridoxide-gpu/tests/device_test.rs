@@ -6,14 +6,14 @@
 
 use std::path::PathBuf;
 
-use gridoxide::jacobian::JacobianPattern;
+use gridoxide::network::{Bus, BusType, ZipKind, ZipTerm};
 use gridoxide::network::{
     YBusSparse, branch_stamp, build_ybus, build_ybus_with_outages, effective_injection,
     linear_initial_guess, power_injections, stamp_shunts,
 };
-use gridoxide::scenario::{BusOverride, Scenario};
-use gridoxide::solver::{JacobianBackend, PersistentSolver, SolveStatus};
-use gridoxide::types::{Bus, BusType, ZipKind, ZipTerm};
+use gridoxide::powerflow::jacobian::JacobianPattern;
+use gridoxide::powerflow::scenario::{BusOverride, Scenario};
+use gridoxide::powerflow::solver::{JacobianBackend, PersistentSolver, SolveStatus};
 use gridoxide_gpu::{
     BatchOptions, BatchReport, CpuUniformBatch, DeviceBatch, Outcome, StepPolicy, UniformBatch,
     csr_jacobian, solve_batch, solve_contingency_batch,

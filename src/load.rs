@@ -8,9 +8,9 @@
 use std::path::Path;
 
 use crate::network::without_supply;
-use crate::outerloop::AreaDefinition;
+use crate::network::{Bus, Line, RegulatingMachine, TapChanger, Transformer};
+use crate::powerflow::outerloop::AreaDefinition;
 use crate::powerflow::{NetworkView, PowerFlowOptions, PowerFlowReport, run_power_flow};
-use crate::types::{Bus, Line, RegulatingMachine, TapChanger, Transformer};
 
 /// The file formats [`load`] reads, each behind its importer's feature.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,7 +67,7 @@ pub struct Network {
     pub transformers: Vec<Transformer>,
     pub shunts: Vec<crate::network::ShuntAdm>,
     pub tap_changers: Vec<Option<TapChanger>>,
-    pub regulation: Vec<crate::outerloop::TapRegulation>,
+    pub regulation: Vec<crate::powerflow::outerloop::TapRegulation>,
     /// What each area is called. Empty when the format says nothing about areas.
     pub areas: Vec<String>,
     /// Whether the file states what the areas are to export.
@@ -85,7 +85,7 @@ pub struct Network {
     /// the CGMES mRID, since names need not be unique. Otherwise the label.
     pub bus_ids: Vec<String>,
     /// Per branch, lines first and then transformers (the order
-    /// [`branch_params`](crate::branch_flow::branch_params) uses): what to call
+    /// [`branch_params`](crate::network::branch_flow::branch_params) uses): what to call
     /// it. The file's own id — CGMES the equipment's name, else its mRID.
     /// MATPOWER has none, so there it is `from-to` in bus numbers, with `#k`
     /// on the k-th parallel branch.
@@ -162,7 +162,7 @@ impl Network {
         settings.check()?;
         let distribution = settings
             .distribute_slack
-            .then(|| crate::outerloop::SlackDistribution::uniform(&self.buses));
+            .then(|| crate::powerflow::outerloop::SlackDistribution::uniform(&self.buses));
         let area_definition = match &self.area_definition {
             _ if !settings.area_interchange => None,
             Some(areas) => Some(AreaDefinition {

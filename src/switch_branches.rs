@@ -13,8 +13,8 @@
 //! open switch is an outage like any other and is left as it is.
 
 use crate::network::ShuntAdm;
-use crate::topology::reduction::OPEN_BRANCH_Z;
-use crate::types::{Bus, BusType, Line, Transformer};
+use crate::network::topology::OPEN_BRANCH_Z;
+use crate::network::{Bus, BusType, Line, Transformer};
 
 /// A network with its closed switches merged, and how to translate to it.
 #[derive(Clone, Debug)]

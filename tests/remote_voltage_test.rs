@@ -10,10 +10,10 @@
 //! exact formulation (fix `|V|` at the controlled bus, free `Q` at the
 //! controller) asserts, without needing that formulation to be implemented.
 
-use gridoxide::outerloop::RemoteOutcome;
+use gridoxide::network::{Bus, BusType, Line, RegulatingMachine, Transformer};
 use gridoxide::powerflow::PowerFlowOptions;
-use gridoxide::solver::SolveStatus;
-use gridoxide::types::{Bus, BusType, Line, RegulatingMachine, Transformer};
+use gridoxide::powerflow::outerloop::RemoteOutcome;
+use gridoxide::powerflow::solver::SolveStatus;
 use num_complex::Complex;
 
 fn bus(idx: usize, bus_type: BusType, p: f64, q: f64) -> Bus {

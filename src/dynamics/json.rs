@@ -52,10 +52,10 @@ use std::path::Path;
 use num_complex::Complex;
 use serde::{Deserialize, Serialize};
 
-use crate::json::NetworkData;
+use crate::network::Bus;
+use crate::network::NetworkData;
 use crate::network::{build_ybus, power_injections};
-use crate::solver::SolveStatus;
-use crate::types::Bus;
+use crate::powerflow::solver::SolveStatus;
 
 use super::DynamicSystem;
 use super::events::{Event, EventKind, Relay};

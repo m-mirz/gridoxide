@@ -7,7 +7,7 @@
 //! a Python with numpy (`python3` unless `PYTHON` names another). Run with paths
 //! to trace other networks:
 //! `cargo run --release --example cpf_probe -- case1354pegase.json`
-use gridoxide::continuation::{ContinuationOptions, LoadingDirection, run_continuation};
+use gridoxide::analysis::continuation::{ContinuationOptions, LoadingDirection, run_continuation};
 use gridoxide::pgm::{PgmInput, pgm_to_buses_and_branches};
 use gridoxide::powerflow::PowerFlowOptions;
 use std::time::Instant;

@@ -15,10 +15,10 @@
 //! either. A test asserting they agree would have been asserting something
 //! untrue about the physics.
 
+use gridoxide::analysis::qv::{QvError, QvOptions, QvStatus, qv_curve};
+use gridoxide::network::{Bus, BusType, Line};
 use gridoxide::network::{build_ybus, power_injections};
 use gridoxide::powerflow::PowerFlowOptions;
-use gridoxide::qv::{QvError, QvOptions, QvStatus, qv_curve};
-use gridoxide::types::{Bus, BusType, Line};
 
 use crate::pglib;
 
@@ -180,7 +180,7 @@ fn every_point_is_a_power_flow_at_its_own_setpoint() {
         );
         assert_eq!(
             report.stats.status,
-            gridoxide::solver::SolveStatus::Converged
+            gridoxide::powerflow::solver::SolveStatus::Converged
         );
 
         // The condenser supplies the bus's net injection less the bus's own.

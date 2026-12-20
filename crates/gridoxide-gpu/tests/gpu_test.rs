@@ -8,10 +8,10 @@
 use std::path::PathBuf;
 
 use gridoxide::matpower::MatpowerNetwork;
+use gridoxide::network::Bus;
 use gridoxide::network::{YBusSparse, build_ybus, linear_initial_guess, stamp_shunts};
-use gridoxide::scenario::{BusOverride, Scenario};
-use gridoxide::solver::{JacobianBackend, PersistentSolver, SolveStatus};
-use gridoxide::types::Bus;
+use gridoxide::powerflow::scenario::{BusOverride, Scenario};
+use gridoxide::powerflow::solver::{JacobianBackend, PersistentSolver, SolveStatus};
 use gridoxide_gpu::{
     BatchError, BatchOptions, BatchReport, CpuUniformBatch, GpuBatchSolver, Outcome, StepPolicy,
     solve_batch, solve_contingency_batch,
@@ -256,7 +256,7 @@ fn a_voltage_setpoint_keeps_the_first_step_apart() {
     let (_, base, ybus) = load("matpower/case1354pegase.m");
     let pv = base
         .iter()
-        .find(|b| b.bus_type == gridoxide::types::BusType::PV)
+        .find(|b| b.bus_type == gridoxide::network::BusType::PV)
         .unwrap();
     let mut scenarios = ramp(&base, 64);
     scenarios[10]
@@ -516,10 +516,10 @@ fn a_single_power_flow_matches_the_cpu() {
     ));
     let slack = start
         .iter()
-        .position(|b| b.bus_type == gridoxide::types::BusType::Slack)
+        .position(|b| b.bus_type == gridoxide::network::BusType::Slack)
         .unwrap();
     let mut retyped = start.clone();
-    retyped[slack].bus_type = gridoxide::types::BusType::PV;
+    retyped[slack].bus_type = gridoxide::network::BusType::PV;
     assert!(matches!(
         gpu.solve_single(&mut retyped, &opts),
         Err(BatchError::NotTheSessionsBuses {

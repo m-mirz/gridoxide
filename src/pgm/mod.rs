@@ -3,7 +3,7 @@ use super::network::{
     three_winding_star_params, transformer_admittances, transformer_admittances_ex,
     transformer_tap,
 };
-use super::types::{Bus, BusType, Line, Transformer, ZipKind, ZipTerm};
+use crate::network::{Bus, BusType, Line, Transformer, ZipKind, ZipTerm};
 use num_complex::Complex;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -119,12 +119,12 @@ pub const PGM_LINK_Y: Complex<f64> = Complex::new(1e8, 1e8);
 
 /// The admittance gridoxide stamps for a `link`.
 ///
-/// An alias for [`topology::IDEAL_CONNECTION_Y`](crate::topology::IDEAL_CONNECTION_Y),
+/// An alias for [`topology::IDEAL_CONNECTION_Y`](crate::network::topology::IDEAL_CONNECTION_Y),
 /// which documents the measurement behind the value and is shared with the
 /// branches detected as ideal by impedance rather than declared as such — a
 /// link and an undeclared jumper get the same treatment because they are the
 /// same thing.
-pub use crate::topology::IDEAL_CONNECTION_Y as LINK_Y;
+pub use crate::network::topology::IDEAL_CONNECTION_Y as LINK_Y;
 
 fn one() -> f64 {
     1.0
@@ -283,7 +283,7 @@ pub struct PgmSymGen {
 /// the regulated generator's own reactive output. `Bus` tracks one netted
 /// P/Q per node, so the parser shifts them by everything else at the node —
 /// loads, other generators — into a bound on the net injection
-/// ([`Bus::limit_net_of`]). See [`outerloop::ReactiveLimits`](crate::outerloop::ReactiveLimits)
+/// ([`Bus::limit_net_of`]). See [`outerloop::ReactiveLimits`](crate::powerflow::outerloop::ReactiveLimits)
 /// for where these get enforced (PV→PQ switching); plain `newton_raphson`
 /// ignores them entirely, same as before.
 #[derive(Clone, Deserialize)]
@@ -467,7 +467,7 @@ pub struct PgmSymVoltageSensor {
 /// 1 `branch_to`, 2 `source`, 3 `shunt`, 4 `load`, 5 `generator`, 6/7/8
 /// `branch3_1`/`_2`/`_3`, 9 `node`. It decides both what `measured_object`
 /// refers to and the sign convention of the reading — see
-/// [`measurement`](crate::measurement) for how each is mapped.
+/// [`measurement`](crate::se::measurement) for how each is mapped.
 ///
 /// `power_sigma` applies to both components; `p_sigma`/`q_sigma` override it
 /// per component when present (only two of power-grid-model's own fixtures use
@@ -546,7 +546,7 @@ pub struct PgmAsymPowerSensor {
 /// terminal's voltage and its current, what a power-factor meter reads — and 1
 /// for a *global* one, measured against the same reference voltage phasors use.
 /// The two are different quantities, not two spellings of one; see
-/// [`AngleFrame`](crate::measurement::AngleFrame).
+/// [`AngleFrame`](crate::se::measurement::AngleFrame).
 ///
 /// Only branch terminals carry one: `measured_terminal_type` 0/1 and 6/7/8, and
 /// never a `link`. Both sigmas are scalar, including on the asymmetric variant.
@@ -618,7 +618,7 @@ pub struct PgmNodeOutput {
 /// `transformer` and `link` arrays.
 ///
 /// Powers are in W/var and currents in A — physical units, not per-unit, so
-/// comparing against gridoxide's [`branch_flow`](crate::branch_flow) results
+/// comparing against gridoxide's [`branch_flow`](crate::network::branch_flow) results
 /// means scaling those by `s_base_va`. Only the flow fields are modelled;
 /// `loading`/`i_from`/`s_from` are derived quantities gridoxide does not
 /// compute.
@@ -743,7 +743,7 @@ pub struct PgmScBranchOutput {
 /// has an identity in power-grid-model's output model — the schema carries a
 /// `link` record with its own `p`/`q`/`i` flows, and its fixtures assert them.
 /// Merging would delete the branch those numbers describe. See
-/// [`crate::topology`] for the policy and
+/// [`crate::network::topology`] for the policy and
 /// `docs/src/powerflow/zero_impedance_branches.md` for the alternatives.
 #[derive(Clone, Deserialize)]
 pub struct PgmLink {
@@ -780,10 +780,10 @@ fn line_y_shunt(ln: &PgmLine, omega: f64, z_base: f64) -> Complex<f64> {
 ///
 /// The result is a self-loop `Line`, which `build_ybus` stamps as a pure
 /// diagonal admittance. That representation loses which terminal was the
-/// connected one — see [`branch_flow::line_params`](crate::branch_flow::line_params).
+/// connected one — see [`branch_flow::line_params`](crate::network::branch_flow::line_params).
 fn half_open_line(ln: &PgmLine, omega: f64, z_base: f64, idx: usize) -> Line {
     let y_shunt = line_y_shunt(ln, omega, z_base);
-    let (r, x) = crate::topology::clamp_branch_impedance(ln.r1 / z_base, ln.x1 / z_base);
+    let (r, x) = crate::network::topology::clamp_branch_impedance(ln.r1 / z_base, ln.x1 / z_base);
     let y_series = Complex::new(1.0, 0.0) / Complex::new(r, x);
     let y_eq = half_open_branch_shunt(y_series, y_shunt);
     Line {
@@ -1116,8 +1116,10 @@ pub fn pgm_to_buses_and_branches(
                 // A line short enough to be a jumper would otherwise put an
                 // unbounded admittance into the Y-bus; see
                 // `topology::ZERO_IMPEDANCE_THRESHOLD`.
-                let (r, x) =
-                    crate::topology::clamp_branch_impedance(ln.r1 / z_base, ln.x1 / z_base);
+                let (r, x) = crate::network::topology::clamp_branch_impedance(
+                    ln.r1 / z_base,
+                    ln.x1 / z_base,
+                );
                 lines.push(Line {
                     from: id_to_idx[&ln.from_node],
                     to: id_to_idx[&ln.to_node],

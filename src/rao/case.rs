@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::model::{BalancedNetwork, Model, ModelError};
 use crate::network::ShuntAdm;
-use crate::types::{Bus, Line, TapChanger, Transformer};
+use crate::network::{Bus, Line, TapChanger, Transformer};
 
 use super::{Crac, Network, Resolution};
 

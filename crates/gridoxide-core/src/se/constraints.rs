@@ -33,7 +33,7 @@
 //! sensitivity of the objective to each constraint — but nothing here consumes
 //! them yet.
 
-use crate::types::Bus;
+use crate::network::Bus;
 
 use super::SeNetwork;
 use super::jacobian::{Row, StateLayout};

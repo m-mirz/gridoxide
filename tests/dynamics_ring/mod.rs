@@ -23,11 +23,11 @@
 #![allow(dead_code)]
 
 use gridoxide::dynamics::json::{DynamicsData, DynamicsDocument, EventSpec, UnitSpec};
-use gridoxide::json::NetworkData;
 use gridoxide::model::dynamics::{
     AvrSpec, GenRoundParams, GovSpec, Limits, MachineSpec, SexsParams, Tgov1Params,
 };
-use gridoxide::types::{Bus, BusType, Line};
+use gridoxide::network::NetworkData;
+use gridoxide::network::{Bus, BusType, Line};
 
 pub const S_BASE: f64 = 100.0;
 /// Differential states per generating unit: machine 6, exciter 2, governor 2.

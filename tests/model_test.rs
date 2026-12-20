@@ -6,22 +6,22 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use gridoxide::linear::DcApproximation;
 use gridoxide::matpower::{self, MatpowerCase};
 use gridoxide::model::{
     Area, BalancedNetwork, Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid,
     Generator, Line, Load, Model, ModelError, Node, Power, PowerFlow, Switch, TapChanger,
     TapControl, TapStep, Transformer, Transformer3, Winding, ZeroSequence,
 };
+use gridoxide::network::ZipKind;
 use gridoxide::opf::ac::AcOpfOptions;
 use gridoxide::opf::dc::{DcOpf, DcOpfOptions};
 use gridoxide::opf::ipm::IpmSolver;
 use gridoxide::opf::{OptStatus, Solver, from_model};
-use gridoxide::outerloop::ControllerOutcome;
 use gridoxide::pgm::model::to_model;
 use gridoxide::pgm::{PgmInput, PgmNodeAsymOutput, PgmNodeOutput, PgmOutputData};
+use gridoxide::powerflow::linear::DcApproximation;
+use gridoxide::powerflow::outerloop::ControllerOutcome;
 use gridoxide::powerflow::{NetworkView, PowerFlowOptions, run_power_flow};
-use gridoxide::types::ZipKind;
 
 fn data(rel: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1152,7 +1152,7 @@ fn an_optimal_power_flow_serves_a_converter() {
         .insert("tie", Line::new("a far", "b far", 1.0, 5.0));
     let mut g = Generator::new("a far", 0.0, 0.0);
     (g.voltage, g.p_min, g.p_max) = (Some(100.0), Some(-500.0), Some(500.0));
-    g.cost = Some(gridoxide::cost::CostCurve::Polynomial {
+    g.cost = Some(gridoxide::model::cost::CostCurve::Polynomial {
         coefficients: vec![0.0, 20.0],
     });
     model.generators.insert("g", g);
@@ -1190,7 +1190,7 @@ fn fed_over_a_line(amps: [Option<f64>; 2]) -> Model {
     model.lines.insert("line", line);
     let mut g = Generator::new("a", 0.0, 0.0);
     (g.voltage, g.p_min, g.p_max) = (Some(100.0), Some(0.0), Some(500.0));
-    g.cost = Some(gridoxide::cost::CostCurve::Polynomial {
+    g.cost = Some(gridoxide::model::cost::CostCurve::Polynomial {
         coefficients: vec![0.0, 20.0],
     });
     model.generators.insert("g", g);
@@ -1236,7 +1236,7 @@ fn a_dc_optimal_power_flow_serves_a_converter() {
         .insert("tie", Line::new("a far", "b far", 1.0, 5.0));
     let mut g = Generator::new("a far", 0.0, 0.0);
     (g.voltage, g.p_min, g.p_max) = (Some(100.0), Some(-500.0), Some(500.0));
-    g.cost = Some(gridoxide::cost::CostCurve::Polynomial {
+    g.cost = Some(gridoxide::model::cost::CostCurve::Polynomial {
         coefficients: vec![0.0, 20.0],
     });
     model.generators.insert("g", g);
@@ -1417,7 +1417,9 @@ fn a_shared_slack_is_in_the_generators_output() {
     let model = row(&[(None, 100.0, 60.0), (None, 40.0, 60.0), (None, 30.0, 80.0)]);
     let buses = model.balanced().unwrap().buses.clone();
     let options = PowerFlowOptions {
-        distribute_slack: Some(gridoxide::outerloop::SlackDistribution::uniform(&buses)),
+        distribute_slack: Some(gridoxide::powerflow::outerloop::SlackDistribution::uniform(
+            &buses,
+        )),
         max_outer_iter: 60,
         ..options()
     };

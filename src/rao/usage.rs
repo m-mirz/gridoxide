@@ -48,7 +48,7 @@
 
 use std::collections::HashMap;
 
-use crate::linear::btheta::DcBranch;
+use crate::powerflow::linear::btheta::DcBranch;
 
 use super::crac::{Crac, State, UsageRule};
 use super::evaluate::{Network, Resolution, SecurityResult};

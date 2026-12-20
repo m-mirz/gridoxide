@@ -36,8 +36,8 @@
 //! large raw one — but "almost always" is not "always", and a caller that needs
 //! certainty can raise the limit to `m`.
 
-use crate::measurement::Measurement;
-use crate::types::Bus;
+use crate::network::Bus;
+use crate::se::measurement::Measurement;
 use gridoxide_sparse::sparse::RealFactorization;
 
 use super::SeNetwork;
@@ -345,8 +345,8 @@ fn residual_variance(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::branch_flow::Terminal;
-    use crate::measurement::{MeasurementKind, Target};
+    use crate::network::branch_flow::Terminal;
+    use crate::se::measurement::{MeasurementKind, Target};
     use crate::se::measurement_functions;
     use crate::se::nr::{SeOptions, estimate, flat_start};
 

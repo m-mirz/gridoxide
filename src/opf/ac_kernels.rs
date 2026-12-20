@@ -35,7 +35,7 @@
 
 use num_complex::Complex;
 
-use crate::branch_flow::BranchParams;
+use crate::network::branch_flow::BranchParams;
 
 /// A terminal flow and its derivatives in the four local variables
 /// `[θ_near, θ_far, |V|_near, |V|_far]`.

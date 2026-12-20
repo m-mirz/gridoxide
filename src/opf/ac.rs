@@ -60,22 +60,22 @@
 //! branch limits and the flow definitions all come from it. The evaluation
 //! goes element by element over flat arrays (`ac_kernels.rs`), each element
 //! writing its own entries: the shape a GPU kernel needs. It equals the
-//! Y-bus formulas of [`injection_hessian`](crate::injection_hessian) to
+//! Y-bus formulas of [`injection_hessian`](crate::analysis::injection_hessian) to
 //! rounding (`opf_ac_test.rs` holds it to them).
 
 use std::collections::HashMap;
 
 use num_complex::Complex;
 
-use crate::branch_flow::{BranchParams, Terminal, branch_params};
+use crate::network::branch_flow::{BranchParams, Terminal, branch_params};
 
 #[path = "ac_kernels.rs"]
 mod kernels;
 use crate::network::YBusSparse;
+use crate::network::{Bus, BusType, Line, Transformer};
 use crate::opf::model::CostCurve;
 use crate::opf::nlp::{NlpOptions, NlpSolution, NonlinearProblem};
 use crate::opf::{OpfError, OptStatus};
-use crate::types::{Bus, BusType, Line, Transformer};
 
 /// A generator, resolved onto a bus, in per-unit.
 #[derive(Clone, Debug)]
@@ -530,7 +530,7 @@ impl AcOpf {
         let mut flows_to = Vec::with_capacity(self.params.len());
         for branch in &self.params {
             let at = |terminal| {
-                let (p, q) = crate::branch_flow::terminal_flow(branch, terminal, &v);
+                let (p, q) = crate::network::branch_flow::terminal_flow(branch, terminal, &v);
                 (p * base, q * base)
             };
             flows.push(at(Terminal::From));

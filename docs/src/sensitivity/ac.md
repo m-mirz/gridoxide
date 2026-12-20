@@ -200,8 +200,8 @@ converge, rather than printing derivatives of nothing.
 From Rust:
 
 ```rust
-use gridoxide::ac_sensitivity::{AcSensitivity, Function, Variable};
-use gridoxide::branch_flow::Terminal;
+use gridoxide::analysis::ac_sensitivity::{AcSensitivity, Function, Variable};
+use gridoxide::network::branch_flow::Terminal;
 
 let sens = AcSensitivity::new(&solved_buses, &ybus, &lines, &transformers)
     .expect("nonsingular at a converged point");

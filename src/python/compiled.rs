@@ -12,17 +12,19 @@ use super::{
     BatchResult, ContingencyResult, Float64Buffer, overrides_to_scenarios, parse_backend,
     parse_dc_approximation,
 };
-use crate::batch::{BatchSolver, BatchStart, Scenario, uniform_load_scaling};
-use crate::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
-use crate::linear::{
+use crate::model::{BalancedNetwork, Model};
+use crate::network::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
+use crate::network::{Bus, BusType};
+use crate::network::{YBusSparse, linear_initial_guess, without_supply};
+use crate::powerflow::batch::{BatchSolver, BatchStart, Scenario, uniform_load_scaling};
+use crate::powerflow::linear::{
     DcIslandStatus, DcOptions, DcSensitivity, DcSolution, DcSolver, LinearIslandStatus,
     dc_branches, linear_power_flow, shunts_as_load,
 };
-use crate::model::{BalancedNetwork, Model};
-use crate::network::{YBusSparse, linear_initial_guess, without_supply};
+use crate::powerflow::solver::{
+    IslandReport, IslandStatus, JacobianBackend, PersistentSolver, SolveStatus,
+};
 use crate::powerflow::{PowerFlowInit, PowerFlowMethod};
-use crate::solver::{IslandReport, IslandStatus, JacobianBackend, PersistentSolver, SolveStatus};
-use crate::types::{Bus, BusType};
 
 fn parse_method(name: &str) -> PyResult<PowerFlowMethod> {
     match name {
@@ -470,10 +472,11 @@ impl CompiledModel {
                 let remote = network.machines.iter().any(|m| m.at_bus != m.controls_bus);
                 let distribution = match slack_weights {
                     Some(weights) => {
-                        Some(crate::outerloop::SlackDistribution::from_weights(weights))
+                        Some(crate::powerflow::outerloop::SlackDistribution::from_weights(weights))
                     }
-                    None => distribute_slack
-                        .then(|| crate::outerloop::SlackDistribution::uniform(&self.buses)),
+                    None => distribute_slack.then(|| {
+                        crate::powerflow::outerloop::SlackDistribution::uniform(&self.buses)
+                    }),
                 };
                 self.islands =
                     if enforce_q_limits || distribution.is_some() || control_taps || remote {
@@ -620,7 +623,7 @@ impl CompiledModel {
     /// controlled quantity), `"hunting"` (it reversed direction too often to be
     /// converging), or `"unfinished"`.
     fn tap_controllers<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
-        use crate::outerloop::ControllerOutcome;
+        use crate::powerflow::outerloop::ControllerOutcome;
         let Some(outer) = self.outer.as_ref() else {
             return Ok(Vec::new());
         };
@@ -676,10 +679,12 @@ impl CompiledModel {
                 d.set_item(
                     "outcome",
                     match r.outcome {
-                        crate::outerloop::RemoteOutcome::Held => "held",
-                        crate::outerloop::RemoteOutcome::Insensitive => "insensitive",
-                        crate::outerloop::RemoteOutcome::Unfinished => "unfinished",
-                        crate::outerloop::RemoteOutcome::AtReactiveLimit => "at_reactive_limit",
+                        crate::powerflow::outerloop::RemoteOutcome::Held => "held",
+                        crate::powerflow::outerloop::RemoteOutcome::Insensitive => "insensitive",
+                        crate::powerflow::outerloop::RemoteOutcome::Unfinished => "unfinished",
+                        crate::powerflow::outerloop::RemoteOutcome::AtReactiveLimit => {
+                            "at_reactive_limit"
+                        }
                     },
                 )?;
                 Ok(d.unbind())
@@ -719,7 +724,7 @@ impl CompiledModel {
         tol: f64,
         max_iter: usize,
     ) -> PyResult<Py<PyDict>> {
-        use crate::qv::{QvOptions, QvStatus, qv_curve};
+        use crate::analysis::qv::{QvOptions, QvStatus, qv_curve};
 
         let curve = qv_curve(
             &self.start,
@@ -797,7 +802,7 @@ impl CompiledModel {
     /// machine `{id, at_bus, q, q_min, q_max, at_limit, share}`, per unit. `unattributed` is what no
     /// machine could take.
     fn machine_dispatch(&self, py: Python<'_>) -> PyResult<Vec<Py<PyDict>>> {
-        let split = crate::dispatch::allocate(
+        let split = crate::analysis::dispatch::allocate(
             &self.network.machines,
             &self.network.nonregulating_q(),
             &self.buses,
@@ -814,9 +819,9 @@ impl CompiledModel {
                 d.set_item(
                     "basis",
                     match bd.basis {
-                        crate::dispatch::KeyBasis::Explicit => "explicit",
-                        crate::dispatch::KeyBasis::Capability => "capability",
-                        crate::dispatch::KeyBasis::Uniform => "uniform",
+                        crate::analysis::dispatch::KeyBasis::Explicit => "explicit",
+                        crate::analysis::dispatch::KeyBasis::Capability => "capability",
+                        crate::analysis::dispatch::KeyBasis::Uniform => "uniform",
                     },
                 )?;
                 let machines: Vec<Py<PyDict>> = bd
@@ -872,7 +877,7 @@ impl CompiledModel {
                         (
                             l.name.to_string(),
                             l.iterations,
-                            l.status == crate::outerloop::OuterLoopStatus::Stable,
+                            l.status == crate::powerflow::outerloop::OuterLoopStatus::Stable,
                         )
                     })
                     .collect()

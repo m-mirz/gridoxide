@@ -22,13 +22,13 @@ use super::{
     Fault, FaultCurrent, Generator, Infeed, Model, ModelError, ShortCircuit, Table, Transformer,
     Transformer3, Winding,
 };
-use crate::branch_flow::Terminal;
+use crate::network::branch_flow::Terminal;
+use crate::network::topology::clamp_branch_impedance;
 use crate::shortcircuit::{
     DecayingSource, EQUIVALENT_FREQUENCY_RATIO, FaultPhase, FaultType, IecFault, IecShortCircuit,
     SeqBranch, SeqNetwork, SeqShunt, SequenceValue, VoltageScaling, breaking_current, c_factor,
     peak_current,
 };
-use crate::topology::clamp_branch_impedance;
 
 type C = Complex<f64>;
 const ZERO: C = Complex::new(0.0, 0.0);

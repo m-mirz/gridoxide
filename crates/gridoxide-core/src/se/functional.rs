@@ -24,8 +24,8 @@
 
 use num_complex::Complex;
 
-use crate::branch_flow::Terminal;
-use crate::measurement::Target;
+use crate::network::branch_flow::Terminal;
+use crate::se::measurement::Target;
 
 use super::SeNetwork;
 
@@ -330,9 +330,9 @@ impl SeNetwork {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::branch_flow::{terminal_flow, terminal_flow_derivs};
+    use crate::network::branch_flow::{terminal_flow, terminal_flow_derivs};
 
-    fn state(buses: &[crate::types::Bus]) -> Vec<Complex<f64>> {
+    fn state(buses: &[crate::network::Bus]) -> Vec<Complex<f64>> {
         buses
             .iter()
             .map(|b| Complex::from_polar(b.voltage_mag, b.voltage_ang))

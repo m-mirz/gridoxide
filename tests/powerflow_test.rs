@@ -1,4 +1,4 @@
-use gridoxide::json::NetworkData;
+use gridoxide::network::NetworkData;
 use gridoxide::powerflow::{NetworkView, run_power_flow};
 use std::fs;
 use std::path::PathBuf;

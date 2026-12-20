@@ -13,13 +13,13 @@ use std::path::PathBuf;
 
 use num_complex::Complex;
 
-use gridoxide::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
-use gridoxide::linear::{
-    DcApproximation, DcIslandStatus, DcOptions, DcSolution, dc_branches, dc_power_flow,
-};
+use gridoxide::network::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
+use gridoxide::network::{Bus, BusType, Line, Transformer};
 use gridoxide::network::{build_ybus, stamp_shunts};
 use gridoxide::pgm::{PgmInput, node_id_to_idx, pgm_shunts_1ph, pgm_to_buses_and_branches};
-use gridoxide::types::{Bus, BusType, Line, Transformer};
+use gridoxide::powerflow::linear::{
+    DcApproximation, DcIslandStatus, DcOptions, DcSolution, dc_branches, dc_power_flow,
+};
 
 mod common;
 
@@ -297,7 +297,7 @@ fn link_branches_get_a_positive_susceptance() {
     // transformer whose series admittance is the ideal-connection constant.
     let links = transformers
         .iter()
-        .filter(|t| t.y_series == gridoxide::topology::IDEAL_CONNECTION_Y)
+        .filter(|t| t.y_series == gridoxide::network::topology::IDEAL_CONNECTION_Y)
         .count();
     assert!(
         links > 0,

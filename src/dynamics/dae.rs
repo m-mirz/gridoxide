@@ -42,7 +42,7 @@
 //! for the power flow — has none of that structure: every entry moves every
 //! iteration. This module is modelled on that one's *shape* (analyze once,
 //! refill values at fixed offsets, hand the values to
-//! [`LinearSolver::factor_and_solve_values`](crate::solver::LinearSolver)) and
+//! [`LinearSolver::factor_and_solve_values`](crate::powerflow::solver::LinearSolver)) and
 //! reuses none of its arithmetic.
 //!
 //! # Variable order

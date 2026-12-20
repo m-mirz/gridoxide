@@ -110,7 +110,7 @@ fn the_abi_reproduces_a_direct_rust_solve_exactly() {
         let mut ybus = gridoxide::network::build_ybus(buses.len(), &lines, &transformers);
         gridoxide::network::stamp_shunts(&mut ybus, &shunts);
         let ybus = ybus.finish();
-        gridoxide::solver::newton_raphson(&mut buses, &ybus, 1e-8, 20);
+        gridoxide::powerflow::solver::newton_raphson(&mut buses, &ybus, 1e-8, 20);
 
         for i in 0..buses.len() {
             assert_eq!(vm[i], buses[i].voltage_mag, "{name} bus {i}: |V|");
@@ -190,9 +190,9 @@ fn the_array_path_agrees_with_the_document_path() {
 
     // The same network built directly in Rust.
     let mut direct = vec![
-        gridoxide::types::Bus {
+        gridoxide::network::Bus {
             idx: 0,
-            bus_type: gridoxide::types::BusType::Slack,
+            bus_type: gridoxide::network::BusType::Slack,
             voltage_mag: 1.0,
             voltage_ang: 0.0,
             p_spec: 0.0,
@@ -202,9 +202,9 @@ fn the_array_path_agrees_with_the_document_path() {
             u_rated: 1.0,
             zip_terms: Vec::new(),
         },
-        gridoxide::types::Bus {
+        gridoxide::network::Bus {
             idx: 1,
-            bus_type: gridoxide::types::BusType::PQ,
+            bus_type: gridoxide::network::BusType::PQ,
             voltage_mag: 1.0,
             voltage_ang: 0.0,
             p_spec: -0.5,
@@ -215,7 +215,7 @@ fn the_array_path_agrees_with_the_document_path() {
             zip_terms: Vec::new(),
         },
     ];
-    let direct_lines = vec![gridoxide::types::Line {
+    let direct_lines = vec![gridoxide::network::Line {
         from: 0,
         to: 1,
         r: 0.02,
@@ -224,7 +224,7 @@ fn the_array_path_agrees_with_the_document_path() {
         g_shunt: 0.0,
     }];
     let ybus = gridoxide::network::build_ybus(2, &direct_lines, &[]).finish();
-    gridoxide::solver::newton_raphson(&mut direct, &ybus, 1e-8, 20);
+    gridoxide::powerflow::solver::newton_raphson(&mut direct, &ybus, 1e-8, 20);
 
     for i in 0..2 {
         assert_eq!(vm[i], direct[i].voltage_mag, "bus {i}: |V|");

@@ -47,10 +47,10 @@
 //! has moved in one direction it will not be moved back, since a protection
 //! scheme does not hunt.
 
-use crate::linear::DcOptions;
-use crate::linear::btheta::dc_branches;
-use crate::linear::sensitivity::DcSensitivity;
-use crate::types::Transformer;
+use crate::network::Transformer;
+use crate::powerflow::linear::DcOptions;
+use crate::powerflow::linear::btheta::dc_branches;
+use crate::powerflow::linear::sensitivity::DcSensitivity;
 
 use super::crac::{Crac, ElementaryAction, InstantKind, RangeActionKind, State, UsageRule};
 use super::evaluate::{CnecResult, FlowModel, Network, Resolution, evaluate_model};
@@ -866,10 +866,10 @@ fn violated(
     // be honoured rather than ignored. Derived from the network, because a CRAC
     // does not say where its elements are — the same source
     // `usage::branch_countries` reads for the search.
-    let branches = crate::linear::btheta::dc_branches(
+    let branches = crate::powerflow::linear::btheta::dc_branches(
         view.lines,
         view.transformers,
-        crate::linear::DcOptions::default(),
+        crate::powerflow::linear::DcOptions::default(),
     );
     let countries = super::usage::branch_countries(crac, &view, resolution, &branches);
     measure(crac, &view, resolution, open, model)

@@ -17,7 +17,7 @@
 use num_complex::Complex;
 
 use crate::network::ShuntAdm;
-use crate::types::{Bus, BusType, Line, Transformer};
+use crate::network::{Bus, BusType, Line, Transformer};
 
 /// A complex number, as C sees it. Layout-compatible with `double[2]`,
 /// `std::complex<double>` and `double _Complex`.

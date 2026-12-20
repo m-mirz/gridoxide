@@ -22,8 +22,8 @@ use gridoxide::model::dynamics::{
     AvrSpec, GenRoundParams, GenRoundSaturatedParams, GenSalientParams, GenSalientSaturatedParams,
     MachineSpec, Saturation, StepUp,
 };
+use gridoxide::network::{Bus, BusType, Line};
 use gridoxide::network::{build_ybus, power_injections};
-use gridoxide::types::{Bus, BusType, Line};
 
 const S_BASE: f64 = 100.0;
 const F_NOM: f64 = 50.0;
@@ -157,7 +157,7 @@ fn chain(reactances: &[f64]) -> (Vec<Bus>, Vec<Line>, Complex<f64>) {
     );
     assert_eq!(
         report.stats.status,
-        gridoxide::solver::SolveStatus::Converged
+        gridoxide::powerflow::solver::SolveStatus::Converged
     );
     let ybus = build_ybus(report.buses.len(), &lines, &[]).finish();
     let (p, q) = power_injections(&report.buses, &ybus);

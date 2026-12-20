@@ -9,14 +9,12 @@
 
 use std::path::{Path, PathBuf};
 
-use gridoxide::branch_flow::Terminal;
 use gridoxide::cgmes::model::{add_gridox, to_model};
 use gridoxide::cgmes::{CgmesTopologyMode, CimDataset, load_profiles};
 use gridoxide::gridox_file::GridoxFile;
-use gridoxide::linear::btheta::dc_branches;
-use gridoxide::linear::{DcApproximation, DcOptions};
 use gridoxide::matpower::{self, MatpowerCase};
 use gridoxide::model::Model;
+use gridoxide::network::branch_flow::Terminal;
 use gridoxide::opf::ac::{
     AcOpf, AcOpfFormulation, AcOpfNetwork, AcOpfOptions, AcOpfResult, RatedQuantity,
 };
@@ -25,6 +23,8 @@ use gridoxide::opf::from_model;
 use gridoxide::opf::ipm::IpmSolver;
 use gridoxide::opf::nlp::NonlinearProblem;
 use gridoxide::opf::{OptStatus, Solver};
+use gridoxide::powerflow::linear::btheta::dc_branches;
+use gridoxide::powerflow::linear::{DcApproximation, DcOptions};
 use gridoxide::powerflow::{PowerFlowInit, PowerFlowOptions};
 
 /// PGLib v23.07's DC and AC objectives, from `BASELINE.md`. Infinite where it has none: the

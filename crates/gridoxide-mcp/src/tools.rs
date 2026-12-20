@@ -5,11 +5,11 @@
 
 use std::fmt::Write as _;
 
-use gridoxide::branch_flow::{Terminal, branch_params, terminal_flow};
 use gridoxide::load::{Network, SolveSettings};
+use gridoxide::network::BusType;
+use gridoxide::network::branch_flow::{Terminal, branch_params, terminal_flow};
 use gridoxide::powerflow::PowerFlowReport;
-use gridoxide::solver::{IslandStatus, SolveStatus};
-use gridoxide::types::BusType;
+use gridoxide::powerflow::solver::{IslandStatus, SolveStatus};
 use num_complex::Complex;
 use serde_json::{Value, json};
 

@@ -15,20 +15,20 @@
 mod common;
 use crate::pglib;
 
-use gridoxide::continuation::{
+use gridoxide::analysis::continuation::{
     ContinuationOptions, CriticalPointKind, LoadingDirection, run_continuation,
 };
+use gridoxide::network::{Bus, BusType, Line};
 use gridoxide::network::{build_ybus, power_injections};
 use gridoxide::pgm::{PgmInput, pgm_to_buses_and_branches};
 use gridoxide::powerflow::PowerFlowOptions;
-use gridoxide::types::{Bus, BusType, Line};
 
 fn fixture(
     name: &str,
 ) -> (
     Vec<Bus>,
-    Vec<gridoxide::types::Line>,
-    Vec<gridoxide::types::Transformer>,
+    Vec<gridoxide::network::Line>,
+    Vec<gridoxide::network::Transformer>,
 ) {
     let raw = pglib::read(name, ".json");
     let input: PgmInput = serde_json::from_str(&raw).expect("parse");
@@ -332,7 +332,7 @@ fn case118_maximum_is_limit_induced_and_sits_on_its_event() {
     );
     assert_ne!(
         past.stats.status,
-        gridoxide::solver::SolveStatus::Converged,
+        gridoxide::powerflow::solver::SolveStatus::Converged,
         "past a limit-induced maximum there should be no operating point to find"
     );
 }

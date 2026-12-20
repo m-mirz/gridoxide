@@ -12,9 +12,9 @@ use std::collections::HashMap;
 use gridoxide::dynamics::dyr::{self, DyrError, DyrWarning, MachineData};
 use gridoxide::dynamics::json::{DynamicsData, DynamicsDocument};
 use gridoxide::dynamics::{DynamicsOptions, DynamicsStatus, run_dynamics};
-use gridoxide::json::NetworkData;
 use gridoxide::model::dynamics::{AvrSpec, GovSpec, MachineSpec};
-use gridoxide::types::{Bus, BusType, Line};
+use gridoxide::network::NetworkData;
+use gridoxide::network::{Bus, BusType, Line};
 
 const FIXTURE: &str = "tests/data/dynamics/two_machine.dyr";
 

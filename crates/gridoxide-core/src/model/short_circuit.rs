@@ -4,10 +4,10 @@
 use num_complex::Complex;
 use serde::{Deserialize, Serialize};
 
-use super::phases::Passive;
 use super::topology::{Branches, Topology};
+use super::unbalanced::Passive;
 use super::{Correction, Decision, IecNetwork, Model, ModelError, Table};
-use crate::branch_flow::Terminal;
+use crate::network::branch_flow::Terminal;
 use crate::network::source_impedance_pu_seq;
 use crate::shortcircuit::{
     self, FaultAdmittance, FaultPhase, FaultType, ScNetwork3Ph, ScSource, ShortCircuitError,

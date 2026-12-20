@@ -46,9 +46,9 @@
 //! session with `capacity` 1, or the other slots are masked out at every
 //! step.
 
+use gridoxide_core::network::{Bus, Line, Transformer};
 use gridoxide_core::network::{ShuntAdm, YBusSparse};
-use gridoxide_core::scenario::Scenario;
-use gridoxide_core::types::{Bus, Line, Transformer};
+use gridoxide_core::powerflow::scenario::Scenario;
 
 use crate::cuda::Range;
 use crate::cudss::{CudssBatch, CudssShared};
