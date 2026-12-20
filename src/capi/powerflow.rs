@@ -60,12 +60,6 @@ fn backend_of(backend: GridoxideBackend) -> Result<JacobianBackend, String> {
         GridoxideBackend::Klu => {
             Err("backend KLU needs gridoxide built with the `klu` feature".to_string())
         }
-        #[cfg(feature = "pardiso")]
-        GridoxideBackend::Pardiso => Ok(JacobianBackend::Pardiso),
-        #[cfg(not(feature = "pardiso"))]
-        GridoxideBackend::Pardiso => {
-            Err("backend PARDISO needs gridoxide built with the `pardiso` feature".to_string())
-        }
     }
 }
 

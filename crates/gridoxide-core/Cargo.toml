@@ -31,4 +31,3 @@ parallel = ["faer/rayon", "gridoxide-sparse/parallel"]
 # The two FFI sparse backends, as `JacobianBackend` variants. Both are built
 # in gridoxide-sparse; see its features for what each needs.
 klu = ["gridoxide-sparse/klu"]
-pardiso = ["gridoxide-sparse/pardiso"]

@@ -2,7 +2,7 @@
 
 The Y-bus admittance matrix and Newton-Raphson Jacobian are stored and factored as **sparse**
 matrices, not dense ones. This page covers why that matters, how factorization work is reused across
-solves, and what the five interchangeable linear-solver backends are.
+solves, and what the four interchangeable linear-solver backends are.
 
 ## Why sparse
 
@@ -106,39 +106,17 @@ above.
 
 [Inside KLU](./klu.md) is a walkthrough of this port specifically.
 
-### `Pardiso`
-
-`crates/gridoxide-sparse/src/sparse_pardiso.rs`, needs `cargo build --features pardiso` and `MKLROOT` set at build time. The
-same scalar Jacobian as `Scalar`, solved by
-[Intel oneMKL's PARDISO](https://www.intel.com/content/www/us/en/docs/onemkl/developer-reference-c/)
-direct solver. Unlike `Klu`, nothing is vendored — MKL is proprietary (Intel Simplified Software
-License, not OSS), so this only dynamically links a locally-installed oneMKL (`libmkl_rt.so`,
-discovered via `MKLROOT`, e.g. `source /opt/intel/oneapi/setvars.sh`) and generates FFI bindings via
-`bindgen` against *that install's own* `mkl_pardiso.h`. No MKL header or source is copied into this
-repo.
-
-PARDISO's C API is one function called repeatedly with different `phase` values against a persistent
-opaque handle, rather than KLU's separate analyze/factor/refactor/solve functions. `mtype = 11`
-(real, nonsymmetric) and `iparm[34] = 1` (0-based indexing) are the two settings that matter for
-matching gridoxide's CSR/CSC conventions.
-
-**Not built or tested in CI** — no CI runner has MKL installed — so this is a
-local/manual-verification-only backend.
-
 ## How they compare
 
-All four alternatives are strictly parallel to `Scalar`, not replacements. A bug in any of them
+The three alternatives are strictly parallel to `Scalar`, not replacements. A bug in any of them
 can't affect `newton_raphson`'s default behavior, and every existing test keeps using `Scalar` unless
 it explicitly opts into a different backend.
 
-All five backends produce **identical converged voltages at every scale** — these are purely
+All four backends produce **identical converged voltages at every scale** — these are purely
 performance comparisons, not correctness trade-offs. In rough terms:
 
 - `Block`, `Klu`, and `KluNative` are all meaningfully faster than `Scalar`.
 - `Klu` and `KluNative` land close to each other, slightly ahead of `Block`.
-- `Pardiso` carries a largely size-independent fixed setup cost from its default matching/scaling
-  preprocessing, making it the slowest backend at small problem sizes — even behind `Scalar` — though
-  it scales better than `Scalar` as node count grows.
 
 PGM is clearly faster than any gridoxide backend on synthetic radial-distribution/LV topology. On
 real-world *transmission*-topology grids, gridoxide's `Klu` backend is frequently faster than

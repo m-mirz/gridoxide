@@ -64,7 +64,7 @@ jobs:
           restore-keys: ${{ runner.os }}-${{ matrix.rust_target }}-cargo-release-
 
       # gridoxide-cli's default features: every one that needs no system
-      # library; klu, pardiso, opf-highs, opf-ipopt and smallsignal-arpack each
+      # library; klu, opf-highs, opf-ipopt and smallsignal-arpack each
       # link one, so they stay off.
       - name: Build gridox
         run: cargo build --release -p gridoxide-cli --target ${{ matrix.rust_target }}

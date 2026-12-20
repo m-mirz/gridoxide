@@ -52,15 +52,8 @@ fn parse_backend(name: &str) -> PyResult<JacobianBackend> {
              (maturin develop --features python,klu)",
         )),
         "klu_native" => Ok(JacobianBackend::KluNative),
-        #[cfg(feature = "pardiso")]
-        "pardiso" => Ok(JacobianBackend::Pardiso),
-        #[cfg(not(feature = "pardiso"))]
-        "pardiso" => Err(PyValueError::new_err(
-            "the 'pardiso' backend needs the crate's `pardiso` Cargo feature enabled too \
-             (maturin develop --features python,pardiso, with MKLROOT set)",
-        )),
         other => Err(PyValueError::new_err(format!(
-            "unknown backend '{other}', expected 'scalar', 'block', 'klu', 'klu_native', or 'pardiso'"
+            "unknown backend '{other}', expected 'scalar', 'block', 'klu', or 'klu_native'"
         ))),
     }
 }

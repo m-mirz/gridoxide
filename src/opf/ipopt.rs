@@ -7,7 +7,7 @@
 //!
 //! Reached through gridoxide's own bindgen-generated FFI against a system
 //! install's `IpStdCInterface.h`, not through a wrapper crate. The same
-//! approach [`highs`](super::highs) and the KLU/PARDISO backends take.
+//! approach [`highs`](super::highs) and the KLU backend take.
 //!
 //! # What the comparison is worth, and what it is not
 //!

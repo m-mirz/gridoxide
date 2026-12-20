@@ -53,18 +53,6 @@ pub enum JacobianBackend {
     /// are faithful translations.
     #[default]
     KluNative,
-    /// Experimental, opt-in, only compiled with the `pardiso` Cargo feature:
-    /// the same scalar Jacobian as `Scalar`, solved via **Intel oneMKL's
-    /// PARDISO** sparse direct solver, linked dynamically against a
-    /// locally-installed oneMKL (`sparse_pardiso::PardisoRealSystem`) —
-    /// needs `MKLROOT` set at build time (see
-    /// `docs/src/solvers/backends.md`). Unlike `Klu`, nothing is vendored:
-    /// MKL is
-    /// proprietary, so this only links a system install rather than
-    /// compiling any bundled source. Not built or tested in CI (no MKL on
-    /// CI runners) — local/manual-verification-only.
-    #[cfg(feature = "pardiso")]
-    Pardiso,
 }
 
 impl JacobianBackend {
@@ -77,8 +65,6 @@ impl JacobianBackend {
             JacobianBackend::KluNative => LuBackend::KluNative,
             #[cfg(feature = "klu")]
             JacobianBackend::Klu => LuBackend::Klu,
-            #[cfg(feature = "pardiso")]
-            JacobianBackend::Pardiso => LuBackend::Pardiso,
         }
     }
 }

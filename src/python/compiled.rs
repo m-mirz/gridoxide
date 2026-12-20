@@ -60,7 +60,7 @@ fn parse_init(name: &str) -> PyResult<PowerFlowInit> {
 /// A bus is one node, or several joined by closed switches. `bus_ids()` and `branch_ids()` name
 /// what an index is of, and `bus_of(node)` is the index of a node.
 //
-// `unsendable`: with the `klu` or `pardiso` feature `PersistentSolver` owns raw pointers into state
+// `unsendable`: with the `klu` feature `PersistentSolver` owns raw pointers into state
 // of a library that is not safe to use from several threads.
 #[pyclass(unsendable, module = "gridoxide")]
 pub(super) struct CompiledModel {

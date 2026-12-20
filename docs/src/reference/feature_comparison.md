@@ -53,7 +53,7 @@ gridoxide column is a summary; the chapter linked in each cell has the details.
 | **Reliability / adequacy** (Monte Carlo, LOLE/EENS) | ❌ no match for reliability/monte-carlo/LOLE/EENS in its tree | ❌ same | ❌ same | ✅ under `Simulations/` | not surveyed | ❌ |
 | **Protection coordination** (relay curves, selectivity) | ❌ explicitly not simulated — "ignore the protection, that are NOT simulated" in its own examples | ❌ no match in its tree | ❌ same | not surveyed | ✅ `protection` package | ❌ |
 | **Input formats** beyond CGMES | ⚠️ ingests from pandapower and pypowsybl/IIDM rather than reading files itself | ⚠️ own PGM format only | ✅ IIDM native | ✅ Matpower, PSS/E RAW | ✅ Matpower / PYPOWER | ⚠️ PGM-JSON, native JSON, [MATPOWER](../import/matpower.md), [UCTE-DEF](../import/ucte.md), [IIDM](../import/iidm.md); no PSS/E RAW |
-| Sparse solver | KLU/Eigen/NICSLU/CKTSO, pluggable at runtime | hand-rolled 2×2-block LU, pivot perturbation off by default | KLU via JNI (primary path) | SciPy's SuperLU, not pluggable | SciPy's `spsolve`, optionally UMFPACK | faer, own 2×2-block LU, KLU, own Rust KLU port, oneMKL PARDISO; [backends](../solvers/backends.md) |
+| Sparse solver | KLU/Eigen/NICSLU/CKTSO, pluggable at runtime | hand-rolled 2×2-block LU, pivot perturbation off by default | KLU via JNI (primary path) | SciPy's SuperLU, not pluggable | SciPy's `spsolve`, optionally UMFPACK | faer, own 2×2-block LU, KLU, own Rust KLU port; [backends](../solvers/backends.md) |
 
 ## Per-tool notes
 

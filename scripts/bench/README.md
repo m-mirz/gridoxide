@@ -20,7 +20,6 @@ Every script here runs purely in Python via gridoxide's native bindings (`src/py
 pip install maturin
 maturin develop --release --features python         # scalar + block backends
 maturin develop --release --features python,klu     # + klu (needs a C compiler, libclang)
-maturin develop --release --features python,pardiso # + pardiso (needs MKLROOT set)
 ```
 
 `maturin develop` needs an active virtualenv (or `VIRTUAL_ENV=/path/to/venv`). The `python` feature is
@@ -62,7 +61,7 @@ python3 scripts/bench/bench_gridoxide_native.py grid.json [backend]   # pure-Pyt
 ```
 
 - `repeat-count` (default 1) — re-runs the solve, for stable averages and for `perf record` sampling.
-- `backend` — `scalar` (default), `block`, `klu`, `klu_native`, `pardiso`. See `docs/src/solvers/backends.md`.
+- `backend` — `scalar` (default), `block`, `klu`, `klu_native`. See `docs/src/solvers/backends.md`.
 - `mode` — `cold` (default, fresh symbolic factorization per repeat) or `warm` (one `PersistentSolver` reused).
   Use `warm` for any comparison against another tool.
 
@@ -81,15 +80,14 @@ vs `u_pu min/max`) should match closely — a large mismatch means the compariso
 
 `newton_raphson`-only ms/run (200 warm repeats) vs PGM's `mean` (5 warm runs):
 
-| Nodes | Scalar | Block | Klu | KluNative | Pardiso | PGM |
-|---|---|---|---|---|---|---|
-| 192 | 1.28 | 0.52 | 0.44 | 0.45 | 2.06 | 0.42 |
-| 1,003 | 7.86 | 2.80 | 2.52 | 2.69 | 5.06 | 0.93 |
-| 2,605 | 20.97 | 6.81 | 6.04 | 6.56 | 11.73 | 2.49 |
+| Nodes | Scalar | Block | Klu | KluNative | PGM |
+|---|---|---|---|---|---|
+| 192 | 1.28 | 0.52 | 0.44 | 0.45 | 0.42 |
+| 1,003 | 7.86 | 2.80 | 2.52 | 2.69 | 0.93 |
+| 2,605 | 20.97 | 6.81 | 6.04 | 6.56 | 2.49 |
 
 **PGM is faster than every gridoxide backend on this topology, warm-vs-warm — a real, standing gap.**
-`KluNative` tracks `Klu` closely (1.02–1.09x). `Pardiso` is 2–4.7x slower than `Klu`: its default nonsymmetric
-matching/scaling preprocessing carries a roughly size-independent fixed cost that dominates at these sizes.
+`KluNative` tracks `Klu` closely (1.02–1.09x).
 Contrast with §4, where gridoxide's `Klu` is often *faster* than lightsim2grid's KLU-backed C++ solver on
 transmission topologies — the result depends heavily on grid topology, not implementation language.
 
@@ -144,26 +142,26 @@ Individual tools also run standalone: `matpower_to_pgm.py`, `bench_pgm.py`, `ben
 
 Warm-run mean, 5 timed calls on one persistent model per tool, ms:
 
-| case | buses | scalar | block | klu | klu_native | pardiso⁵ | PGM | lightsim2grid (KLU) | pypowsybl | pandapower | VeraGrid |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| case14 | 15 | 0.042 | 0.032 | 0.059 | 0.027 | 0.074 | 0.155 | 0.028 | 1.985 | 14.547 | 3.083 |
-| case118 | 119 | 0.211 | 0.164 | 0.106 | 0.111 | 0.340 | FAILED¹ | 0.149 | 4.969 | 15.445 | 6.389 |
-| case_illinois200 | 201 | 0.664 | 0.296 | 0.257 | 0.269 | 0.649 | 0.585 | 0.329 | 6.816 | 15.741 | 7.131 |
-| case300 | 301 | 1.709 | 0.582 | 0.490 | 0.512 | 1.525 | FAILED¹ | 0.528 | 9.578 | 19.078 | 11.577 |
-| case1354pegase | 1355 | 6.665 | 2.969 | 2.393 | 3.167 | 3.626 | FAILED² | 2.575 | 38.163 | 22.155 | 48.832 |
-| case1888rte | 1889 | 10.343 | 3.951 | 3.716 | 3.429 | 4.617 | FAILED¹ | FAILED³ | FAILED⁴ | 26.073 | FAILED⁶ |
-| case2848rte | 2849 | 18.166 | 6.202 | 5.255 | 5.347 | 7.213 | FAILED¹ | 7.699 | FAILED⁴ | 30.648 | 87.872 |
-| case2869pegase | 2870 | 18.856 | 7.366 | 6.109 | 6.731 | 8.270 | FAILED² | 6.135 | 97.341 | 31.530 | 99.871 |
-| case3120sp | 3121 | 18.793 | 6.553 | 5.323 | 6.078 | 7.108 | FAILED² | 6.297 | 81.665 | 29.024 | 97.111 |
-| case6495rte | 6496 | 61.226 | 19.387 | 16.721 | 19.994 | 20.931 | FAILED² | FAILED³ | FAILED⁴ | 111.096 | FAILED⁶ |
-| case6515rte | 6516 | 73.762 | 22.021 | 18.578 | 22.537 | 25.251 | FAILED² | FAILED³ | FAILED⁴ | 49.822 | FAILED⁶ |
-| case9241pegase | 9242 | 110.813 | 33.835 | 29.260 | 34.623 | 35.644 | FAILED² | 27.460 | 384.882 | 75.689 | 384.093 |
+| case | buses | scalar | block | klu | klu_native | PGM | lightsim2grid (KLU) | pypowsybl | pandapower | VeraGrid |
+|---|---|---|---|---|---|---|---|---|---|---|
+| case14 | 15 | 0.042 | 0.032 | 0.059 | 0.027 | 0.155 | 0.028 | 1.985 | 14.547 | 3.083 |
+| case118 | 119 | 0.211 | 0.164 | 0.106 | 0.111 | FAILED¹ | 0.149 | 4.969 | 15.445 | 6.389 |
+| case_illinois200 | 201 | 0.664 | 0.296 | 0.257 | 0.269 | 0.585 | 0.329 | 6.816 | 15.741 | 7.131 |
+| case300 | 301 | 1.709 | 0.582 | 0.490 | 0.512 | FAILED¹ | 0.528 | 9.578 | 19.078 | 11.577 |
+| case1354pegase | 1355 | 6.665 | 2.969 | 2.393 | 3.167 | FAILED² | 2.575 | 38.163 | 22.155 | 48.832 |
+| case1888rte | 1889 | 10.343 | 3.951 | 3.716 | 3.429 | FAILED¹ | FAILED³ | FAILED⁴ | 26.073 | FAILED⁶ |
+| case2848rte | 2849 | 18.166 | 6.202 | 5.255 | 5.347 | FAILED¹ | 7.699 | FAILED⁴ | 30.648 | 87.872 |
+| case2869pegase | 2870 | 18.856 | 7.366 | 6.109 | 6.731 | FAILED² | 6.135 | 97.341 | 31.530 | 99.871 |
+| case3120sp | 3121 | 18.793 | 6.553 | 5.323 | 6.078 | FAILED² | 6.297 | 81.665 | 29.024 | 97.111 |
+| case6495rte | 6496 | 61.226 | 19.387 | 16.721 | 19.994 | FAILED² | FAILED³ | FAILED⁴ | 111.096 | FAILED⁶ |
+| case6515rte | 6516 | 73.762 | 22.021 | 18.578 | 22.537 | FAILED² | FAILED³ | FAILED⁴ | 49.822 | FAILED⁶ |
+| case9241pegase | 9242 | 110.813 | 33.835 | 29.260 | 34.623 | FAILED² | 27.460 | 384.882 | 75.689 | 384.093 |
 
 ¹ PGM `IterationDiverge` (20-iteration default). ² PGM `SparseMatrixError`, raised during construction.
 ³ lightsim2grid `ac_pf` divergence (`V.shape[0] == 0`). ⁴ pypowsybl `MAX_ITERATION_REACHED`/`Unrealistic
 state` under the same "basic" parameters powsybl's own benchmark repo uses — *without* the phase-shift-zeroing
 workaround its `MatpowerUtil.java` applies to these same three cases (applying it makes powsybl converge on
-all three in ~4 iterations). ⁵ needs `--features python,pardiso` and `MKLROOT`. ⁶ VeraGrid
+all three in ~4 iterations). ⁶ VeraGrid
 `results.converged == 0` with `SolverType.NR` and automatic controls disabled.
 
 These timings predate the correctness fixes below and were not fully re-measured; spot-checks agreed to
@@ -187,8 +185,7 @@ same voltages as every other backend on all 12 cases and lands within 1.0–1.3x
 an earlier 1.9–2x gap to allocator churn: `kernel::refactor_block` allocated two `Vec`s per column per Newton
 iteration where real KLU's `klu_refactor.c` allocates nothing. Rewriting it to mutate in place against a
 reused `RefactorScratch` dropped glibc allocator functions from ~32% of `newton_raphson` self-time to
-effectively absent. `pardiso` matches the other backends' voltages exactly and sits 1.2–3.2x behind `klu`,
-without the clean size trend the synthetic grids show — these cases vary more in topology and conditioning.
+effectively absent.
 
 **vs lightsim2grid.** Roughly competitive: `klu` faster on most cases (case2848rte 5.26 vs 7.70 ms),
 lightsim2grid faster on a couple (case9241pegase 29.26 vs 27.46 ms). Earlier `cold` numbers made gridoxide

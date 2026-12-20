@@ -360,7 +360,6 @@ Two further backends exist in the source tree but are **not** in the published w
 need extra system dependencies at build time — build from source with the matching Cargo feature:
 
 - `"klu"` — links vendored SuiteSparse C directly (`--features python,klu`).
-- `"pardiso"` — Intel oneMKL's PARDISO solver (`--features python,pardiso`, needs `MKLROOT` set).
 
 See [Backends and Factorization Reuse](../solvers/backends.md) for what each one actually does and
 how they compare.

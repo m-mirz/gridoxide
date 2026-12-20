@@ -5,8 +5,8 @@
 //! values change every iteration, which is the contract
 //! [`LinearSolver`] states. Each backend implements that trait; [`SparseLu`]
 //! picks one of them from a [`LuBackend`] value, so a caller holds one field
-//! and writes no `match` over the backends, and the `klu`/`pardiso` feature
-//! gates live here and nowhere else.
+//! and writes no `match` over the backends, and the `klu` feature
+//! gate live here and nowhere else.
 //!
 //! The cost is one `match` per factorization, against the factorization
 //! itself.
@@ -15,8 +15,6 @@ use crate::klu_native::KluNativeSystem;
 use crate::sparse::{LinearSolver, RealSparseSystem};
 #[cfg(feature = "klu")]
 use crate::sparse_klu::KluRealSystem;
-#[cfg(feature = "pardiso")]
-use crate::sparse_pardiso::PardisoRealSystem;
 
 /// Which sparse LU factors the system.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -29,9 +27,6 @@ pub enum LuBackend {
     /// The vendored SuiteSparse KLU over FFI. Needs the `klu` feature.
     #[cfg(feature = "klu")]
     Klu,
-    /// Intel oneMKL's PARDISO over FFI. Needs the `pardiso` feature.
-    #[cfg(feature = "pardiso")]
-    Pardiso,
 }
 
 enum System {
@@ -39,8 +34,6 @@ enum System {
     KluNative(KluNativeSystem),
     #[cfg(feature = "klu")]
     Klu(KluRealSystem),
-    #[cfg(feature = "pardiso")]
-    Pardiso(PardisoRealSystem),
 }
 
 /// A sparse LU that analyzes a pattern once and refactors it on every solve,
@@ -86,8 +79,6 @@ impl SparseLu {
             LuBackend::KluNative => KluNativeSystem::new(n, entries).map(System::KluNative),
             #[cfg(feature = "klu")]
             LuBackend::Klu => KluRealSystem::new(n, entries).map(System::Klu),
-            #[cfg(feature = "pardiso")]
-            LuBackend::Pardiso => PardisoRealSystem::new(n, entries).map(System::Pardiso),
         };
         self.order = None;
         self.system.is_some()
@@ -102,7 +93,7 @@ impl SparseLu {
     /// [`factor_and_solve`](Self::factor_and_solve) presents them so.
     ///
     /// `None`, changing nothing, for a backend without one fixed layout
-    /// (faer, PARDISO), for duplicate positions, or before `analyze`. The
+    /// (faer), for duplicate positions, or before `analyze`. The
     /// two KLUs say yes: copying the values into their column-compressed
     /// layout cost a tenth of a warm Newton solve.
     pub fn adopt_storage_order(&mut self) -> Option<Vec<usize>> {
@@ -140,8 +131,6 @@ impl SparseLu {
             System::KluNative(s) => s.factor_and_solve(entries, rhs),
             #[cfg(feature = "klu")]
             System::Klu(s) => s.factor_and_solve(entries, rhs),
-            #[cfg(feature = "pardiso")]
-            System::Pardiso(s) => s.factor_and_solve(entries, rhs),
         }
     }
 
@@ -153,8 +142,6 @@ impl SparseLu {
             System::KluNative(s) => s.factor_and_solve_values(values, rhs),
             #[cfg(feature = "klu")]
             System::Klu(s) => s.factor_and_solve_values(values, rhs),
-            #[cfg(feature = "pardiso")]
-            System::Pardiso(s) => s.factor_and_solve_values(values, rhs),
         }
     }
 }

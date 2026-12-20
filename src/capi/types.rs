@@ -199,8 +199,6 @@ pub enum GridoxideBackend {
     Klu = 2,
     /// The pure-Rust KLU port. Needs no feature; the default.
     KluNative = 3,
-    /// Intel oneMKL PARDISO. Needs the `pardiso` feature.
-    Pardiso = 4,
 }
 
 /// Everything that shapes a solve, in one struct.

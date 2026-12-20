@@ -37,7 +37,7 @@ mod gpu {
 /// the `capi` feature is enabled.
 ///
 /// **The mirror image of the `bindgen` modules** — the ones below, and `klu`
-/// and `pardiso` in `crates/gridoxide-sparse/build.rs`. They run `bindgen` over
+/// in `crates/gridoxide-sparse/build.rs`. They run `bindgen` over
 /// a system header so Rust can call a C library; this runs `cbindgen` over our
 /// own source so a C library can call us. Same shape, opposite direction.
 ///
@@ -207,13 +207,11 @@ mod arpack {
 /// Links a system IPOPT install and generates its FFI bindings, only when the
 /// `opf-ipopt` feature is enabled — see `src/opf/ipopt.rs`.
 ///
-/// The third instance of the same shape as `pardiso` (in
-/// `crates/gridoxide-sparse/build.rs`) and [`highs`]: nothing
+/// The same shape as [`highs`]: nothing
 /// vendored, nothing compiled from source, bindings generated against the
 /// install's own header. IPOPT is EPL-2.0, and this arrangement is what keeps
 /// that off `Cargo.toml`'s `license` field — the crate redistributes no
-/// IPOPT-derived code, it only links a library the user installed. The same
-/// argument the `pardiso` feature makes for proprietary oneMKL.
+/// IPOPT-derived code, it only links a library the user installed.
 #[cfg(feature = "opf-ipopt")]
 mod ipopt {
     use std::env;
@@ -323,10 +321,8 @@ mod ipopt {
 /// Links a system HiGHS install and generates its FFI bindings, only when the
 /// `opf-highs` feature is enabled — see `src/opf/highs.rs`.
 ///
-/// Deliberately the same shape as `pardiso` in `crates/gridoxide-sparse/build.rs`:
-/// nothing vendored, nothing
-/// compiled from source, bindings generated against the install's own header.
-/// The differences from that module are only where HiGHS's layout differs.
+/// Nothing vendored, nothing compiled from source: bindings generated against the install's own
+/// header.
 #[cfg(feature = "opf-highs")]
 mod highs {
     use std::env;
@@ -335,7 +331,7 @@ mod highs {
     pub fn build() {
         // `/usr` is the default because that is where every distribution
         // package lands; `HIGHS_ROOT` covers a local build or a non-standard
-        // prefix, playing the role `MKLROOT` plays for `pardiso`.
+        // prefix.
         let root = PathBuf::from(env::var("HIGHS_ROOT").unwrap_or_else(|_| "/usr".to_string()));
 
         // NOT pkg-config, and not by oversight. HiGHS ships `highs.pc.in`, but
@@ -361,8 +357,7 @@ mod highs {
         }
 
         // Distributions put the shared library in the multiarch directory;
-        // a from-source install uses a flat `lib/`. Probe both, as `pardiso`
-        // probes `lib` and `lib/intel64`.
+        // a from-source install uses a flat `lib/`. Probe both.
         let lib_dir = [
             root.join("lib")
                 .join(env::var("CARGO_CFG_TARGET_ARCH").map_or_else(

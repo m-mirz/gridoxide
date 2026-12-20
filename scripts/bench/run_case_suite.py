@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs gridoxide (scalar/block/klu/klu_native/pardiso backends), PGM,
+"""Runs gridoxide (scalar/block/klu/klu_native backends), PGM,
 lightsim2grid, pypowsybl, pandapower, and VeraGrid head-to-head across all
 12 real power-system test-case grids in cases.py, and prints/saves one
 combined markdown timing table.
@@ -180,11 +180,7 @@ def main() -> None:
 
         n_nodes = None
         backend_times = {}
-        # "pardiso" needs the gridoxide Python extension built with
-        # `--features python,pardiso` and MKLROOT set at build time (see
-        # docs/src/solvers/backends.md) — not run in
-        # CI or by default, only when locally available.
-        for backend in ("scalar", "block", "klu", "klu_native", "pardiso"):
+        for backend in ("scalar", "block", "klu", "klu_native"):
             t, n, err = run_gridoxide(args.python, json_path, backend)
             n_nodes = n_nodes or n
             backend_times[backend] = fmt(t, err)
@@ -202,7 +198,6 @@ def main() -> None:
             backend_times["block"],
             backend_times["klu"],
             backend_times["klu_native"],
-            backend_times["pardiso"],
             fmt(pgm_time, pgm_err),
             fmt(ls2g_time, ls2g_err),
             fmt(pypowsybl_time, pypowsybl_err),
@@ -211,7 +206,7 @@ def main() -> None:
         ))
 
     header = ["case", "buses", "gridoxide scalar", "gridoxide block", "gridoxide klu", "gridoxide klu_native",
-              "gridoxide pardiso", "PGM", "lightsim2grid (KLU)", "pypowsybl", "pandapower", "VeraGrid"]
+              "PGM", "lightsim2grid (KLU)", "pypowsybl", "pandapower", "VeraGrid"]
     lines = [
         "| " + " | ".join(header) + " |",
         "|" + "|".join(["---"] * len(header)) + "|",
