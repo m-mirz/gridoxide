@@ -187,9 +187,6 @@ mod opf_nlp_test;
 mod opf_pwl_test;
 #[path = "outer_loop_test.rs"]
 mod outer_loop_test;
-#[cfg(feature = "pardiso")]
-#[path = "pardiso_jacobian_test.rs"]
-mod pardiso_jacobian_test;
 #[path = "persistent_solver_test.rs"]
 mod persistent_solver_test;
 #[path = "pgm_component_coverage_test.rs"]

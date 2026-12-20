@@ -13,7 +13,7 @@ gridox solve case118.m
 ```
 
 Every feature that needs no system
-library is on by default; `opf-highs`, `opf-ipopt`, `klu`, `pardiso`, `smallsignal-arpack` and
+library is on by default; `opf-highs`, `opf-ipopt`, `klu`, `smallsignal-arpack` and
 `gpu` are forwarded to gridoxide under the same names. See the
 [book](https://m-mirz.github.io/gridoxide/getting_started/building.html#running) for each
 subcommand.

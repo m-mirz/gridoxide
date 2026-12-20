@@ -18,7 +18,7 @@ cargo build --release
 A default build needs no C compiler, no system libraries, and no environment variables. The `opf`
 feature ([optimal power flow](../opf/index.md)) keeps that property — it is pure Rust and adds no
 dependencies. The `capi` feature ([C and C++ API](./c_api.md)) keeps that property too — pure Rust plus a
-build-time crate, nothing to install. Everything else — the `klu`, `pardiso`, `opf-highs`,
+build-time crate, nothing to install. Everything else — the `klu`, `opf-highs`,
 `opf-ipopt`, `cgmes`, and `python` features — is opt-in and needs something installed; each is
 described on the page that covers it
 ([backends](../solvers/backends.md), [CGMES input](../cgmes/index.md),
@@ -94,7 +94,7 @@ cargo test
 Note that `cargo test` never compiles the `python` feature — the feature must not be combined with a
 plain `cargo` invocation at all (see [Python bindings](./python.md)). Tests for the optional
 backends live in their own files (`tests/block_jacobian_test.rs`, `tests/klu_jacobian_test.rs`,
-`tests/klu_native_jacobian_test.rs`, `tests/pardiso_jacobian_test.rs`) and only run when the
+`tests/klu_native_jacobian_test.rs`) and only run when the
 matching feature is enabled.
 
 ## Next steps

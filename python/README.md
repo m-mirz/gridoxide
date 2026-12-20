@@ -140,7 +140,6 @@ they need extra system dependencies at build time — build gridoxide from sourc
 feature to use them:
 
 - `"klu"` — links vendored SuiteSparse C directly (`--features python,klu`).
-- `"pardiso"` — Intel oneMKL's PARDISO solver (`--features python,pardiso`, needs `MKLROOT` set).
 
 ### Batched power flow on an NVIDIA GPU
 

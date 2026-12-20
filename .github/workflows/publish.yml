@@ -70,8 +70,8 @@ jobs:
       # `--workspace` packages the other workspace crates too, and
       # verifies each crate against the others it just packaged rather than
       # against crates.io, where this version does not exist yet. Verifies on
-      # default features only, matching build.yml — `klu`/`pardiso` need a C
-      # toolchain, libclang, or a local oneMKL install. That's a limit on what
+      # default features only, matching build.yml — `klu` needs a C
+      # toolchain and libclang. That's a limit on what
       # this job *compiles*, not on what ships: the crate is source-only, so
       # every feature's source is published either way.
       - name: Package

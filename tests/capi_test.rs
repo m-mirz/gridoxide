@@ -457,12 +457,12 @@ fn caller_mistakes_are_reported_not_undefined() {
 /// A backend whose Cargo feature is absent is refused, not silently downgraded.
 #[test]
 fn an_unavailable_backend_is_refused() {
-    if cfg!(feature = "pardiso") {
+    if cfg!(feature = "klu") {
         return;
     }
     let options = GridoxideOptions {
         s_base_va: 1e8,
-        backend: GridoxideBackend::Pardiso,
+        backend: GridoxideBackend::Klu,
         ..Default::default()
     };
     let mut handle: *mut GridoxidePowerFlow = std::ptr::null_mut();
@@ -475,7 +475,7 @@ fn an_unavailable_backend_is_refused() {
         )
     };
     assert_eq!(status, Status::InvalidArgument);
-    assert!(last_error().contains("pardiso"), "{}", last_error());
+    assert!(last_error().contains("klu"), "{}", last_error());
 }
 
 /// Islands are reported per component, and a de-energized one is *not* a

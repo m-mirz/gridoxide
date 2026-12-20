@@ -1,7 +1,7 @@
 //! A C ABI, so a C++ project can embed gridoxide.
 //!
 //! The **mirror image** of the rest of this crate's FFI. `sparse_klu`,
-//! `sparse_pardiso`, `opf::highs` and `opf::ipopt` all consume a C header to
+//! `opf::highs` and `opf::ipopt` all consume a C header to
 //! reach a library; this module produces one so a library can reach us.
 //! `include/gridoxide.h` is generated from what is here.
 //!
@@ -31,7 +31,7 @@
 //!
 //! **3. Thread affinity, stated rather than enforced.** A handle owns a
 //! [`PersistentSolver`](crate::powerflow::solver::PersistentSolver), and under the `klu`
-//! or `pardiso` features that holds raw pointers into SuiteSparse or MKL state
+//! feature that holds raw pointers into SuiteSparse state
 //! that is not safe for concurrent use. PyO3 encodes this as
 //! `#[pyclass(unsendable)]`; C has no equivalent, so the header says it and
 //! this module repeats it: **one handle, one thread**. Separate handles on

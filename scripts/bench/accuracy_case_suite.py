@@ -9,7 +9,7 @@ none of these MATPOWER cases ship a published/authoritative reference
 solution to check against (a `.m` file's `bus`/`gen` matrices are power-flow
 *input*, not a solved-case snapshot) — so this uses gridoxide's own solve as
 the comparison anchor instead. That's a reasonable anchor specifically
-because gridoxide's five backends (scalar/block/klu/klu_native/pardiso)
+because gridoxide's four backends (scalar/block/klu/klu_native)
 already independently converge to the same voltages on every one of these
 12 cases (see this directory's README, section 4) — cross-backend agreement
 within one implementation, though not proof of absolute correctness, at
@@ -19,7 +19,7 @@ Usage: python3 accuracy_case_suite.py [--python PYTHON] [--cache-dir DIR] [--out
 
 Needs the same environment as `run_case_suite.py` (see this directory's
 README's step 4) — the `gridoxide` extension built with `--features
-python,klu` (no `pardiso`/MKL requirement here), plus `power-grid-model`,
+python,klu`, plus `power-grid-model`,
 `pypowsybl`, `pandapower`, `lightsim2grid`, and `VeraGridEngine`. Unlike
 `run_case_suite.py`, this runs every tool in-process in one interpreter
 (no subprocess-per-tool) since it needs each tool's full per-bus array, not

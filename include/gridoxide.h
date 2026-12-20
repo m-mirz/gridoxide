@@ -104,10 +104,6 @@ typedef enum gridoxide_backend {
      * The pure-Rust KLU port. Needs no feature; the default.
      */
     GRIDOXIDE_BACKEND_KLU_NATIVE = 3,
-    /**
-     * Intel oneMKL PARDISO. Needs the `pardiso` feature.
-     */
-    GRIDOXIDE_BACKEND_PARDISO = 4,
 } gridoxide_backend;
 
 /**

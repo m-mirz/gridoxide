@@ -1,6 +1,6 @@
 [package]
 name = "gridoxide-sparse"
-description = "Sparse LU backends for gridoxide: faer, a pure-Rust port of KLU, and optionally SuiteSparse KLU and oneMKL PARDISO"
+description = "Sparse LU backends for gridoxide: faer, a pure-Rust port of KLU, and optionally SuiteSparse KLU"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
@@ -18,8 +18,7 @@ build = "build.rs"
 license = "Apache-2.0 AND BSD-3-Clause AND LGPL-2.1-or-later"
 
 [package.metadata.docs.rs]
-# `klu` and `pardiso` need a C toolchain, libclang and, for PARDISO, a local
-# oneMKL — none of which docs.rs has.
+# `klu` needs a C toolchain and libclang, which docs.rs does not have.
 features = []
 
 [dependencies]
@@ -46,7 +45,3 @@ klu = ["dep:cc", "dep:bindgen"]
 # Links a system-installed libklu.so instead of compiling the vendored
 # source, for anyone who needs strict LGPL relinking compliance.
 klu-dynamic = ["klu"]
-# Builds a backend on Intel oneMKL's PARDISO, linked dynamically against a
-# local install found through `MKLROOT`. Nothing MKL-derived is
-# redistributed. Needs libclang (for bindgen) at build time.
-pardiso = ["dep:bindgen"]

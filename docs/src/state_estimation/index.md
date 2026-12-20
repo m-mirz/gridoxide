@@ -79,7 +79,7 @@ estimate away from the data. gridoxide pins a reference exactly when no angle is
 
 \\(H\\) is rectangular (\\(m \times n\\)), and every sparse backend gridoxide has is square — they are
 power flow's Jacobian solvers. Forming \\(G = H^{T} W H\\) makes the system square *and* symmetric, so
-`Scalar`, `Block`, `Klu`, `KluNative` and `Pardiso` all carry state estimation with no new solver
+`Scalar`, `Block`, `Klu` and `KluNative` all carry state estimation with no new solver
 abstraction. That is the single most important reuse in the design.
 
 The price is conditioning: \\(G\\) squares \\(H\\)'s condition number. Two consequences follow, and

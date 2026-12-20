@@ -3,8 +3,6 @@
 // and `gridoxide::sparse::…` working for everyone else.
 #[cfg(feature = "klu")]
 pub use gridoxide_sparse::sparse_klu;
-#[cfg(feature = "pardiso")]
-pub use gridoxide_sparse::sparse_pardiso;
 pub use gridoxide_sparse::{block_sparse, klu_native, ldlt, lu, sparse};
 // Likewise the solvers.
 pub use gridoxide_core::{analysis, model, network, powerflow, se, shortcircuit};

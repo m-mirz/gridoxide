@@ -56,19 +56,6 @@ sub-feature exists for that case: it links a system-installed `libklu.so` instea
 linking the vendored copy. See `crates/gridoxide-sparse/vendor/suitesparse/PROVENANCE.md` for exactly what was and was not
 vendored, and how to update to a newer SuiteSparse release.
 
-## Opt-in: `--features pardiso`
-
-A separate case from all of the above. It dynamically links a locally-installed Intel oneMKL
-(`libmkl_rt.so`) at build and run time, under Intel's own Simplified Software License — not LGPL,
-not OSS, and **not vendored or redistributed by this repo in any form**. No MKL header or source is
-copied in; `bindgen` only reads the local install's own `mkl_pardiso.h` at build time to generate FFI
-bindings.
-
-Because nothing MKL-derived is ever copied into or shipped by this crate, `Cargo.toml`'s `license`
-field does **not** change for this feature. Anyone who builds with `--features pardiso` and
-distributes the resulting binary is responsible for their own compliance with Intel's oneMKL
-redistribution terms — this project doesn't audit that on their behalf.
-
 ## Opt-in: `--features cgmes` — the cimoxide dependency
 
 The optional `cgmes` feature (`src/cgmes.rs`) depends on

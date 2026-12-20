@@ -629,8 +629,8 @@ impl PyModel {
 
     /// The model as the solvers take it, for many runs on one grid: see `CompiledModel`.
     ///
-    /// `backend` factorizes Newton's matrix: `"klu_native"`, `"scalar"`, `"block"`, or `"klu"` and
-    /// `"pardiso"` where the build has them.
+    /// `backend` factorizes Newton's matrix: `"klu_native"`, `"scalar"`, `"block"`, or `"klu"` where
+    /// the build has it.
     ///
     /// `retain` is the ids of switches that stay branches instead of making their two nodes one bus,
     /// so that each has a flow and can be opened and closed: `retain=m.switches` for all. Each adds

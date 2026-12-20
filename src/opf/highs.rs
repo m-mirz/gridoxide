@@ -2,8 +2,7 @@
 //!
 //! Links a *system* HiGHS install through FFI bindings this crate generates
 //! itself — see `mod highs` in `build.rs`. Nothing is vendored and no
-//! third-party binding crate is involved, the same position `sparse_pardiso`
-//! takes toward oneMKL.
+//! third-party binding crate is involved.
 //!
 //! # Why generated bindings rather than hand-written `extern "C"`
 //!

@@ -77,9 +77,9 @@ See [Building and Running](docs/src/getting_started/building.md),
   cross-checked against ARPACK on the identical operator. With **eigenvalue sensitivities**: how far
   a mode moves, and how much damping it gains, per unit of a machine parameter. See
   [Small-Signal Analysis](docs/src/dynamics/smallsignal.md).
-- **Five interchangeable linear-solver backends** — `faer` (`Scalar`), a hand-written block LU
+- **Four interchangeable linear-solver backends** — `faer` (`Scalar`), a hand-written block LU
   (`Block`), vendored SuiteSparse KLU over FFI (`Klu`), a from-scratch Rust translation of KLU
-  (`KluNative`, always built), and Intel oneMKL PARDISO (`Pardiso`). All five produce identical
+  (`KluNative`, always built). All four produce identical
   converged voltages; the choice is purely performance.
 - **Three input formats** — its own JSON, [power-grid-model](https://github.com/PowerGridModel/power-grid-model)
   JSON, and [CGMES RDF/XML](docs/src/cgmes/index.md) (`--features cgmes`) with node-breaker
@@ -124,8 +124,7 @@ every default build, not just an opt-in one.
 
 Building with `--features klu` compiles the vendored SuiteSparse C itself, adding LGPL relinking
 obligations for anyone distributing the resulting binary (a `klu-dynamic` sub-feature exists for
-that case). Building with `--features pardiso` dynamically links a locally-installed Intel oneMKL
-under Intel's own proprietary license; nothing MKL-derived is vendored or shipped by this repo.
+that case).
 
 See [Provenance and Licensing](docs/src/reference/provenance.md) for the full breakdown, and the
 `PROVENANCE.md` files under `crates/gridoxide-sparse/src/klu_native/` and `crates/gridoxide-sparse/vendor/suitesparse/` for per-file detail.

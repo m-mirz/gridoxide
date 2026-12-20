@@ -27,9 +27,8 @@ use num_complex::Complex;
 /// iteration.
 ///
 /// Every backend already had this exact pair of inherent methods before this
-/// trait existed — `sparse::RealSparseSystem`, `sparse_klu::KluRealSystem`,
-/// `klu_native::KluNativeSystem` and `sparse_pardiso::PardisoRealSystem` are
-/// all four one-line forwarders. The trait is what lets `newton_raphson_cached`
+/// trait existed — `sparse::RealSparseSystem`, `sparse_klu::KluRealSystem` and
+/// `klu_native::KluNativeSystem` are all one-line forwarders. The trait is what lets `newton_raphson_cached`
 /// be a single generic function instead of four near-identical copies of the
 /// same Newton loop, one per backend.
 ///

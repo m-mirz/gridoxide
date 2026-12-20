@@ -18,7 +18,7 @@ const auto vm = pf.voltage_magnitude();
 const auto [p, q] = pf.branch_flow();
 ```
 
-Unlike `klu`, `pardiso`, `opf-highs` and `opf-ipopt`, this feature needs
+Unlike `klu`, `opf-highs` and `opf-ipopt`, this feature needs
 **nothing installed** — it is pure Rust plus a build-time crate — so it is
 built and tested in CI like `opf`.
 
@@ -87,8 +87,8 @@ Index results by what `bus_count()` reports, never by your own numbering.
 
 ### Handles are single-thread-affine
 
-A handle owns the cached symbolic factorization, and under the `klu` or
-`pardiso` features that is a raw pointer into SuiteSparse or MKL state which is
+A handle owns the cached symbolic factorization, and under the `klu`
+feature that is a raw pointer into SuiteSparse state which is
 not safe for concurrent use. Python encodes this as `#[pyclass(unsendable)]`;
 C has no equivalent, so it is a documented rule instead. `gridoxide::PowerFlow`
 is movable but not copyable, which stops the obvious accident.

@@ -10,8 +10,8 @@ this script produces the number that isn't.
 
 Usage: python3 bench_batch.py <input.json> [backend] [n_scenarios]
 
-`backend` (default "klu_native") selects `scalar`, `block`, `klu`,
-`klu_native`, or `pardiso`, exactly as `bench_gridoxide_native.py` does. Build
+`backend` (default "klu_native") selects `scalar`, `block`, `klu`
+or `klu_native`, exactly as `bench_gridoxide_native.py` does. Build
 the bindings first:
 
     maturin develop --release --features python,klu

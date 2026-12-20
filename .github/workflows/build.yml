@@ -37,9 +37,7 @@ jobs:
     # compile check — `--all-targets`, so tests and examples included — finds
     # just as well, with no codegen and no link.
     #
-    # Not here at all: `klu` (a C compiler and libclang), `pardiso` (a
-    # separately-licensed Intel oneMKL, `MKLROOT` set — not on hosted runners;
-    # see docs/src/solvers/backends.md), `opf-highs` and `opf-ipopt` (system
+    # Not here at all: `klu` (a C compiler and libclang), `opf-highs` and `opf-ipopt` (system
     # libraries no runner has, so `tests/opf_cross_test.rs`, which holds HiGHS
     # against the in-house solver, runs where HiGHS is installed), and
     # `smallsignal-arpack`. Everything below is pure Rust or fetched by cargo:

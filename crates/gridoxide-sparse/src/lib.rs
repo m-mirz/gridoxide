@@ -7,7 +7,6 @@
 //! - [`sparse::RealSparseSystem`], on `faer` — the default;
 //! - [`klu_native::KluNativeSystem`], a pure-Rust port of SuiteSparse KLU;
 //! - `sparse_klu::KluRealSystem`, the vendored KLU over FFI (feature `klu`);
-//! - `sparse_pardiso::PardisoRealSystem`, oneMKL PARDISO (feature `pardiso`).
 //!
 //! [`lu::SparseLu`] picks one of them at run time. [`block_sparse`] is the
 //! 2×2-block LU power flow's `Block` backend uses, and [`sparse`] also holds
@@ -20,5 +19,3 @@ pub mod lu;
 pub mod sparse;
 #[cfg(feature = "klu")]
 pub mod sparse_klu;
-#[cfg(feature = "pardiso")]
-pub mod sparse_pardiso;

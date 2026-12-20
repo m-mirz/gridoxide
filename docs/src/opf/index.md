@@ -191,7 +191,7 @@ predictor-corrector on the sparse factorization this crate already owns. Pure Ru
 libraries, nothing to install, so it is built and tested in CI along with everything else.
 
 **HiGHS is the reference**, reached through gridoxide's own bindgen-generated FFI rather than a
-third-party wrapper crate — the same approach the [KLU and PARDISO backends](../solvers/backends.md)
+third-party wrapper crate — the same approach the [KLU backend](../solvers/backends.md)
 take, and for the same reason. It needs the `opf-highs` feature and a local HiGHS install
 (`libhighs-dev` on Debian/Ubuntu), so it is not exercised by CI. Nothing depends on it; it is
 selected with `--highs` or `solver="highs"`.
