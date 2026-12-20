@@ -31,8 +31,6 @@ pub mod dynamics;
 pub mod gridox;
 mod limits;
 pub mod model;
-#[cfg(feature = "opf")]
-pub mod opf;
 pub mod sc;
 pub mod se;
 
@@ -3729,7 +3727,7 @@ fn equipment_terminals(ds: &CimDataset) -> HashMap<&str, Vec<&str>> {
 }
 
 /// Whether the SSH has `element` hold a voltage.
-#[cfg(any(feature = "opf", feature = "dynamics"))]
+#[cfg(feature = "dynamics")]
 fn regulates_voltage(ds: &CimDataset, element: &Element) -> bool {
     element.get_bool("RegulatingCondEq.controlEnabled") == Some(true)
         && element
