@@ -52,8 +52,7 @@ fn build(name: &str, options: AcOpfOptions) -> AcOpf {
     let data =
         OpfData::from_json(&std::fs::read_to_string(dir.join(format!("{name}.opf.json"))).unwrap())
             .unwrap();
-    let network =
-        gridoxide::pgm::opf::ac_opf_network_from_pgm(input, &data, 50.0, &options).unwrap();
+    let network = pglib::network(&input, &data, &options);
     AcOpf::build(network, options).unwrap()
 }
 
@@ -485,8 +484,7 @@ fn every_starting_point_reaches_the_same_optimum() {
                         &std::fs::read_to_string(dir.join(format!("{name}.opf.json"))).unwrap(),
                     )
                     .unwrap();
-                    gridoxide::pgm::opf::ac_opf_network_from_pgm(input, &data, 50.0, &options)
-                        .unwrap()
+                    pglib::network(&input, &data, &options)
                 };
                 opf_network.v_start = Some(v_start);
                 let result = AcOpf::build(opf_network, options).unwrap().solve().unwrap();
@@ -548,8 +546,7 @@ fn the_locational_marginal_price_is_the_cost_of_one_more_megawatt() {
             &std::fs::read_to_string(dir.join(format!("{name}.opf.json"))).unwrap(),
         )
         .unwrap();
-        gridoxide::pgm::opf::ac_opf_network_from_pgm(input, &data, 50.0, &AcOpfOptions::default())
-            .unwrap()
+        pglib::network(&input, &data, &AcOpfOptions::default())
     };
     perturbed_network.p_load[bus] += delta_mw / base_mva;
     let perturbed = AcOpf::build(perturbed_network, AcOpfOptions::default())
@@ -610,4 +607,40 @@ fn ac_and_dc_prices_agree_to_within_losses() {
             "bus {bus}: AC priced it at {a:.4} $/MWh, DC at {d:.4}"
         );
     }
+}
+
+/// The companion's generators are the model's, with a free one where it states no cost, and the
+/// source only says where the angle is zero.
+#[test]
+fn a_document_and_its_companion_make_a_model() {
+    let name = "pglib_opf_case5_pjm";
+    let read = |extension: &str| {
+        std::fs::read_to_string(pglib::dir().join(format!("{name}.{extension}"))).unwrap()
+    };
+    let input: PgmInput = serde_json::from_str(&read("json")).unwrap();
+    let mut data = OpfData::from_json(&read("opf.json")).unwrap();
+    data.generator[0].cost = None;
+    let model = gridoxide::pgm::opf::to_model(&input, &data, 50.0).unwrap();
+    assert_eq!(model.generators.len(), data.generator.len());
+    assert_eq!(model.external_grids.len(), 0);
+    let references: Vec<&str> = (model.nodes.iter())
+        .filter(|(_, n)| n.reference.is_some())
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(references, [input.data.source[0].node.to_string()]);
+    assert!(model.lines.iter().all(|(_, l)| l.rating_mva.is_some()));
+
+    // What costs nothing runs as far as it can.
+    let solved = gridoxide::opf::from_model::solve(&model, AcOpfOptions::default()).unwrap();
+    assert_eq!(solved.status, OptStatus::Optimal);
+    let free = solved.generators.iter().next().unwrap();
+    assert_eq!(free.0, "generator 0");
+    assert!(
+        (free.1.p - data.generator[0].p_max).abs() < 1e-3,
+        "{free:?}"
+    );
+
+    data.generator[1].node = 99;
+    let error = gridoxide::pgm::opf::to_model(&input, &data, 50.0).unwrap_err();
+    assert!(error.to_string().contains("node 99"), "{error}");
 }

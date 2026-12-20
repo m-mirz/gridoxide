@@ -16,7 +16,8 @@ use std::collections::HashMap;
 use num_complex::Complex;
 
 use super::ac::{
-    AcGenerator, AcOpf, AcOpfNetwork, AcOpfOptions, AngleLimit, EndLimit, RatedQuantity,
+    AcGenerator, AcOpf, AcOpfNetwork, AcOpfOptions, AcOpfResult, AngleLimit, EndLimit,
+    RatedQuantity,
 };
 use super::{OpfError, OptStatus};
 use crate::branch_flow::{Terminal, branch_params};
@@ -94,9 +95,23 @@ enum Branch {
     LeftOut,
 }
 
-/// The optimization's network, with what [`solve`] needs to read its result.
-struct Prepared {
-    opf: AcOpfNetwork,
+/// The optimization a model makes, with the way back from its solution. For [`AcOpf`]'s other
+/// solvers and starts: [`solve`] is this with its own.
+pub struct ModelOpf {
+    pub network: AcOpfNetwork,
+    pub back: BackToModel,
+}
+
+/// What reads a solution of a [`ModelOpf`] by the ids of its model.
+pub struct BackToModel {
+    /// By bus of the network: the id of its node, the first of several. Empty for a star point.
+    pub nodes: Vec<String>,
+    /// The angle of the bus the network has at zero, degrees.
+    pub reference_angle: f64,
+    /// What the network was made to assume.
+    pub notes: Vec<String>,
+    n_lines: usize,
+    base_mva: f64,
     balanced: std::sync::Arc<BalancedNetwork>,
     /// The generators in service.
     outputs: Vec<(String, Output)>,
@@ -107,96 +122,95 @@ struct Prepared {
     place: Vec<Option<usize>>,
     /// By branch of `balanced`: lines, then transformers.
     branches: Vec<Branch>,
-    /// Degrees.
-    reference_angle: f64,
-    notes: Vec<String>,
-}
-
-/// The network [`AcOpf::build`] takes, for `model`.
-pub fn network(model: &Model, options: &AcOpfOptions) -> Result<AcOpfNetwork, ModelOpfError> {
-    Ok(prepare(model, options)?.opf)
 }
 
 pub fn solve(model: &Model, options: AcOpfOptions) -> Result<OptimalPowerFlow, ModelOpfError> {
-    let prepared = prepare(model, &options)?;
-    let balanced = prepared.balanced;
-    let (n_lines, base) = (prepared.opf.lines.len(), prepared.opf.base_mva);
-    let result = AcOpf::build(prepared.opf, options)?.solve()?;
+    let ModelOpf { network, back } = problem(model, &options)?;
+    let result = AcOpf::build(network, options)?.solve()?;
+    Ok(back.read(model, &result))
+}
 
-    let mut voltages = Table::default();
-    let mut prices = Table::default();
-    for ((id, node), bus) in model.nodes.iter().zip(&balanced.topology.bus_of_node) {
-        let &Some(bus) = bus else { continue };
-        let Some(at) = prepared.place[bus] else {
-            continue;
+impl BackToModel {
+    /// `result` by the ids of `model`, the one the network was made from, unchanged.
+    pub fn read(self, model: &Model, result: &AcOpfResult) -> OptimalPowerFlow {
+        let prepared = self;
+        let (balanced, n_lines, base) = (&prepared.balanced, prepared.n_lines, prepared.base_mva);
+
+        let mut voltages = Table::default();
+        let mut prices = Table::default();
+        for ((id, node), bus) in model.nodes.iter().zip(&balanced.topology.bus_of_node) {
+            let &Some(bus) = bus else { continue };
+            let Some(at) = prepared.place[bus] else {
+                continue;
+            };
+            let kv = balanced.topology.kv[bus];
+            let pu = result.magnitudes[at];
+            voltages.insert(
+                id,
+                Voltage {
+                    pu: pu * (kv / node.kv),
+                    kv: pu * kv,
+                    angle: result.angles[at].to_degrees() + prepared.reference_angle,
+                },
+            );
+            prices.insert(
+                id,
+                Flow {
+                    p: result.lmp_p[at],
+                    q: result.lmp_q[at],
+                },
+            );
+        }
+        let mut generators = Table::default();
+        for (id, output) in prepared.outputs {
+            let output = match output {
+                Output::Held(output) => output,
+                Output::Found(k) => Flow {
+                    p: result.p_gen[k],
+                    q: result.q_gen[k],
+                },
+            };
+            generators.insert(id, output);
+        }
+        let mut converters = Table::default();
+        for (id, point, found) in prepared.converters {
+            let flow = Flow {
+                p: point.p,
+                q: found.map_or(point.q, |k| -result.q_gen[k]),
+            };
+            converters.insert(id, flow);
+        }
+        let flow = |end: Option<(usize, Terminal)>| {
+            let of = |k: usize, terminal| match terminal {
+                Terminal::From => result.flows[k],
+                Terminal::To => result.flows_to[k],
+            };
+            let (p, q) = match end.map(|(flat, terminal)| (prepared.branches[flat], terminal)) {
+                None | Some((Branch::LeftOut, _)) => (0.0, 0.0),
+                Some((Branch::Line(k), terminal)) => of(k, terminal),
+                Some((Branch::Transformer(k), terminal)) => of(n_lines + k, terminal),
+                Some((Branch::Shunt(bus, y), _)) => {
+                    let s = y.conj() * (result.magnitudes[bus].powi(2) * base);
+                    (s.re, s.im)
+                }
+            };
+            Flow { p, q }
         };
-        let kv = balanced.topology.kv[bus];
-        let pu = result.magnitudes[at];
-        voltages.insert(
-            id,
-            Voltage {
-                pu: pu * (kv / node.kv),
-                kv: pu * kv,
-                angle: result.angles[at].to_degrees() + prepared.reference_angle,
-            },
-        );
-        prices.insert(
-            id,
-            Flow {
-                p: result.lmp_p[at],
-                q: result.lmp_q[at],
-            },
-        );
+        OptimalPowerFlow {
+            status: result.status,
+            cost: result.objective,
+            iterations: result.iterations,
+            violation: result.violation,
+            voltages,
+            generators,
+            converters,
+            prices,
+            lines: by_id(model.lines.ids(), &balanced.line_ends, flow),
+            transformers: by_id(model.transformers.ids(), &balanced.transformer_ends, flow),
+            transformers3: by_id(model.transformers3.ids(), &balanced.transformer3_ends, flow),
+            notes: prepared.notes,
+        }
     }
-    let mut generators = Table::default();
-    for (id, output) in prepared.outputs {
-        let output = match output {
-            Output::Held(output) => output,
-            Output::Found(k) => Flow {
-                p: result.p_gen[k],
-                q: result.q_gen[k],
-            },
-        };
-        generators.insert(id, output);
-    }
-    let mut converters = Table::default();
-    for (id, point, found) in prepared.converters {
-        let flow = Flow {
-            p: point.p,
-            q: found.map_or(point.q, |k| -result.q_gen[k]),
-        };
-        converters.insert(id, flow);
-    }
-    let flow = |end: Option<(usize, Terminal)>| {
-        let of = |k: usize, terminal| match terminal {
-            Terminal::From => result.flows[k],
-            Terminal::To => result.flows_to[k],
-        };
-        let (p, q) = match end.map(|(flat, terminal)| (prepared.branches[flat], terminal)) {
-            None | Some((Branch::LeftOut, _)) => (0.0, 0.0),
-            Some((Branch::Line(k), terminal)) => of(k, terminal),
-            Some((Branch::Transformer(k), terminal)) => of(n_lines + k, terminal),
-            Some((Branch::Shunt(bus, y), _)) => {
-                let s = y.conj() * (result.magnitudes[bus].powi(2) * base);
-                (s.re, s.im)
-            }
-        };
-        Flow { p, q }
-    };
-    Ok(OptimalPowerFlow {
-        status: result.status,
-        cost: result.objective,
-        iterations: result.iterations,
-        violation: result.violation,
-        voltages,
-        generators,
-        converters,
-        prices,
-        lines: by_id(model.lines.ids(), &balanced.line_ends, flow),
-        transformers: by_id(model.transformers.ids(), &balanced.transformer_ends, flow),
-        transformers3: by_id(model.transformers3.ids(), &balanced.transformer3_ends, flow),
-        notes: prepared.notes,
-    })
 }
 
 fn by_id<const N: usize>(
@@ -211,7 +225,11 @@ fn by_id<const N: usize>(
     flows
 }
 
-fn prepare(model: &Model, options: &AcOpfOptions) -> Result<Prepared, ModelOpfError> {
+/// The network [`AcOpf::build`] takes, for `model`.
+///
+/// A generator's [`AcGenerator::index`] is its place in the model's table; the converters come after
+/// them.
+pub fn problem(model: &Model, options: &AcOpfOptions) -> Result<ModelOpf, ModelOpfError> {
     let unsupported = |what: String| ModelOpfError::Model(ModelError::Unsupported(what));
     let balanced = model.balanced()?;
     let base = model.base_mva;
@@ -317,7 +335,7 @@ fn prepare(model: &Model, options: &AcOpfOptions) -> Result<Prepared, ModelOpfEr
     let mut converters = Vec::new();
     let mut without_limits = Vec::new();
     let (mut held, mut unlimited, mut with_cost) = (0, 0, 0);
-    for (id, g) in model.generators.iter() {
+    for (row, (id, g)) in model.generators.iter().enumerate() {
         let Some(bus) = bus_of(&g.node).filter(|_| g.in_service) else {
             continue;
         };
@@ -350,7 +368,7 @@ fn prepare(model: &Model, options: &AcOpfOptions) -> Result<Prepared, ModelOpfEr
         unlimited += usize::from(g.q_min.is_none() || g.q_max.is_none());
         outputs.push((id.to_string(), Output::Found(generators.len())));
         generators.push(AcGenerator {
-            index: generators.len(),
+            index: row,
             bus,
             p_min: p_min / base,
             p_max: p_max / base,
@@ -377,7 +395,8 @@ fn prepare(model: &Model, options: &AcOpfOptions) -> Result<Prepared, ModelOpfEr
         }
         .into());
     }
-    for ((id, c), point) in model.converters.iter().zip(&balanced.dc.converters) {
+    let of_converters = model.converters.iter().zip(&balanced.dc.converters);
+    for (row, ((id, c), point)) in of_converters.enumerate() {
         let (Some(bus), Some(point)) = (bus_of(&c.node), point) else {
             continue;
         };
@@ -390,7 +409,7 @@ fn prepare(model: &Model, options: &AcOpfOptions) -> Result<Prepared, ModelOpfEr
         converters.last_mut().expect("just pushed").2 = Some(generators.len());
         // It draws what a generator feeds in.
         generators.push(AcGenerator {
-            index: generators.len(),
+            index: model.generators.len() + row,
             bus,
             p_min: -point.p / base,
             p_max: -point.p / base,
@@ -542,16 +561,20 @@ fn prepare(model: &Model, options: &AcOpfOptions) -> Result<Prepared, ModelOpfEr
     let voltage = |limits: &[Option<f64>], default: f64| {
         (kept.iter().map(|&i| limits[i].unwrap_or(default))).collect()
     };
-    Ok(Prepared {
-        reference_angle: balanced.buses[reference].voltage_ang.to_degrees(),
-        outputs,
-        converters,
-        notes,
-        opf: AcOpfNetwork {
+    let n_lines = lines.len();
+    let mut nodes = vec![String::new(); kept.len()];
+    for (id, at) in (model.nodes.ids().iter()).zip(&balanced.topology.bus_of_node) {
+        if let Some(at) = at
+            .and_then(|bus| place[bus])
+            .filter(|&at| nodes[at].is_empty())
+        {
+            nodes[at] = id.clone();
+        }
+    }
+    Ok(ModelOpf {
+        network: AcOpfNetwork {
             n_buses: kept.len(),
             reference: place[reference].expect("it is connected to itself"),
-            lines,
-            transformers,
             generators,
             p_load: of_kept(&p_load),
             q_load: of_kept(&q_load),
@@ -563,9 +586,20 @@ fn prepare(model: &Model, options: &AcOpfOptions) -> Result<Prepared, ModelOpfEr
             base_mva: base,
             v_start: None,
             angle_limits,
+            transformers,
+            lines,
         },
-        place,
-        branches,
-        balanced,
+        back: BackToModel {
+            nodes,
+            reference_angle: balanced.buses[reference].voltage_ang.to_degrees(),
+            notes,
+            n_lines,
+            base_mva: base,
+            outputs,
+            converters,
+            place,
+            branches,
+            balanced,
+        },
     })
 }

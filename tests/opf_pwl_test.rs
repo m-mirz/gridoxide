@@ -66,8 +66,7 @@ fn dc(name: &str) -> gridoxide::opf::dc::DcOpfResult {
 fn ac(name: &str) -> gridoxide::opf::ac::AcOpfResult {
     let (input, data) = documents(name);
     let options = AcOpfOptions::default();
-    let network =
-        gridoxide::pgm::opf::ac_opf_network_from_pgm(input, &data, 50.0, &options).unwrap();
+    let network = pglib::network(&input, &data, &options);
     AcOpf::build(network, options).unwrap().solve().unwrap()
 }
 

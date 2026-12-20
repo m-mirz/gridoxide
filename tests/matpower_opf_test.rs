@@ -1,4 +1,4 @@
-//! AC-OPF on a PGLib-OPF case read directly (`matpower::ac_opf_network`).
+//! AC-OPF on a PGLib-OPF case read directly (`matpower::to_model`).
 //!
 //! PGLib publishes each case's AC objective, a local optimum to five
 //! significant digits, and `pglib/BASELINE.md` lists it. A solve that lands
@@ -10,9 +10,10 @@
 
 use std::path::{Path, PathBuf};
 
-use gridoxide::matpower::{self, MatpowerOpf};
+use gridoxide::matpower::{self, MatpowerCase};
 use gridoxide::opf::OptStatus;
 use gridoxide::opf::ac::{AcOpf, AcOpfOptions, AcOpfResult};
+use gridoxide::opf::from_model::{self, ModelOpf, ModelOpfError};
 
 /// PGLib v23.07's AC objectives, from `BASELINE.md`.
 const PUBLISHED: &[(&str, f64)] = &[
@@ -46,9 +47,13 @@ fn case_path(name: &str) -> PathBuf {
     path
 }
 
-fn read(name: &str) -> MatpowerOpf {
+fn problem(case: &MatpowerCase) -> Result<ModelOpf, ModelOpfError> {
+    from_model::problem(&matpower::to_model(case).unwrap(), &AcOpfOptions::default())
+}
+
+fn read(name: &str) -> ModelOpf {
     let text = std::fs::read_to_string(case_path(name)).unwrap();
-    matpower::ac_opf_network(&matpower::parse(&text).unwrap()).unwrap()
+    problem(&matpower::parse(&text).unwrap()).unwrap()
 }
 
 fn build(name: &str) -> AcOpf {
@@ -131,10 +136,10 @@ fn generators_keep_their_row_and_isolated_buses_are_dropped() {
     // generator (row 4) and its one branch.
     case.gens[1][7] = 0.0;
     case.bus[7][1] = 4.0;
-    let opf = matpower::ac_opf_network(&case).unwrap();
+    let opf = problem(&case).unwrap();
 
     assert_eq!(opf.network.n_buses, 13);
-    assert!(!opf.bus_numbers.contains(&8));
+    assert!(!opf.back.nodes.contains(&"bus 8".to_string()));
     let rows: Vec<usize> = opf.network.generators.iter().map(|g| g.index).collect();
     assert_eq!(rows, vec![0, 2, 3]);
 }
@@ -145,6 +150,9 @@ fn a_case_without_costs_is_refused() {
         matpower::parse(&std::fs::read_to_string(case_path("pglib_opf_case14_ieee")).unwrap())
             .unwrap();
     case.gencost = None;
-    let err = matpower::ac_opf_network(&case).unwrap_err();
-    assert!(err.to_string().contains("gencost"), "{err}");
+    let err = problem(&case).err().unwrap();
+    assert!(
+        err.to_string().contains("needs the generators' costs"),
+        "{err}"
+    );
 }

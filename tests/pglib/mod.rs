@@ -46,3 +46,17 @@ pub fn dir() -> &'static Path {
         dir
     })
 }
+
+/// The optimal power flow's network of a document and its companion.
+#[cfg(feature = "opf")]
+#[allow(dead_code)]
+pub fn network(
+    input: &gridoxide::pgm::PgmInput,
+    data: &gridoxide::opf::model::OpfData,
+    options: &gridoxide::opf::ac::AcOpfOptions,
+) -> gridoxide::opf::ac::AcOpfNetwork {
+    let model = gridoxide::pgm::opf::to_model(input, data, 50.0).unwrap();
+    gridoxide::opf::from_model::problem(&model, options)
+        .unwrap()
+        .network
+}

@@ -504,12 +504,12 @@ nothing and fixed both.
 
 ### MATPOWER cases, read directly
 
-`matpower::ac_opf_network` builds the AC-OPF MATPOWER's `runopf` solves from a `.m` case, with no
-conversion to PGM in between, so phase shifts and the reference bus stay as the case states
-them:
+`matpower::to_model` reads a `.m` case into a [model](../getting_started/model.md), and
+`opf::from_model` solves the AC-OPF MATPOWER's `runopf` does on it. With no conversion to PGM in
+between, phase shifts and the reference bus stay as the case states them:
 
 - the cost from `mpc.gencost`, polynomial up to quadratic or piecewise linear, one row per
-  generator (reactive-power cost rows are refused);
+  generator. With reactive-power cost rows none are read, and a case without costs is refused;
 - voltage limits `VMIN`/`VMAX`, generator limits `PMIN`/`PMAX` and `QMIN`/`QMAX`;
 - `RATE_A` as an apparent-power limit at both branch ends, 0 unlimited;
 - `ANGMIN <= θ_f − θ_t <= ANGMAX` per branch, a side ignored at 0 or at ±360° and beyond, as

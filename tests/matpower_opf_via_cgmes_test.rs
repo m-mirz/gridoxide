@@ -1,4 +1,4 @@
-//! PGLib-OPF cases solved twice: read directly (`matpower::ac_opf_network`), and converted to
+//! PGLib-OPF cases solved twice: read directly (`matpower::to_model`), and converted to
 //! CGMES by cimoxide-import and read back through `cgmes::opf`, their costs and angle limits
 //! through a `.gridox.json` file.
 //!
@@ -196,7 +196,10 @@ fn compare(large: bool) {
         });
         assert_eq!(through.report.default_voltage_limits, 0, "{name}");
 
-        let case = matpower::ac_opf_network(&case).unwrap().network;
+        let model = matpower::to_model(&case).unwrap();
+        let case = gridoxide::opf::from_model::problem(&model, &AcOpfOptions::default())
+            .unwrap()
+            .network;
         let direct = ac(case.clone(), AcOpfFormulation::default());
         let result = ac(through.ac.clone(), AcOpfFormulation::default());
         let direct_dc_objective = {
