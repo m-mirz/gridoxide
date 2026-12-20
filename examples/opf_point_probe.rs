@@ -20,10 +20,12 @@ fn main() {
     let path = PathBuf::from(std::env::var("PGLIB_DIR").unwrap()).join(format!("{}.m", args[0]));
     let sol: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&args[1]).unwrap()).unwrap();
-    let mp = matpower::ac_opf_network(
-        &matpower::parse(&std::fs::read_to_string(path).unwrap()).unwrap(),
-    )
-    .unwrap();
+    let case = matpower::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let model = matpower::to_model(&case).unwrap();
+    let mp = gridoxide::opf::from_model::problem(&model, &AcOpfOptions::default()).unwrap();
+    let bus_numbers: Vec<u64> = (mp.back.nodes.iter())
+        .map(|id| matpower::bus_of_id(id).unwrap())
+        .collect();
     let base = mp.network.base_mva;
     let n = mp.network.n_buses;
     let gens: Vec<(usize, usize)> = mp
@@ -48,11 +50,11 @@ fn main() {
         .iter()
         .map(|(k, v)| (k.parse().unwrap(), num(v)))
         .collect();
-    let ref_va = va[&mp.bus_numbers[reference]];
+    let ref_va = va[&bus_numbers[reference]];
     let g = gens.len();
     let mut x = vec![0.0; opf.n_vars()];
     for i in 0..n {
-        let b = mp.bus_numbers[i];
+        let b = bus_numbers[i];
         x[i] = (va[&b] - ref_va).to_radians();
         x[n + i] = vm[&b];
     }
@@ -108,7 +110,7 @@ fn main() {
     println!("{} rows violated by more than 1e-6; worst:", rows.len());
     for &(r, v) in rows.iter().take(12) {
         let bus = if r < 2 * n {
-            Some(mp.bus_numbers[r % n])
+            Some(bus_numbers[r % n])
         } else {
             None
         };

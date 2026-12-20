@@ -75,8 +75,8 @@ flipping the sign of the phase shift in the importer fails case1354pegase by
 ## Optimal power flow
 
 With `mpc.gencost` and the OPF columns (`VMAX`/`VMIN`, `PMAX`/`PMIN`, `RATE_A`,
-`ANGMIN`/`ANGMAX`), `matpower::ac_opf_network` builds the AC-OPF `runopf` solves, and
-`OptimalPowerFlowModel.from_matpower` exposes it to Python. See
+`ANGMIN`/`ANGMAX`), the model `matpower::to_model` makes of a case has what `runopf` solves:
+`opf::from_model` does it, and `OptimalPowerFlowModel.from_matpower` exposes it to Python. See
 [Optimal Power Flow](../opf/index.md#matpower-cases-read-directly).
 
 A converter to CGMES loses the costs and the angle limits, which CGMES cannot hold.

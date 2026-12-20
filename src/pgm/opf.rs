@@ -1,15 +1,13 @@
-//! OPF from a PGM document and its companion OPF document: the networks
-//! [`opf::dc`](crate::opf::dc) and [`opf::ac`](crate::opf::ac) optimize,
-//! assembled from the two.
+//! OPF from a PGM document and its companion OPF document: the network
+//! [`opf::dc`](crate::opf::dc) optimizes, and the [`Model`](crate::model::Model)
+//! whose AC problem [`opf::from_model`](crate::opf::from_model) solves.
 
 use std::collections::HashMap;
 
 use crate::linear::btheta::DcBranch;
 use crate::opf::OpfError;
-use crate::opf::ac::{AcGenerator, AcOpfNetwork, AcOpfOptions};
 use crate::opf::dc::{DcGenerator, DcLoad, DcOpfNetwork};
 use crate::opf::model::OpfData;
-use crate::types::{Line, Transformer};
 
 /// Builds the network from a PGM document and its companion OPF document.
 ///
@@ -128,148 +126,77 @@ pub fn dc_opf_network_from_pgm(
     })
 }
 
-/// Builds from a PGM document and its companion OPF document.
+/// The model of a document and its companion OPF document, whose generators, costs and limits are
+/// those of an optimal power flow.
 ///
-/// The same three traps [`dc_opf_network_from_pgm`]
-/// documents apply unchanged — the per-unit base must be the OPF
-/// document's, synthesized source buses must be dropped, and branch limits
-/// are keyed by component id — so they are not repeated here.
-pub fn ac_opf_network_from_pgm(
-    input: super::PgmInput,
+/// - **Generators** are the companion's, `generator 3` the one of index 3. The document's own feed
+///   in what the case had them at, which is what is to be found here. One without a cost is free.
+/// - **The source** is the document's angle reference. It is left out: what it would feed in has no
+///   cost and no limits. Its angle goes to the node, or to that of the first generator if none is
+///   at the source.
+/// - **Limits** of branches are by component id, those of voltages by node.
+pub fn to_model(
+    input: &super::PgmInput,
     opf: &OpfData,
     freq_hz: f64,
-    options: &AcOpfOptions,
-) -> Result<AcOpfNetwork, OpfError> {
-    let base_mva = opf.base_mva;
-    let s_base_va = base_mva * 1e6;
+) -> Result<crate::model::Model, crate::model::ModelError> {
+    use crate::cost::CostCurve;
+    use crate::model::{Generator, ModelError, Table};
 
-    let loads_raw: Vec<(u64, f64, f64)> = input
-        .data
-        .sym_load
-        .iter()
-        .filter(|l| l.status != 0)
-        .map(|l| (l.node, l.p_specified, l.q_specified))
-        .collect();
-    let n_physical = input.data.node.len();
-
-    // Bus shunts, captured before `pgm_to_network` consumes the document.
-    //
-    // Dropping these is not a rounding error. A shunt capacitor supplies
-    // reactive power for free; without it the generators have to, and the
-    // dispatch gets more expensive. On the pglib fixtures exactly the
-    // three cases carrying shunts were the three that disagreed with the
-    // published objectives, and the two with none matched to 0.001%.
-    let id_to_idx = super::node_id_to_idx(&input);
-    let shunts_raw: Vec<(usize, num_complex::Complex<f64>)> =
-        super::pgm_shunts_1ph(&input, &id_to_idx, s_base_va)
-            .into_iter()
-            .filter(|s| s.at < n_physical)
-            .map(|s| (s.at, s.y))
-            .collect();
-
-    let net = super::pgm_to_network(input, s_base_va, freq_hz);
-
-    let lines: Vec<Line> = net
-        .lines
-        .iter()
-        .enumerate()
-        .filter(|(flat, l)| {
-            l.from < n_physical
-                && l.to < n_physical
-                && !net.source_branch_idx.values().any(|v| v == flat)
-        })
-        .map(|(_, l)| l.clone())
-        .collect();
-    let transformers: Vec<Transformer> = net
-        .transformers
-        .iter()
-        .filter(|t| t.from < n_physical && t.to < n_physical)
-        .cloned()
-        .collect();
-
-    let reference = net
-        .source_branch_idx
-        .values()
-        .filter_map(|&flat| net.lines.get(flat))
-        .map(|line| line.to.min(line.from))
-        .find(|&bus| bus < n_physical)
-        .unwrap_or(0);
-
-    let mut p_load = vec![0.0; n_physical];
-    let mut q_load = vec![0.0; n_physical];
-    for (node, p, q) in loads_raw {
-        if let Some(&bus) = net.node_idx.get(&node) {
-            if bus < n_physical {
-                p_load[bus] += p / s_base_va;
-                q_load[bus] += q / s_base_va;
-            }
-        }
-    }
-
-    let mut generators = Vec::with_capacity(opf.generator.len());
+    let invalid = |what: String| ModelError::Invalid(what);
+    let mut model = super::model::to_model(input, freq_hz)?;
+    model.base_mva = opf.base_mva;
+    model.external_grids = Table::default();
+    model.generators = Table::default();
     for g in &opf.generator {
-        let Some(&bus) = net.node_idx.get(&g.node) else {
-            return Err(OpfError::Backend(format!(
-                "generator {} sits on node {}, which is not in the network document",
-                g.index, g.node
-            )));
+        let (id, node) = (format!("generator {}", g.index), g.node.to_string());
+        let kv = match model.nodes.get(&node) {
+            Some(node) => node.kv,
+            None => {
+                return Err(invalid(format!(
+                    "{id} sits on node {node}, which is not in the network document"
+                )));
+            }
         };
-        let (p_min, p_max) = g.p_limits_pu(base_mva);
-        let (q_min, q_max) = g.q_limits_pu(base_mva);
-        generators.push(AcGenerator {
-            index: g.index,
-            bus,
-            p_min,
-            p_max,
-            q_min,
-            q_max,
-            cost: g.cost.as_ref().map(|c| c.to_per_unit(base_mva)),
-        });
-    }
-
-    // Branch limits are keyed on the *filtered* branch order, which is
-    // lines-then-transformers over the physical branches only.
-    let mut limits = HashMap::new();
-    for limit in &opf.branch_limit {
-        if let Some(&flat) = net.branch_idx.get(&limit.id) {
-            if flat < lines.len() + transformers.len() {
-                limits.insert(flat, limit.rate_pu(base_mva));
-            }
+        let free = || CostCurve::Polynomial {
+            coefficients: vec![0.0],
+        };
+        let generator = Generator {
+            voltage: Some(kv),
+            p_min: Some(g.p_min),
+            p_max: Some(g.p_max),
+            q_min: g.q_min,
+            q_max: g.q_max,
+            cost: Some(g.cost.clone().unwrap_or_else(free)),
+            ..Generator::new(node, 0.0, 0.0)
+        };
+        if model.generators.insert(&id, generator).is_some() {
+            return Err(invalid(format!("there are two of {id}")));
         }
     }
-
-    // Per-bus limits where the document supplies them, the option
-    // defaults where it does not. A document written before `bus_voltage`
-    // existed carries none, and falling back is right there — but falling
-    // back *per bus* would be wrong, since a partial list would silently
-    // mix two conventions. The list is all-or-nothing by construction:
-    // `build_opf_data` emits an entry for every bus or none at all.
-    let mut v_min = vec![options.default_v_min; n_physical];
-    let mut v_max = vec![options.default_v_max; n_physical];
-    for entry in &opf.bus_voltage {
-        if let Some(&bus) = net.node_idx.get(&entry.node) {
-            if bus < n_physical {
-                v_min[bus] = entry.v_min;
-                v_max[bus] = entry.v_max;
-            }
+    let generates = |node: &str| model.generators.iter().any(|(_, g)| g.node == node);
+    let reference = (input.data.source.iter())
+        .filter(|s| s.status != 0)
+        .map(|s| (s.node.to_string(), s.u_ref_angle.to_degrees()))
+        .find(|(node, _)| generates(node))
+        .or_else(|| Some((opf.generator.first()?.node.to_string(), 0.0)));
+    if let Some((node, angle)) = reference {
+        let node = model.nodes.get_mut(&node).expect("a generator's node");
+        node.reference = Some(angle);
+    }
+    for limit in opf.branch_limit.iter().filter(|limit| !limit.unlimited) {
+        let id = limit.id.to_string();
+        if let Some(line) = model.lines.get_mut(&id) {
+            line.rating_mva = Some(limit.rate_a);
+        } else if let Some(transformer) = model.transformers.get_mut(&id) {
+            transformer.rating_mva = Some(limit.rate_a);
         }
     }
-
-    Ok(AcOpfNetwork {
-        n_buses: n_physical,
-        reference,
-        lines,
-        transformers,
-        generators,
-        p_load,
-        q_load,
-        v_min,
-        v_max,
-        limits,
-        end_limits: Vec::new(),
-        shunts: shunts_raw,
-        base_mva,
-        v_start: None,
-        angle_limits: Vec::new(),
-    })
+    for limit in &opf.bus_voltage {
+        if let Some(node) = model.nodes.get_mut(&limit.node.to_string()) {
+            node.v_min = Some(limit.v_min * node.kv);
+            node.v_max = Some(limit.v_max * node.kv);
+        }
+    }
+    Ok(model)
 }

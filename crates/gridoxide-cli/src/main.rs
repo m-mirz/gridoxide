@@ -961,7 +961,8 @@ fn run_cgmes_opf(a: &args::OpfArgs) -> Result<(), String> {
 fn run_ac_opf(a: &args::OpfArgs) -> Result<(), String> {
     let path = a.network.as_str();
     use gridoxide::opf::OptStatus;
-    use gridoxide::opf::ac::{AcOpf, AcOpfOptions};
+    use gridoxide::opf::ac::AcOpfOptions;
+    use gridoxide::opf::from_model;
     use gridoxide::opf::model::OpfData;
 
     let mut options = AcOpfOptions {
@@ -972,18 +973,13 @@ fn run_ac_opf(a: &args::OpfArgs) -> Result<(), String> {
         options.nlp.max_iterations = n;
     }
 
-    // What to call bus `i` of the OPF: MATPOWER's bus number, else its index.
-    let (network, bus_numbers) = if is_matpower(path) {
+    let model = if is_matpower(path) {
         if a.data.is_some() {
             return Err(format!(
                 "--data is a PGM document's companion; {path} states its own costs and limits"
             ));
         }
-        let (network, numbers, notes) = matpower_ac_opf(path)?;
-        for note in &notes {
-            println!("note: {note}");
-        }
-        (network, Some(numbers))
+        matpower_model(path)?
     } else {
         let data_path = match &a.data {
             Some(p) => PathBuf::from(p),
@@ -1000,18 +996,16 @@ fn run_ac_opf(a: &args::OpfArgs) -> Result<(), String> {
             serde_json::from_str(&network_text).map_err(|e| format!("parsing {path}: {e}"))?;
         let data = OpfData::from_json(&data_text)
             .map_err(|e| format!("parsing {}: {e}", data_path.display()))?;
-        let network = gridoxide::pgm::opf::ac_opf_network_from_pgm(input, &data, 50.0, &options)
-            .map_err(|e| e.to_string())?;
-        (network, None)
+        gridoxide::pgm::opf::to_model(&input, &data, 50.0).map_err(|e| format!("{path}: {e}"))?
     };
-    let bus_label = |i: usize| match &bus_numbers {
-        Some(numbers) => numbers[i].to_string(),
-        None => i.to_string(),
-    };
-    let n_buses = network.n_buses;
-    let demand: f64 = network.p_load.iter().sum::<f64>() * network.base_mva;
-    let opf = AcOpf::build(network, options).map_err(|e| e.to_string())?;
-    let result = opf.solve().map_err(|e| e.to_string())?;
+    // Before the solve: they say why a case without usable costs is refused.
+    for note in &model.notes {
+        println!("note: {note}");
+    }
+    let result = from_model::solve(&model, options).map_err(|e| format!("{path}: {e}"))?;
+    for note in &result.notes {
+        println!("note: {note}");
+    }
 
     if result.status != OptStatus::Optimal {
         return Err(format!(
@@ -1022,13 +1016,20 @@ fn run_ac_opf(a: &args::OpfArgs) -> Result<(), String> {
         ));
     }
 
-    let network = opf.network();
+    // The ids of a MATPOWER case have their kind in them, those of a PGM document are numbers.
+    let called = |kind: &str, id: &str| match id.starts_with(kind) {
+        true => id.to_string(),
+        false => format!("{kind} {id}"),
+    };
+    let demand: f64 = (model.loads.iter().filter(|(_, l)| l.in_service))
+        .map(|(_, l)| l.p.total())
+        .sum();
     println!(
-        "{n_buses} bus(es), {} generator(s), {:.1} MW of demand",
-        network.generators.len(),
-        demand
+        "{} bus(es), {} generator(s), {demand:.1} MW of demand",
+        result.voltages.len(),
+        result.generators.len(),
     );
-    println!("total cost: {:.2} $/h", result.objective);
+    println!("total cost: {:.2} $/h", result.cost);
     println!(
         "converged in {} iterations, largest constraint violation {:.2e} pu",
         result.iterations, result.violation
@@ -1037,68 +1038,56 @@ fn run_ac_opf(a: &args::OpfArgs) -> Result<(), String> {
     println!("this is a local optimum — AC-OPF is nonconvex and no solver certifies more");
 
     println!("\ndispatch (MW, MVAr):");
-    for (k, unit) in network.generators.iter().enumerate() {
-        println!(
-            "  generator {:>4}: P {:>10.3}   Q {:>10.3}",
-            unit.index, result.p_gen[k], result.q_gen[k]
-        );
+    for (id, output) in result.generators.iter() {
+        println!("  {id:<14} P {:>10.3}   Q {:>10.3}", output.p, output.q);
     }
 
     println!("\nvoltage magnitudes (pu):");
-    let lowest = result
-        .magnitudes
-        .iter()
-        .enumerate()
-        .min_by(|a, b| a.1.total_cmp(b.1))
-        .map(|(i, v)| (i, *v));
-    let highest = result
-        .magnitudes
-        .iter()
-        .enumerate()
-        .max_by(|a, b| a.1.total_cmp(b.1))
-        .map(|(i, v)| (i, *v));
-    if let (Some((lo_bus, lo)), Some((hi_bus, hi))) = (lowest, highest) {
-        println!("  lowest  bus {:>4}: {lo:.4}", bus_label(lo_bus));
-        println!("  highest bus {:>4}: {hi:.4}", bus_label(hi_bus));
+    let by_voltage = |a: &(&str, _), b: &(&str, _)| f64::total_cmp(&a.1, &b.1);
+    let voltages = || result.voltages.iter().map(|(id, v)| (id, v.pu));
+    if let (Some((low, lo)), Some((high, hi))) =
+        (voltages().min_by(by_voltage), voltages().max_by(by_voltage))
+    {
+        println!("  lowest  {}: {lo:.4}", called("bus", low));
+        println!("  highest {}: {hi:.4}", called("bus", high));
     }
 
     println!("\nlocational marginal price ($/MWh):");
-    let min = result.lmp_p.iter().cloned().fold(f64::INFINITY, f64::min);
-    let max = result
-        .lmp_p
-        .iter()
-        .cloned()
-        .fold(f64::NEG_INFINITY, f64::max);
+    let prices = || result.prices.iter().map(|(_, price)| price.p);
+    let min = prices().fold(f64::INFINITY, f64::min);
+    let max = prices().fold(f64::NEG_INFINITY, f64::max);
     if (max - min).abs() < 1e-6 {
         println!("  uniform at {min:.4} — nothing is congested");
     } else {
-        for (bus, price) in result.lmp_p.iter().enumerate() {
-            println!("  bus {:>4}: {price:>10.4}", bus_label(bus));
+        for (id, price) in result.prices.iter() {
+            println!("  {:<10} {:>10.4}", called("bus", id), price.p);
         }
         println!("  spread: {:.4} (the congestion)", max - min);
     }
 
-    let base = network.base_mva;
-    let mut loaded: Vec<(usize, f64, f64)> = Vec::new();
-    for (flat, rate) in network.limits.iter() {
-        let Some(rate) = rate else { continue };
-        let Some(&(p, q)) = result.flows.get(*flat) else {
-            continue;
-        };
-        let apparent = (p * p + q * q).sqrt() / base;
-        if apparent > 0.99 * rate {
-            loaded.push((*flat, apparent * base, rate * base));
-        }
-    }
+    let rated = (model.lines.iter().zip(result.lines.iter()))
+        .map(|((id, l), (_, flow))| (id, l.rating_mva, flow))
+        .chain(
+            (model.transformers.iter().zip(result.transformers.iter()))
+                .map(|((id, t), (_, flow))| (id, t.rating_mva, flow)),
+        );
+    let mut loaded: Vec<(&str, f64, f64)> = rated
+        .filter_map(|(id, rating, flow)| {
+            let apparent = flow.iter().map(|end| end.p.hypot(end.q));
+            Some((id, apparent.fold(0.0, f64::max), rating?))
+        })
+        .filter(|(_, apparent, rating)| *apparent > 0.99 * rating)
+        .collect();
     loaded.sort_by(|a, b| (b.1 / b.2).total_cmp(&(a.1 / a.2)));
     if loaded.is_empty() {
         println!("\nno branch above 99% of its rating");
     } else {
         println!("\nbranches at or near their rating:");
-        for (branch, flow, rate) in loaded {
+        for (id, apparent, rating) in loaded {
             println!(
-                "  branch {branch:>4}: |S| {flow:>10.3} of {rate:>9.3} MVA ({:.1}%)",
-                flow / rate * 100.0
+                "  {}: |S| {apparent:>10.3} of {rating:>9.3} MVA ({:.1}%)",
+                called("branch", id),
+                apparent / rating * 100.0
             );
         }
     }
@@ -1106,22 +1095,13 @@ fn run_ac_opf(a: &args::OpfArgs) -> Result<(), String> {
     Ok(())
 }
 
-/// The AC-OPF `runopf` solves on the MATPOWER case at `path`, with each OPF
-/// bus's MATPOWER number and what the conversion decided.
 #[cfg(all(feature = "opf", feature = "matpower"))]
-fn matpower_ac_opf(
-    path: &str,
-) -> Result<(gridoxide::opf::ac::AcOpfNetwork, Vec<u64>, Vec<String>), String> {
-    let text = fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?;
-    let case = gridoxide::matpower::parse(&text).map_err(|e| format!("{path}: {e}"))?;
-    let opf = gridoxide::matpower::ac_opf_network(&case).map_err(|e| format!("{path}: {e}"))?;
-    Ok((opf.network, opf.bus_numbers, opf.notes))
+fn matpower_model(path: &str) -> Result<gridoxide::model::Model, String> {
+    gridoxide::load::model(std::path::Path::new(path))
 }
 
 #[cfg(all(feature = "opf", not(feature = "matpower")))]
-fn matpower_ac_opf(
-    _: &str,
-) -> Result<(gridoxide::opf::ac::AcOpfNetwork, Vec<u64>, Vec<String>), String> {
+fn matpower_model(_: &str) -> Result<gridoxide::model::Model, String> {
     Err("this build reads no MATPOWER; rebuild with `--features matpower`".into())
 }
 
@@ -3402,7 +3382,7 @@ fn run_solve(a: &args::SolveArgs) -> Result<(), String> {
     for note in &net.notes {
         println!("note: {note}");
     }
-    let area_names = &net.areas.1;
+    let area_names = &net.areas;
     let report = net.solve(&settings)?;
 
     println!(
@@ -3410,7 +3390,7 @@ fn run_solve(a: &args::SolveArgs) -> Result<(), String> {
         net.buses.len(),
         net.lines.len(),
         net.transformers.len(),
-        net.tap_changers.iter().filter(|c| c.is_some()).count(),
+        net.tap_tables,
         net.regulation.len()
     );
 
@@ -3440,7 +3420,7 @@ fn run_solve(a: &args::SolveArgs) -> Result<(), String> {
         if net.machines.is_empty() {
             println!(
                 "\n--dispatch: this format states no per-machine reactive capability, so there \
-                 is nothing to attribute (only CGMES does)"
+                 is nothing to attribute (CGMES and MATPOWER do)"
             );
         } else {
             let mut y =
@@ -3490,17 +3470,14 @@ fn run_solve(a: &args::SolveArgs) -> Result<(), String> {
                 println!("  ... and {} more shared bus(es)", shared.len() - 12);
             }
 
-            // Worth surfacing rather than hiding: it means the solve put the
-            // bus outside what its own machines can produce, which happens
-            // because the reactive-limit clamp bounds the bus's *net* injection
-            // while the limits describe the machines' own capability. See
+            // Worth surfacing rather than hiding: the solve put the bus outside
+            // what its own machines can produce. See
             // `dispatch::BusDispatch::unattributed`.
             if !unattributed.is_empty() {
                 let total: f64 = unattributed.iter().map(|b| b.unattributed.abs()).sum();
                 println!(
-                    "\n  {} bus(es) need {:.2} MVAr their own machines cannot produce — a \
-                     reactive load shares the bus, so the machine saturates before the bus's \
-                     net injection reaches its bound",
+                    "\n  {} bus(es) need {:.2} MVAr their own machines cannot produce: nothing \
+                     limits the one with the angle reference, nor any without --enforce-q-limits",
                     unattributed.len(),
                     total * base_mva
                 );
@@ -3629,7 +3606,7 @@ fn run_solve(a: &args::SolveArgs) -> Result<(), String> {
         .buses
         .iter()
         .enumerate()
-        .map(|(i, b)| (i, b.voltage_mag))
+        .map(|(i, b)| (i, net.of_nominal(b)))
         .filter(|(_, v)| *v > 0.0)
         .collect();
     extremes.sort_by(|a, b| (b.1 - 1.0).abs().total_cmp(&(a.1 - 1.0).abs()));

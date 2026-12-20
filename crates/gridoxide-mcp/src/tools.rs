@@ -163,7 +163,7 @@ fn list_networks(session: &mut Session, args: &Value) -> Result<String, String> 
 }
 
 fn kv(net: &Network, bus: usize) -> f64 {
-    net.buses[bus].u_rated / 1e3
+    net.nominal_v[bus] / 1e3
 }
 
 fn summary(session: &mut Session, args: &Value) -> Result<String, String> {
@@ -231,21 +231,21 @@ fn summary(session: &mut Session, args: &Value) -> Result<String, String> {
     let _ = writeln!(
         out,
         "{} tap changer(s), {} regulating tap control(s), {} regulating machine(s)",
-        net.tap_changers.iter().filter(|c| c.is_some()).count(),
+        net.tap_tables,
         net.regulation.len(),
         net.machines.len()
     );
-    let areas = &net.areas.1;
+    let areas = &net.areas;
     if !areas.is_empty() {
         let shown: Vec<&str> = areas.iter().take(20).map(String::as_str).collect();
         let _ = writeln!(
             out,
             "{} area(s){}: {}{}",
             areas.len(),
-            if net.area_targets.is_empty() {
-                " (no schedule)"
-            } else {
+            if net.areas_scheduled {
                 ""
+            } else {
+                " (no schedule)"
             },
             shown.join(", "),
             if areas.len() > shown.len() {
@@ -472,7 +472,7 @@ fn power_flow(session: &mut Session, args: &Value) -> Result<String, String> {
                 "area interchange over {} pass(es), converged = {}:",
                 a.outer_iterations, a.converged
             );
-            for (i, name) in net.areas.1.iter().enumerate().take(limit.max(10)) {
+            for (i, name) in net.areas.iter().enumerate().take(limit.max(10)) {
                 let _ = writeln!(
                     out,
                     "  {name}: {:.3} MW exported, {:.3} MW off schedule{}",
@@ -545,7 +545,7 @@ fn power_flow(session: &mut Session, args: &Value) -> Result<String, String> {
         .filter(|&i| report.buses[i].voltage_mag > 0.0)
         .collect();
     extremes.sort_by(|&a, &b| {
-        let d = |i: usize| (report.buses[i].voltage_mag - 1.0).abs();
+        let d = |i: usize| (net.of_nominal(&report.buses[i]) - 1.0).abs();
         d(b).total_cmp(&d(a))
     });
     if !extremes.is_empty() {
@@ -556,7 +556,7 @@ fn power_flow(session: &mut Session, args: &Value) -> Result<String, String> {
                 out,
                 "  {}  {:.4} pu{}",
                 label(&net.labels, i),
-                b.voltage_mag,
+                net.of_nominal(b),
                 if b.u_rated > 0.0 {
                     format!(" ({:.2} kV)", b.voltage_mag * b.u_rated / 1e3)
                 } else {
@@ -616,7 +616,7 @@ fn results(session: &mut Session, args: &Value) -> Result<String, String> {
         let mut rows: Vec<usize> = (0..report.buses.len())
             .filter(|&i| matches(&label(&net.labels, i)) || matches(&label(&net.bus_ids, i)))
             .collect();
-        let v = |i: usize| report.buses[i].voltage_mag;
+        let v = |i: usize| net.of_nominal(&report.buses[i]);
         match sort {
             "index" => {}
             "deviation" => rows.sort_by(|&a, &b| (v(b) - 1.0).abs().total_cmp(&(v(a) - 1.0).abs())),
@@ -646,7 +646,7 @@ fn results(session: &mut Session, args: &Value) -> Result<String, String> {
                 "{i}  {}  {:?}  {:.4}  {kv}  {:.3}  {:.2}  {:.2}",
                 label(&net.labels, i),
                 b.bus_type,
-                b.voltage_mag,
+                net.of_nominal(b),
                 b.voltage_ang.to_degrees(),
                 inj[i].0 * base_mva,
                 inj[i].1 * base_mva

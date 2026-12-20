@@ -4158,7 +4158,7 @@ fn ac_opf(
     tolerance: f64,
     freq_hz: f64,
 ) -> PyResult<AcOpfResult> {
-    use crate::opf::ac::{AcOpf, AcOpfOptions};
+    use crate::opf::ac::AcOpfOptions;
     use crate::opf::model::OpfData;
 
     let data_path = match data_path {
@@ -4189,11 +4189,13 @@ fn ac_opf(
     // seconds of pure computation touching no Python object, so holding the
     // interpreter lock through it would serialize callers for no reason.
     // (`detach` is pyo3 0.29's name for what was `allow_threads`.)
-    let result = py.detach(|| {
-        let network = crate::pgm::opf::ac_opf_network_from_pgm(input, &data, freq_hz, &options)?;
-        AcOpf::build(network, options)?.solve()
-    });
-    let result = result.map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let (model, result) = py
+        .detach(|| {
+            let model = crate::pgm::opf::to_model(&input, &data, freq_hz)?;
+            let result = crate::opf::from_model::solve(&model, options)?;
+            Ok((model, result))
+        })
+        .map_err(|e: crate::opf::from_model::ModelOpfError| PyValueError::new_err(e.to_string()))?;
 
     if result.status != crate::opf::OptStatus::Optimal {
         return Err(PyRuntimeError::new_err(format!(
@@ -4202,16 +4204,42 @@ fn ac_opf(
         )));
     }
 
+    // Lists by the documents' order: a node that is left out, as nothing supplies it, has zeros.
+    let voltage = |id: &String| result.voltages.get(id);
+    let price = |id: &String| result.prices.get(id);
+    let nodes = model.nodes.ids();
+    let from = |(_, ends): (&str, &[crate::model::Flow<f64>; 2])| (ends[0].p, ends[0].q);
     Ok(AcOpfResult {
-        objective: result.objective,
-        p_gen: result.p_gen,
-        q_gen: result.q_gen,
-        generator_index: result.generator_index,
-        magnitudes: result.magnitudes,
-        angles: result.angles,
-        flows: result.flows,
-        lmp_p: result.lmp_p,
-        lmp_q: result.lmp_q,
+        objective: result.cost,
+        p_gen: result.generators.iter().map(|(_, s)| s.p).collect(),
+        q_gen: result.generators.iter().map(|(_, s)| s.q).collect(),
+        // Not the document's list: one at a node that is left out has no output.
+        generator_index: (data.generator.iter())
+            .filter(|g| {
+                result
+                    .generators
+                    .get(&format!("generator {}", g.index))
+                    .is_some()
+            })
+            .map(|g| g.index)
+            .collect(),
+        magnitudes: (nodes.iter())
+            .map(|id| voltage(id).map_or(0.0, |v| v.pu))
+            .collect(),
+        angles: (nodes.iter())
+            .map(|id| voltage(id).map_or(0.0, |v| v.angle.to_radians()))
+            .collect(),
+        flows: (result.lines.iter().map(from))
+            .chain(result.transformers.iter().map(from))
+            .collect(),
+        lmp_p: nodes
+            .iter()
+            .map(|id| price(id).map_or(0.0, |s| s.p))
+            .collect(),
+        lmp_q: nodes
+            .iter()
+            .map(|id| price(id).map_or(0.0, |s| s.q))
+            .collect(),
         iterations: result.iterations,
         violation: result.violation,
     })
@@ -4319,8 +4347,8 @@ impl OptimalPowerFlowModel {
         };
         let text = std::fs::read_to_string(path)
             .map_err(|e| PyRuntimeError::new_err(format!("reading {path}: {e}")))?;
-        let case = crate::matpower::parse(&text)
-            .and_then(|case| crate::matpower::ac_opf_network(&case))
+        let model = crate::matpower::parse(&text)
+            .and_then(|case| crate::matpower::to_model(&case))
             .map_err(|e| match e {
                 MatpowerError::Io(e) => PyRuntimeError::new_err(format!("reading {path}: {e}")),
                 e => PyValueError::new_err(format!("{path}: {e}")),
@@ -4338,6 +4366,11 @@ impl OptimalPowerFlowModel {
             options.nlp.interior_point = crate::opf::nlp::InteriorPoint::Device { deterministic };
         }
         let _ = gpu;
+        // The notes say why costs were not read.
+        let case = crate::opf::from_model::problem(&model, &options).map_err(|e| {
+            let notes: String = model.notes.iter().map(|note| format!("; {note}")).collect();
+            PyValueError::new_err(format!("{path}: {e}{notes}"))
+        })?;
         #[allow(unused_mut)]
         let mut opf = crate::opf::ac::AcOpf::build(case.network, options)
             .map_err(|e| PyValueError::new_err(format!("{path}: {e}")))?;
@@ -4351,9 +4384,11 @@ impl OptimalPowerFlowModel {
             solver,
             tol,
             max_iter,
-            bus_numbers: case.bus_numbers,
-            reference_angle: case.reference_angle,
-            notes: case.notes,
+            bus_numbers: (case.back.nodes.iter())
+                .map(|id| crate::matpower::bus_of_id(id).expect("the reader's own id"))
+                .collect(),
+            reference_angle: case.back.reference_angle.to_radians(),
+            notes: [model.notes, case.back.notes].concat(),
             result: None,
         })
     }

@@ -263,7 +263,9 @@ mod tests {
             "/tests/data/benchmark-grids/pglib/pglib_opf_case14_ieee.m"
         );
         let case = matpower::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
-        let network = matpower::ac_opf_network(&case).unwrap().network;
+        let model = matpower::to_model(&case).unwrap();
+        let problem = crate::opf::from_model::problem(&model, &AcOpfOptions::default());
+        let network = problem.unwrap().network;
         let mut opf = AcOpf::build(network, AcOpfOptions::default()).unwrap();
         opf.evaluate_on_device().unwrap();
         let device = opf.on_device().unwrap();

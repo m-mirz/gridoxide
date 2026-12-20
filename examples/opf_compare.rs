@@ -78,7 +78,8 @@ fn case_path(name: &str) -> PathBuf {
 
 fn build(name: &str, log: bool) -> AcOpf {
     let text = std::fs::read_to_string(case_path(name)).expect("case file");
-    let opf = matpower::ac_opf_network(&matpower::parse(&text).unwrap()).unwrap();
+    let model = matpower::to_model(&matpower::parse(&text).unwrap()).unwrap();
+    let opf = gridoxide::opf::from_model::problem(&model, &AcOpfOptions::default()).unwrap();
     let start = match std::env::var("OPF_START").as_deref() {
         Ok("proportional") => AcOpfStart::Proportional,
         _ => AcOpfStart::Flat,

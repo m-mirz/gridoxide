@@ -47,11 +47,14 @@
 //!
 //! # Optimal power flow
 //!
-//! [`ac_opf_network`] reads the same case as MATPOWER's `runopf` does: the
+//! [`to_model`] reads what MATPOWER's `runopf` does: the
 //! columns above plus `mpc.gencost`, bus voltage limits (`VMAX`, `VMIN`),
 //! generator output limits (`PMAX`, `PMIN`, `QMAX`, `QMIN`), `RATE_A` as an
 //! apparent-power limit at both ends (0 unlimited) and the branch
-//! angle-difference limits `ANGMIN`/`ANGMAX`. See its documentation.
+//! angle-difference limits `ANGMIN`/`ANGMAX`.
+//! [`opf::from_model`](crate::opf::from_model) solves it. Costs are polynomial up
+//! to quadratic or piecewise linear, one row per generator; reactive-power costs
+//! are not read.
 //!
 //! Every value is per unit on the case's own `baseMVA`, so a mismatch
 //! tolerance means the same thing it does to MATPOWER. Starting values are a
@@ -1047,202 +1050,9 @@ pub fn se_case(
     })
 }
 
-/// MATPOWER's AC-OPF on a case, ready for [`AcOpf::build`](crate::opf::ac::AcOpf::build).
-#[cfg(feature = "opf")]
-#[derive(Clone, Debug)]
-pub struct MatpowerOpf {
-    /// Isolated buses are left out, so its bus indices are not
-    /// [`MatpowerNetwork`]'s: [`bus_numbers`](Self::bus_numbers) maps them.
-    pub network: crate::opf::ac::AcOpfNetwork,
-    /// OPF bus index → MATPOWER bus number (`BUS_I`).
-    pub bus_numbers: Vec<u64>,
-    /// The reference bus's `VA`, radians. The OPF holds the reference at
-    /// zero; adding this gives the angles MATPOWER reports.
-    pub reference_angle: f64,
-    /// What the conversion decided on the case's behalf.
-    pub notes: Vec<String>,
-}
-
-/// The AC-OPF `runopf` solves on `case`, in polar form.
-///
-/// The network is [`to_network`]'s, so out-of-service branches and
-/// generators, isolated buses and the reference bus follow the power-flow
-/// rules; isolated buses are then dropped, as MATPOWER's `ext2int` does. On
-/// top of it:
-///
-/// - **Cost**: `mpc.gencost`, one row per generator row. Polynomial (model
-///   2) up to quadratic, or piecewise linear (model 1). Rows beyond the
-///   generators, MATPOWER's reactive-power costs, are refused, as is a
-///   polynomial of higher degree: the AC-OPF's Hessian carries only a
-///   quadratic term.
-/// - **Generators** keep their row in `mpc.gen` as
-///   [`AcGenerator::index`](crate::opf::ac::AcGenerator::index), bounded by
-///   `PMIN`..`PMAX` and `QMIN`..`QMAX`.
-/// - **Voltage magnitudes** within `VMIN`..`VMAX`.
-/// - **Branch limits**: `RATE_A` as apparent power at both ends; 0 is
-///   unlimited.
-/// - **Angle differences**: `ANGMIN <= θ_f − θ_t <= ANGMAX`, a side ignored
-///   when it is 0 or at ±360 degrees or beyond, as `makeAang` reads it.
-/// - **The reference** angle is held at zero: one reference bus, which an
-///   OPF of a case with several islands would need more of, so such a case
-///   is refused.
-///
-/// The start is [`AcOpf`](crate::opf::ac::AcOpf)'s own: flat voltages, the
-/// dispatch spread over the generators' ranges to meet the load.
-#[cfg(feature = "opf")]
-pub fn ac_opf_network(case: &MatpowerCase) -> Result<MatpowerOpf, MatpowerError> {
-    use crate::opf::ac::{AcGenerator, AcOpfNetwork, AngleLimit};
-
-    check_columns("bus", &case.bus, VMIN + 1)?;
-    check_columns("gen", &case.gens, PMIN + 1)?;
-    check_columns("branch", &case.branch, ANGMAX + 1)?;
-    let gencost = active_costs(case)?;
-
-    let net = to_network(case)?;
-    let base = net.base_mva;
-    let mut notes = net.notes.clone();
-
-    // Energized buses only, renumbered in file order.
-    let mut opf_index = vec![None; net.buses.len()];
-    let mut bus_numbers = Vec::new();
-    for (i, b) in case.bus.iter().enumerate() {
-        if b[BUS_TYPE] != NONE {
-            opf_index[i] = Some(bus_numbers.len());
-            bus_numbers.push(net.bus_numbers[i]);
-        }
-    }
-    let at = |i: usize| opf_index[i].expect("to_network drops what touches an isolated bus");
-    let n = bus_numbers.len();
-
-    let references: Vec<usize> = net
-        .buses
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| b.bus_type == BusType::Slack)
-        .map(|(i, _)| i)
-        .collect();
-    let reference = match references[..] {
-        [one] => one,
-        [] => {
-            return Err(MatpowerError::Unsupported(
-                "the case has no reference bus with an online generator".into(),
-            ));
-        }
-        _ => {
-            return Err(MatpowerError::Unsupported(format!(
-                "the case has {} reference buses; an OPF here holds one angle reference",
-                references.len()
-            )));
-        }
-    };
-
-    let mut p_load = vec![0.0; n];
-    let mut q_load = vec![0.0; n];
-    let mut v_min = vec![0.0; n];
-    let mut v_max = vec![0.0; n];
-    for (i, b) in case.bus.iter().enumerate() {
-        if let Some(k) = opf_index[i] {
-            p_load[k] = b[PD] / base;
-            q_load[k] = b[QD] / base;
-            v_min[k] = b[VMIN];
-            v_max[k] = b[VMAX];
-        }
-    }
-
-    let index: HashMap<u64, usize> = net
-        .bus_numbers
-        .iter()
-        .enumerate()
-        .map(|(i, &number)| (number, i))
-        .collect();
-    let mut generators = Vec::new();
-    for (row, g) in case.gens.iter().enumerate() {
-        let bus = bus_number(g[GEN_BUS])
-            .and_then(|number| index.get(&number).copied())
-            .ok_or(MatpowerError::UnknownBus {
-                matrix: "gen",
-                row: row + 1,
-                bus: g[GEN_BUS],
-            })?;
-        let Some(bus) = opf_index[bus].filter(|_| g[GEN_STATUS] > 0.0) else {
-            continue;
-        };
-        generators.push(AcGenerator {
-            index: row,
-            bus,
-            p_min: g[PMIN] / base,
-            p_max: g[PMAX] / base,
-            q_min: g[QMIN] / base,
-            q_max: g[QMAX] / base,
-            cost: Some(cost_curve(&gencost[row], row)?.to_per_unit(base)),
-        });
-    }
-
-    let lines: Vec<Line> = net
-        .lines
-        .iter()
-        .map(|l| Line {
-            from: at(l.from),
-            to: at(l.to),
-            ..l.clone()
-        })
-        .collect();
-    let transformers: Vec<Transformer> = net
-        .transformers
-        .iter()
-        .map(|t| Transformer {
-            from: at(t.from),
-            to: at(t.to),
-            ..t.clone()
-        })
-        .collect();
-
-    let mut limits = HashMap::new();
-    let mut angle_limits = Vec::new();
-    for (flat, &row) in net.branch_rows.iter().enumerate() {
-        let br = &case.branch[row];
-        if br[RATE_A] > 0.0 {
-            limits.insert(flat, Some(br[RATE_A] / base));
-        }
-        let (min, max) = angle_range(br);
-        let min = min.map_or(f64::NEG_INFINITY, f64::to_radians);
-        let max = max.map_or(f64::INFINITY, f64::to_radians);
-        if min.is_finite() || max.is_finite() {
-            let (from, to) = if flat < lines.len() {
-                (lines[flat].from, lines[flat].to)
-            } else {
-                let t = &transformers[flat - lines.len()];
-                (t.from, t.to)
-            };
-            angle_limits.push(AngleLimit { from, to, min, max });
-        }
-    }
-    if generators.is_empty() {
-        notes.push("no online generator".into());
-    }
-
-    Ok(MatpowerOpf {
-        network: AcOpfNetwork {
-            n_buses: n,
-            reference: at(reference),
-            lines,
-            transformers,
-            generators,
-            p_load,
-            q_load,
-            v_min,
-            v_max,
-            limits,
-            end_limits: Vec::new(),
-            shunts: net.shunts.iter().map(|s| (at(s.at), s.y)).collect(),
-            base_mva: base,
-            v_start: None,
-            angle_limits,
-        },
-        bus_numbers,
-        reference_angle: case.bus[reference][VA].to_radians(),
-        notes,
-    })
+/// The number of the bus that [`to_model`] made the node `id` of.
+pub fn bus_of_id(id: &str) -> Option<u64> {
+    id.strip_prefix("bus ")?.parse().ok()
 }
 
 /// A branch row's `ANGMIN` and `ANGMAX`, degrees, where they limit: a side that is 0 or at ±360
@@ -1264,7 +1074,7 @@ fn angle_range(br: &[f64]) -> (Option<f64>, Option<f64>) {
 /// `MATPOWER gen 3` and `MATPOWER branch 3` by 1-based row, `MATPOWER bus 7` by number. A row
 /// without an object is left out.
 ///
-/// Refused: costs that [`ac_opf_network`] does not read, and costs for a model with none of the
+/// Refused: costs that [`to_model`] does not read, and costs for a model with none of the
 /// case's generators.
 #[cfg(all(feature = "opf", feature = "cgmes"))]
 pub fn gridox_file(

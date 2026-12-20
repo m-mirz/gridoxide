@@ -56,8 +56,7 @@ fn ac_opf(name: &str) -> AcOpf {
         OpfData::from_json(&std::fs::read_to_string(dir.join(format!("{name}.opf.json"))).unwrap())
             .unwrap();
     let options = AcOpfOptions::default();
-    let network =
-        gridoxide::pgm::opf::ac_opf_network_from_pgm(input, &data, 50.0, &options).unwrap();
+    let network = pglib::network(&input, &data, &options);
     AcOpf::build(network, options).unwrap()
 }
 

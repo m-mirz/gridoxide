@@ -22,7 +22,8 @@ fn build_with(name: &str, formulation: AcOpfFormulation, nlp: NlpOptions) -> AcO
         .join("tests/data/benchmark-grids/pglib")
         .join(format!("{name}.m"));
     let case = matpower::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let opf = matpower::ac_opf_network(&case).unwrap();
+    let model = matpower::to_model(&case).unwrap();
+    let opf = gridoxide::opf::from_model::problem(&model, &AcOpfOptions::default()).unwrap();
     let options = AcOpfOptions {
         formulation,
         nlp,

@@ -9,8 +9,7 @@ use gridoxide::cgmes::CgmesTopologyMode::{self, BusBranchFromTp, NodeBreakerFrom
 use gridoxide::cgmes::model::to_model;
 use gridoxide::cgmes::{CgmesNetwork, CimDataset};
 use gridoxide::cgmes::{
-    cgmes_control_areas, cgmes_resolve_dc_converters_with, cgmes_to_network_with, load_profiles,
-    out_of_service,
+    cgmes_resolve_dc_converters_with, cgmes_to_network_with, load_profiles, out_of_service,
 };
 use gridoxide::model::{ConverterControl, Model, Table};
 use gridoxide::solver::{IslandStatus, SolveStatus};
@@ -649,50 +648,65 @@ fn earthed_dc_links_are_those_of_the_network_reader() {
     }
 }
 
-/// Which area each terminal's node is in, and what the areas are to export, as the network reader
-/// has it. The model also has the area of what is switched off.
+/// The areas with how many nodes are in each and what it is to export, and how many are in none.
+///
+/// A tie flow is at the boundary, where two areas' lines meet at one node: the area is what is at
+/// the other end of the line. MicroGrid's five border nodes are in neither.
 #[test]
-fn control_areas_are_those_of_the_network_reader() {
+fn control_areas_are_what_their_tie_flows_enclose() {
+    type Areas = &'static [(&'static str, usize, f64)];
+    let small: Areas = &[("_CA_GB", 164, 210.0)];
+    let type1: Areas = &[("BE", 7, -236.9771), ("NL", 5, 236.9771)];
+    let type2: Areas = &[
+        ("BE", 11, -237.9488),
+        ("HVDC", 4, -8.148909),
+        ("NL", 5, 247.346),
+    ];
     let mut cases = Vec::new();
-    for (dir, areas) in [
-        ("MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged", 2),
-        ("MicroGrid/MicroGrid-Type2/MicroGrid-Type2-Merged", 3),
-        ("MiniGrid/MiniGrid-Merged", 1),
-        ("SmallGrid/SmallGrid-Merged", 1),
-        ("Svedala/Svedala-Merged", 0),
+    for (dir, areas, outside) in [
+        ("MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged", type1, 5),
+        ("MicroGrid/MicroGrid-Type2/MicroGrid-Type2-Merged", type2, 6),
+        ("MiniGrid/MiniGrid-Merged", &[("_CA_A1", 11, 0.0)], 2),
+        ("SmallGrid/SmallGrid-Merged", small, 3),
+        // Its area has no tie flow, so nothing says where it ends.
+        ("Svedala/Svedala-Merged", &[], 191),
     ] {
-        cases.extend(conformity(dir).map(|path| (dir, decode(&[path]), areas)));
+        cases.extend(conformity(dir).map(|path| (dir, decode(&[path]), areas, outside)));
     }
     let igms = ["Belgovia", "Britheim", "Galia", "Nordheim", "Svedala"];
     // Nordheim's only tie flow is at a machine, which says nothing about where the area ends.
-    cases.extend(relicapgrid(&igms).map(|ds| ("ReliCapGrid", ds, 4)));
-    for (name, ds, areas) in cases {
-        let net = cgmes_to_network_with(&ds, S_BASE, BusBranchFromTp).unwrap();
-        let theirs = cgmes_control_areas(&ds, &net, S_BASE).unwrap();
+    let merged: Areas = &[
+        ("Belgovia", 7, -222.25),
+        ("Britheim", 2, 99.9),
+        ("Galia", 5, -92.7),
+        ("Svedala", 230, 622.5),
+    ];
+    cases.extend(relicapgrid(&igms).map(|ds| ("ReliCapGrid", ds, merged, 18)));
+    for (name, ds, areas, outside) in cases {
         let model = to_model(&ds, BusBranchFromTp).unwrap();
-        assert_eq!(model.areas.len(), areas, "{name}");
-        for ((id, _), export) in theirs.ids.iter().zip(&theirs.targets) {
-            if let Some(area) = model.areas.get(id) {
-                assert!((area.export.unwrap() / 100.0 - export).abs() < 1e-9);
-            }
-        }
-        let mut compared = 0;
-        for (node, bus) in &net.node_bus {
-            let Some(area) = theirs.of_bus[*bus] else {
-                continue;
-            };
-            let here = &model.nodes.get(node).unwrap().area;
-            assert_eq!(here.as_ref(), Some(&theirs.ids[area].0), "{name}: {node}");
-            compared += 1;
-        }
-        // MiniGrid's tie lines are open at the boundary, where the network reader has no branch to
-        // find its area from.
-        let only_here = name.starts_with("MiniGrid");
-        assert_eq!(compared > 0, areas > 0 && !only_here, "{name}");
-        let outside = model.nodes.iter().filter(|(_, n)| n.area.is_none()).count();
-        assert!(
-            !only_here || outside == 2,
-            "{name}: {outside} nodes in no area"
+        let within = |area: Option<&str>| {
+            let nodes = model.nodes.iter();
+            nodes.filter(|(_, n)| n.area.as_deref() == area).count()
+        };
+        let mut found: Vec<_> = (model.areas.iter())
+            .map(|(id, a)| {
+                (
+                    a.name.as_deref().unwrap(),
+                    within(Some(id)),
+                    a.export.unwrap(),
+                )
+            })
+            .collect();
+        found.sort_by_key(|area| area.0);
+        assert_eq!(found, areas, "{name}");
+        assert_eq!(within(None), outside, "{name}");
+        let left_out =
+            |note: &String| note.starts_with("control area") && note.contains("left out");
+        assert_eq!(
+            model.notes.iter().any(left_out),
+            name.starts_with("Svedala") || name == "ReliCapGrid",
+            "{name}: {:?}",
+            model.notes
         );
     }
 }

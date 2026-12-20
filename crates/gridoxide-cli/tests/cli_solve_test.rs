@@ -194,8 +194,11 @@ fn cgmes_supplies_both_the_areas_and_the_schedule() {
     );
     let text = stdout(&out);
 
-    assert!(text.contains("2 control area(s), 10 tie flow(s)"), "{text}");
-    assert!(text.contains("0 contested bus(es)"), "{text}");
+    // The border nodes are in neither.
+    assert!(
+        text.contains("2 control area(s), 5 node(s) in none"),
+        "{text}"
+    );
     assert!(text.contains("area interchange over"), "{text}");
     assert!(text.contains("AreaInterchange"), "{text}");
     assert!(text.contains("converged = true"), "{text}");
@@ -312,11 +315,10 @@ fn dispatch_attributes_reactive_power_to_individual_machines() {
         "each machine's share should be shown"
     );
 
-    // The diagnostic that only exists because the split exposed it: a machine
-    // saturating while the bus it holds is still inside its own summed bound.
+    // A bus is held to what its machines can produce, whatever load shares it.
     assert!(
-        text.contains("their own machines cannot produce"),
-        "RealGrid has buses where a co-located load pushes the machine past its limit"
+        !text.contains("their own machines cannot produce"),
+        "{text}"
     );
 }
 

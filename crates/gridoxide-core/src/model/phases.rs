@@ -5,13 +5,13 @@ use std::f64::consts::PI;
 
 use num_complex::Complex;
 
-use super::balanced::{bus, check_power, ends_of, inject, without_supply};
+use super::balanced::{bus, check_power, ends_of, inject};
 use super::topology::{Branches, LegOf, Topology, grid_impedance};
 use super::{DcGrid, Flow, Model, ModelError, PowerFlow, Table, Voltage};
 use crate::branch_flow::{Terminal, bus_voltages};
 use crate::network::{
     ShuntAdm3Ph, YBus, branch_calc_param, build_ybus_3ph, stamp_shunts_3ph, stamp_transformers_3ph,
-    transformer_seq_params, transformer3ph_blocks,
+    transformer_seq_params, transformer3ph_blocks, without_supply,
 };
 use crate::run_power_flow_analysis_from_ybus;
 use crate::solver::{IslandStatus, SolveStatus};
