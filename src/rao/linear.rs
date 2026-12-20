@@ -568,8 +568,8 @@ struct InjectionControl {
 ///
 /// A CRAC states tap angles in **IIDM's** convention, and gridoxide's complex
 /// tap is the MATPOWER one, whose argument is its negation. Both importers
-/// already encode that — `iidm.rs` negates `alpha` when building the tap, and
-/// `ucte.rs` reverses the transformer for the same reason — so the two are
+/// already encode that — `iidm` negates `alpha` when building the tap, and
+/// `ucte` reverses the transformer for the same reason — so the two are
 /// consistently opposite, which is exactly why the conversion can live in one
 /// place instead of being decided per network.
 ///

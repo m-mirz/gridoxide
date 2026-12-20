@@ -405,8 +405,7 @@ pub struct Network<'a> {
     /// does not supply them, which disables the one thing that reads it —
     /// `search`'s "skip actions far from the most limiting element" filter.
     ///
-    /// Only `ucte` fills this in today (from the file's `##Z<cc>` sub-headers).
-    /// IIDM states countries on substations, which `iidm.rs` skips.
+    /// UCTE and IIDM state them.
     pub bus_countries: &'a [Option<String>],
     /// Shunt admittances. Read only by the AC flow model; DC ignores them.
     pub shunts: &'a [ShuntAdm],
@@ -427,12 +426,10 @@ pub struct Network<'a> {
     /// repeat it. Without this, such an action has no positions to choose
     /// between and is silently skipped.
     pub tap_changers: &'a [Option<crate::types::TapChanger>],
-    /// Flat branch indices that are switches rather than branches: UCTE's
-    /// busbar couplers. A CRAC names and a remedial action switches them like
+    /// Flat branch indices that are switches rather than branches. A CRAC names and a remedial action switches them like
     /// any branch, so they keep their slots, but the evaluations solve them as
     /// switches: a closed one's two buses merged into one, exactly, through
     /// [`merge_switch_branches`](crate::switch_branches::merge_switch_branches).
-    /// Empty for an importer that has none.
     pub switches: &'a [usize],
     pub base_mva: f64,
 }

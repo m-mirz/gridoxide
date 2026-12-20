@@ -416,8 +416,9 @@ impl PyModel {
         Model::new(base_mva).into()
     }
 
-    /// Reads a grid from a MATPOWER case (`.m`), a power-grid-model input document (`.json`) or
-    /// CGMES profiles: the directory they are in, or a list of them.
+    /// Reads a grid from a MATPOWER case (`.m`), a power-grid-model input document (`.json`), a
+    /// UCTE-DEF (`.uct`) or IIDM file (`.xiidm`), or CGMES profiles: the directory they are in, or a
+    /// list of them.
     ///
     /// `frequency` is what the capacitances of a power-grid-model document are taken at, Hz.
     ///

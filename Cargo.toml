@@ -172,10 +172,6 @@ cgmes = ["dep:cimmodel"]
 # fixed-column text, so the importer is pure `std`. It is therefore built and
 # tested in CI, alongside `opf` and `capi` rather than alongside the
 # system-library features.
-#
-# It is also the only importer that arrives carrying branch *ratings* and tap
-# *tables* — see `crates/gridoxide-core/src/ratings.rs` and `types::TapChanger` for why those two
-# were the gap worth closing.
 ucte = []
 # Reads MATPOWER case files (src/matpower.rs) — the `.m` text format the
 # standard transmission test cases (IEEE, PEGASE, RTE, PGLib) are published
@@ -400,21 +396,6 @@ required-features = ["cgmes"]
 name = "dispatch_probe"
 path = "examples/dispatch_probe.rs"
 required-features = ["cgmes"]
-
-[[example]]
-name = "ucte_area_probe"
-path = "examples/ucte_area_probe.rs"
-required-features = ["ucte"]
-
-[[example]]
-name = "iidm_area_probe"
-path = "examples/iidm_area_probe.rs"
-required-features = ["iidm"]
-
-[[example]]
-name = "iidm_regulation_probe"
-path = "examples/iidm_regulation_probe.rs"
-required-features = ["iidm"]
 
 [[example]]
 name = "bench_node_breaker"

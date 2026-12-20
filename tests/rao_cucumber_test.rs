@@ -776,7 +776,7 @@ fn pick(
 fn setpoint_of(
     crac: &Crac,
     plan: &gridoxide::rao::Plan,
-    net: &ucte::UcteImport,
+    net: &gridoxide::rao::Case,
     action: &str,
     at: &Where,
 ) -> Option<f64> {
@@ -799,28 +799,15 @@ fn setpoint_of(
     if let Some(value) = moved {
         return Some(value);
     }
-    let resolution = Resolution::with_buses(crac, &net.branch_ids, &net.node_codes);
-    let view = Network {
-        generation: &net.generation,
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &net.initially_open,
-        bus_countries: &net.bus_countries,
-        shunts: &net.shunts,
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+    let resolution = net.resolve(crac);
+    let view = net.network();
     gridoxide::rao::injection_setpoint(crac, &view, &resolution, index)
 }
 
 fn resting_tap(
     crac: &Crac,
     resolution: &Resolution,
-    net: &ucte::UcteImport,
+    net: &gridoxide::rao::Case,
     transformers: &[gridoxide::types::Transformer],
     action: &str,
 ) -> Option<i32> {
@@ -853,7 +840,7 @@ fn resting_tap(
 fn tap_in_network(
     crac: &Crac,
     resolution: &Resolution,
-    net: &ucte::UcteImport,
+    net: &gridoxide::rao::Case,
     setpoints: &[gridoxide::rao::Setpoint],
     transformers: &[gridoxide::types::Transformer],
     element: &str,
@@ -946,6 +933,19 @@ struct Outcome {
     unsupported: Vec<String>,
 }
 
+/// The nominal voltages of the CORE capacity calculation: the 380 kV class is operated at 400 kV, and
+/// the 220 kV class at 225. A limit in amperes is converted to a power at them.
+fn core_capacity_calculation(model: &mut gridoxide::model::Model) {
+    for id in model.nodes.ids().to_vec() {
+        let kv = &mut model.nodes.get_mut(&id).expect("its own id").kv;
+        *kv = match *kv {
+            380.0 => 400.0,
+            220.0 => 225.0,
+            other => other,
+        };
+    }
+}
+
 fn check(scenario: &Scenario) -> Outcome {
     let mut outcome = Outcome {
         matched: Vec::new(),
@@ -953,12 +953,11 @@ fn check(scenario: &Scenario) -> Outcome {
         unsupported: Vec::new(),
     };
 
-    let options = if scenario.core_cc {
-        ucte::UcteOptions::core_capacity_calculation()
-    } else {
-        ucte::UcteOptions::default()
-    };
-    let net = ucte::read_with(resolve("cases", &scenario.network), &options).expect("network");
+    let mut model = ucte::read(resolve("cases", &scenario.network)).expect("network");
+    if scenario.core_cc {
+        core_capacity_calculation(&mut model);
+    }
+    let net = gridoxide::rao::Case::new(&model).expect("network");
     let (crac, _) = crac_json::read(resolve("crac", &scenario.crac)).expect("crac");
     let mut search_options = options_from(&resolve("configurations", &scenario.config));
     // A run given no time does not get a second preventive pass. That is the
@@ -976,21 +975,8 @@ fn check(scenario: &Scenario) -> Outcome {
     // *checked*. What the model changes here is every margin the scenario
     // asserts on.
     let model = flow_model_from(&resolve("configurations", &scenario.config));
-    let resolution = Resolution::with_buses(&crac, &net.branch_ids, &net.node_codes);
-    let view = Network {
-        generation: &net.generation,
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &net.initially_open,
-        bus_countries: &net.bus_countries,
-        shunts: &net.shunts,
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+    let resolution = net.resolve(&crac);
+    let view = net.network();
     // The same settings the optimizer measures with, from the same builder: a
     // harness that scored the answer under a different slack from the one that
     // produced it would be marking its own homework wrong.
@@ -1069,18 +1055,9 @@ fn check(scenario: &Scenario) -> Outcome {
                 &plan.preventive.buses,
             ));
             let view = Network {
-                generation: &net.generation,
                 buses,
-                lines: &net.lines,
                 transformers,
-                branch_ids: &net.branch_ids,
-                bus_ids: &net.node_codes,
-                initially_open: &net.initially_open,
-                bus_countries: &net.bus_countries,
-                shunts: &net.shunts,
-                tap_changers: &net.tap_changers,
-                switches: &net.switches,
-                base_mva: net.base_mva,
+                ..net.network()
             };
             for perimeter in
                 evaluate_model(&crac, &view, &resolution, open, model, &ac_options).perimeters
@@ -1099,21 +1076,9 @@ fn check(scenario: &Scenario) -> Outcome {
     let cra_margins = margins_at(Stage::Cra);
 
     let after_pra = Network {
-        generation: &net.generation,
-        // The plan's own buses, not the file's: a redispatch lives only there,
-        // and re-evaluating against the original buses reports a network in
-        // which no injection ever moved.
         buses: &plan.preventive.buses,
-        lines: &net.lines,
         transformers: &plan.preventive.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &net.initially_open,
-        bus_countries: &net.bus_countries,
-        shunts: &net.shunts,
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
+        ..net.network()
     };
     let evaluated = evaluate_model(
         &crac,

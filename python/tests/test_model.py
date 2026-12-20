@@ -269,3 +269,23 @@ def test_areas_hold_their_export(model):
     model.areas["east"].export = None
     with pytest.raises(ValueError, match='missing for area "west"'):
         model.power_flow(control_areas=True)
+
+
+def test_ucte_and_iidm_are_read():
+    """One network in both formats, where the submodule is there."""
+    root = Path(__file__).parents[2] / "tests/data/benchmark-grids/powsybl-open-rao"
+    files = [next(root.rglob(f"TestCase12Nodes.{kind}"), None) for kind in ("uct", "xiidm")]
+    if None in files:
+        pytest.skip("benchmark-grids is not checked out")
+    try:
+        ucte, iidm = (gridoxide.Model.load(str(path)) for path in files)
+    except ValueError as error:
+        if "feature" in str(error):
+            pytest.skip(str(error))
+        raise
+    assert ucte.nodes["BBE1AA1"].country == "BE"
+    assert ucte.areas["BE"].export is None
+    ours, theirs = ucte.power_flow(), iidm.power_flow()
+    for end in (0, 1):
+        ours_there, theirs_there = (r.lines["BBE1AA1  BBE2AA1  1"][end] for r in (ours, theirs))
+        assert ours_there == pytest.approx(theirs_there, abs=1e-6)

@@ -105,40 +105,19 @@ than against the specification alone: SmallGrid declares a 210 MW position and
 its published state already sits at 210.271 MW measured, which it could not with
 the sign flipped.
 
-**IIDM states membership directly, and it is the only one that does.**
-`<iidm:area>` lists the voltage levels inside it as `<voltageLevelRef>`, so
-nothing is derived — a bus belongs to whichever area claims any of its nodes'
-voltage levels, and a bus merging nodes from two areas is a contradiction the
-report counts. `interchangeTarget` gives the schedule where a file states one,
-in the same load sign convention CGMES uses ("negative is export, positive is
-import", per `Area.java`'s own javadoc), so the same negation applies.
+**IIDM states membership directly.** `<iidm:area>` lists the voltage levels inside it. Its
+`interchangeTarget` is an import, as in CGMES, so it is negated too. An `areaType` other than
+`ControlArea`, such as a `BiddingZone`, partitions the network for another purpose and is left out.
 
-`<areaBoundary>` elements are counted and not read: gridoxide derives the
-boundary from membership, so a stated one is redundant here. An `areaType` other
-than `ControlArea` — a `BiddingZone`, say — partitions the network for a
-different purpose and is skipped, counted so its absence is visible.
+**UCTE states membership only**, as the country of each node. An area is then without an agreed
+export, and area interchange control needs one: set `export` in the model. The command line takes it as
+zero where a file states none at all, so that each country serves its own load.
 
-**UCTE states membership only.** `##Z<cc>` sub-headers are a bus-to-area
-assignment and nothing more, exposed as `UcteImport::country_areas`. No UCTE
-file anywhere states a scheduled net position, so the caller supplies the
-targets — and the default of zero asks each country to serve its own load, which
-is the honest reading of "no interchange agreed". The twelve-node case is a real
-four-country interconnection whose own state has BE exporting 2000 MW and DE
-importing 2500.
-
-Both are reachable from the command line:
+On the command line it is
 
 ```
 gridox solve <network> --area-interchange
 ```
-
-### The same areas from two formats
-
-The twelve-node case exists as both `.uct` and `.xiidm`, and
-`ucte_and_iidm_agree_exactly_on_the_twelve_node_case` already establishes they
-are the same network. So the areas must agree too — derived from `##Z` country
-codes on one side and stated as `<voltageLevelRef>` on the other, by entirely
-separate code. They do: BE +2000 MW, DE −2500, FR +1000, NL −500, to 1e-6.
 
 ### Which participants, and why it differs from distributed slack
 

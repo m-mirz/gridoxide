@@ -444,16 +444,8 @@ fn a_machine_sharing_its_bus_with_a_load_still_initializes() {
     // Bus 5 carries generator 1; the case puts load on several machine buses,
     // so at least one machine is sharing.
     let network = gridoxide::iidm::read(format!("{DIR}/IEEE14.iidm")).unwrap();
-    let generator_buses: Vec<usize> = network
-        .injections
-        .iter()
-        .filter(|i| i.generator)
-        .map(|i| i.bus)
-        .collect();
-    let shared = network
-        .injections
-        .iter()
-        .filter(|i| !i.generator && generator_buses.contains(&i.bus))
+    let shared = (network.loads.iter())
+        .filter(|(_, load)| (network.generators.iter()).any(|(_, g)| g.node == load.node))
         .count();
     assert!(
         shared > 0,

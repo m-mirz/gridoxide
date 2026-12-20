@@ -88,8 +88,8 @@ pub struct SolveArgs {
     #[arg(long)]
     pub distribute_slack: bool,
     /// Hold each control area's net export at what the file says it agreed
-    /// to. Generalizes --distribute-slack. CGMES supplies areas and schedule;
-    /// UCTE areas from its ##Z country codes, with every target zero
+    /// to. Generalizes --distribute-slack. CGMES and IIDM state areas and
+    /// what they agreed to, UCTE only the areas, its countries: they are held at zero
     #[arg(long)]
     pub area_interchange: bool,
     /// Move a machine that regulates a bus other than its own onto that

@@ -17,25 +17,20 @@ use std::path::PathBuf;
 use gridoxide::opf::ipm::IpmSolver;
 use gridoxide::rao::crac::*;
 use gridoxide::rao::{Network, Resolution, SearchOptions, crac_json, evaluate_with, run};
-use gridoxide::ucte;
 
 mod openrao;
-
-fn ucte_fixture(name: &str) -> PathBuf {
-    openrao::fixture(name)
-}
 
 fn rao_fixture(name: &str) -> PathBuf {
     openrao::fixture(name)
 }
 
 struct Case {
-    net: ucte::UcteImport,
+    net: gridoxide::rao::Case,
     crac: Crac,
 }
 
 fn case(crac_name: &str) -> Case {
-    let net = ucte::read(ucte_fixture("TestCase12Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase12Nodes.uct");
     let (crac, _) = crac_json::read(rao_fixture(crac_name)).expect("crac");
     Case { net, crac }
 }
@@ -46,20 +41,7 @@ impl Case {
     }
 
     fn network(&self) -> Network<'_> {
-        Network {
-            generation: &self.net.generation,
-            buses: &self.net.buses,
-            lines: &self.net.lines,
-            transformers: &self.net.transformers,
-            branch_ids: &self.net.branch_ids,
-            bus_ids: &[],
-            initially_open: &[],
-            bus_countries: &[],
-            shunts: &[],
-            tap_changers: &[],
-            switches: &[],
-            base_mva: self.net.base_mva,
-        }
+        self.net.network()
     }
 
     fn plan(&self) -> gridoxide::rao::Plan {
@@ -556,7 +538,7 @@ fn monitored_cnecs_hold_the_optimizer_back_to_the_floor_they_are_owed() {
 fn a_curative_perimeter_may_not_exceed_the_crac_s_usage_limits() {
     use gridoxide::rao::crac::RangeActionKind;
 
-    let net = ucte::read(ucte_fixture("TestCase16Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase16Nodes.uct");
     let (crac, _) =
         crac_json::read(openrao::path("files/crac/epic19/SL_ep19us3case1.json")).expect("crac");
 
@@ -569,21 +551,8 @@ fn a_curative_perimeter_may_not_exceed_the_crac_s_usage_limits() {
     assert_eq!(curative.max_pst_per_tso.get("be"), Some(&1));
     assert_eq!(curative.max_ra_per_tso.get("be"), Some(&2));
 
-    let resolution = Resolution::with_buses(&crac, &net.branch_ids, &net.node_codes);
-    let network = Network {
-        generation: &net.generation,
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &[],
-        bus_countries: &net.bus_countries,
-        shunts: &net.shunts,
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+    let resolution = net.resolve(&crac);
+    let network = net.network();
     let mut solver = IpmSolver::new();
     let plan = run(
         &crac,
@@ -659,24 +628,11 @@ fn a_curative_perimeter_may_not_exceed_the_crac_s_usage_limits() {
 /// at a target nothing can reach it runs to full depth on the same fixture.
 #[test]
 fn a_curative_perimeter_stops_once_it_is_better_than_preventive() {
-    let net = ucte::read(ucte_fixture("TestCase16Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase16Nodes.uct");
     let (crac, _) =
         crac_json::read(openrao::path("files/crac/epic13/SL_ep13us11case1.json")).expect("crac");
-    let resolution = Resolution::with_buses(&crac, &net.branch_ids, &net.node_codes);
-    let network = Network {
-        generation: &net.generation,
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &[],
-        bus_countries: &net.bus_countries,
-        shunts: &net.shunts,
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+    let resolution = net.resolve(&crac);
+    let network = net.network();
     let plan_with = |improvement: f64| {
         let mut solver = IpmSolver::new();
         run(
@@ -733,24 +689,11 @@ fn a_curative_perimeter_stops_once_it_is_better_than_preventive() {
 fn automatons_are_simulated_rather_than_chosen() {
     use gridoxide::rao::crac_json;
 
-    let net = ucte::read(ucte_fixture("TestCase8Nodes_15_11_6_1.uct")).expect("network");
+    let net = openrao::network("TestCase8Nodes_15_11_6_1.uct");
     let (crac, _) =
         crac_json::read(openrao::path("files/crac/epic15/crac_15_11_6_1.json")).expect("crac");
-    let resolution = Resolution::with_buses(&crac, &net.branch_ids, &net.node_codes);
-    let network = Network {
-        generation: &net.generation,
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &net.initially_open,
-        bus_countries: &[],
-        shunts: &[],
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+    let resolution = net.resolve(&crac);
+    let network = net.network();
     let mut solver = IpmSolver::new();
     let plan = run(
         &crac,
@@ -804,7 +747,7 @@ fn automatons_are_simulated_rather_than_chosen() {
 /// A standby circuit must survive import, or closing it is inexpressible.
 #[test]
 fn an_out_of_service_branch_can_be_closed_by_an_automaton() {
-    let net = ucte::read(ucte_fixture("TestCase8Nodes_15_11_6_1.uct")).expect("network");
+    let net = openrao::network("TestCase8Nodes_15_11_6_1.uct");
     assert!(
         !net.initially_open.is_empty(),
         "this fixture has out-of-service circuits"
@@ -812,7 +755,7 @@ fn an_out_of_service_branch_can_be_closed_by_an_automaton() {
     for &branch in &net.initially_open {
         // Present in the model with real impedance — that is what makes it
         // closable — and open only by virtue of being in this list.
-        assert!(branch < net.n_branches());
+        assert!(branch < net.branch_ids.len());
         if branch < net.lines.len() {
             assert!(net.lines[branch].x.is_finite() && net.lines[branch].x < 1e6);
         }
@@ -824,24 +767,11 @@ fn an_out_of_service_branch_can_be_closed_by_an_automaton() {
 fn curative_perimeters_start_from_what_the_automatons_left() {
     use gridoxide::rao::crac_json;
 
-    let net = ucte::read(ucte_fixture("TestCase12Nodes_15_11_5_1.uct")).expect("network");
+    let net = openrao::network("TestCase12Nodes_15_11_5_1.uct");
     let (crac, _) =
         crac_json::read(openrao::path("files/crac/epic15/crac_15_11_5_1.json")).expect("crac");
-    let resolution = Resolution::with_buses(&crac, &net.branch_ids, &net.node_codes);
-    let network = Network {
-        generation: &net.generation,
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &net.initially_open,
-        bus_countries: &[],
-        shunts: &[],
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+    let resolution = net.resolve(&crac);
+    let network = net.network();
     let mut solver = IpmSolver::new();
     let plan = run(
         &crac,
@@ -887,7 +817,7 @@ fn curative_perimeters_start_from_what_the_automatons_left() {
 /// `close_fr1_fr5` on the scenario the reference numbers 1.3.3.4.
 #[test]
 fn a_curative_action_can_close_an_out_of_service_branch() {
-    let net = ucte::read(ucte_fixture("TestCase16Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase16Nodes.uct");
     let (crac, _) =
         crac_json::read(openrao::path("files/crac/epic13/SL_ep13us3case4.json")).expect("crac");
 
@@ -896,7 +826,7 @@ fn a_curative_action_can_close_an_out_of_service_branch() {
         .iter()
         .position(|a| a.id == "close_fr1_fr5")
         .expect("the CRAC declares close_fr1_fr5");
-    let resolution = Resolution::with_buses(&crac, &net.branch_ids, &net.node_codes);
+    let resolution = net.resolve(&crac);
     let branch = match &crac.network_actions[closes].elementary[..] {
         [
             ElementaryAction::TerminalsConnection {
@@ -912,20 +842,7 @@ fn a_curative_action_can_close_an_out_of_service_branch() {
          nothing to close and the assertion below passes for the wrong reason"
     );
 
-    let network = Network {
-        generation: &net.generation,
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &net.initially_open,
-        bus_countries: &net.bus_countries,
-        shunts: &[],
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+    let network = net.network();
     let mut solver = IpmSolver::new();
     let plan = run(
         &crac,
@@ -1024,7 +941,7 @@ fn a_curative_perimeter_has_its_own_depth() {
 /// self-consistent and worse, which is why it survived nineteen other defects.
 #[test]
 fn a_relative_curative_range_is_anchored_on_the_preventive_result() {
-    let net = ucte::read(ucte_fixture("TestCase16Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase16Nodes.uct");
     let (crac, _) =
         crac_json::read(openrao::path("files/crac/epic13/SL_ep13us4case3.json")).expect("crac");
 
@@ -1045,21 +962,8 @@ fn a_relative_curative_range_is_anchored_on_the_preventive_result() {
         "this test needs the range to be relative to the previous instant"
     );
 
-    let resolution = Resolution::with_buses(&crac, &net.branch_ids, &net.node_codes);
-    let network = Network {
-        generation: &net.generation,
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &net.initially_open,
-        bus_countries: &net.bus_countries,
-        shunts: &[],
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+    let resolution = net.resolve(&crac);
+    let network = net.network();
     let mut solver = IpmSolver::new();
     let plan = run(
         &crac,
@@ -1103,7 +1007,7 @@ fn a_relative_curative_range_is_anchored_on_the_preventive_result() {
 /// narrower than it would be if the two relative kinds shared an anchor.
 #[test]
 fn the_range_kinds_intersect_rather_than_the_last_one_winning() {
-    let net = ucte::read(ucte_fixture("TestCase16Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase16Nodes.uct");
     let (crac, _) =
         crac_json::read(openrao::path("files/crac/epic13/SL_ep13us5case3.json")).expect("crac");
     let pst = crac
@@ -1122,21 +1026,8 @@ fn the_range_kinds_intersect_rather_than_the_last_one_winning() {
         "this test needs all three kinds on one action"
     );
 
-    let resolution = Resolution::with_buses(&crac, &net.branch_ids, &net.node_codes);
-    let network = Network {
-        generation: &net.generation,
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &net.initially_open,
-        bus_countries: &net.bus_countries,
-        shunts: &[],
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+    let resolution = net.resolve(&crac);
+    let network = net.network();
     let mut solver = IpmSolver::new();
     let plan = run(
         &crac,
@@ -1184,7 +1075,7 @@ fn the_range_kinds_intersect_rather_than_the_last_one_winning() {
 /// CRAC permits, with every margin downstream correspondingly too good.
 #[test]
 fn an_automaton_may_not_shift_past_its_own_range() {
-    let net = ucte::read(ucte_fixture("TestCase16Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase16Nodes.uct");
     let (crac, _) =
         crac_json::read(openrao::path("files/crac/epic15/SL_ep15us11-3case4.json")).expect("crac");
     let pst = crac
@@ -1228,7 +1119,7 @@ fn an_automaton_may_not_shift_past_its_own_range() {
 /// network healthier than the equipment would actually have left.
 #[test]
 fn an_automaton_stops_at_the_smallest_set_point_that_secures() {
-    let net = ucte::read(ucte_fixture("TestCase16Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase16Nodes.uct");
     let (crac, _) =
         crac_json::read(openrao::path("files/crac/epic15/SL_ep15us11-3case2.json")).expect("crac");
     let pst = crac
@@ -1263,22 +1154,9 @@ fn an_automaton_stops_at_the_smallest_set_point_that_secures() {
 }
 
 /// Build an AC plan the way the reference's `@ac` scenarios are configured.
-fn ac_plan(net: &ucte::UcteImport, crac: &Crac) -> gridoxide::rao::Plan {
-    let resolution = Resolution::with_buses(crac, &net.branch_ids, &net.node_codes);
-    let network = Network {
-        generation: &net.generation,
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &net.initially_open,
-        bus_countries: &net.bus_countries,
-        shunts: &net.shunts,
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+fn ac_plan(net: &gridoxide::rao::Case, crac: &Crac) -> gridoxide::rao::Plan {
+    let resolution = net.resolve(crac);
+    let network = net.network();
     // `RaoUtil.getFlowUnit`: an AC load flow means an ampere objective, and the
     // automaton ranks its overloads in the same unit.
     let mut options = SearchOptions::default();
@@ -1305,7 +1183,7 @@ fn ac_plan(net: &ucte::UcteImport, crac: &Crac) -> gridoxide::rao::Plan {
 /// the useless one's absence.
 #[test]
 fn a_range_action_that_starts_outside_its_range_is_dropped() {
-    let net = ucte::read(ucte_fixture("TestCase16Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase16Nodes.uct");
     let (crac, _) = crac_json::read(openrao::path(
         "files/crac/epic15/SL_ep15us11-3case2_withPstCra.json",
     ))
@@ -1368,7 +1246,7 @@ fn a_range_action_that_starts_outside_its_range_is_dropped() {
 /// line opening was about to remove, and spend four.
 #[test]
 fn an_automaton_with_no_stated_speed_fires_before_the_timed_ones() {
-    let net = ucte::read(ucte_fixture("TestCase16Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase16Nodes.uct");
     let (crac, _) =
         crac_json::read(openrao::path("files/crac/epic15/SL_ep15us11-3case4.json")).expect("crac");
 
@@ -1429,7 +1307,7 @@ fn an_automaton_with_no_stated_speed_fires_before_the_timed_ones() {
 /// `true` at every call site, so it is a rule and not a setting.
 #[test]
 fn a_plan_that_loses_ground_is_discarded() {
-    let net = ucte::read(ucte_fixture("TestCase16Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase16Nodes.uct");
     let (crac, _) =
         crac_json::read(openrao::path("files/crac/epic20/SL_ep20us5case2.json")).expect("crac");
 
@@ -1488,24 +1366,11 @@ fn a_plan_that_loses_ground_is_discarded() {
 /// with it.
 #[test]
 fn the_second_preventive_pass_does_not_inherit_a_curative_set_point() {
-    let net = ucte::read(ucte_fixture("TestCase16Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase16Nodes.uct");
     let (crac, _) =
         crac_json::read(openrao::path("files/crac/epic20/SL_ep20us5case2.json")).expect("crac");
-    let resolution = Resolution::with_buses(&crac, &net.branch_ids, &net.node_codes);
-    let network = Network {
-        generation: &net.generation,
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &net.initially_open,
-        bus_countries: &net.bus_countries,
-        shunts: &net.shunts,
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+    let resolution = net.resolve(&crac);
+    let network = net.network();
     // `RaoParameters_maxMargin_ampere_2p_if_cost_increase.json`, in the fields
     // that change this answer.
     let mut options = SearchOptions::default();
@@ -1570,24 +1435,11 @@ fn the_second_preventive_pass_does_not_inherit_a_curative_set_point() {
 /// that turn on it assert −7.
 #[test]
 fn the_second_preventive_pass_holds_a_curative_close() {
-    let net = ucte::read(ucte_fixture("TestCase16Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase16Nodes.uct");
     let (crac, _) =
         crac_json::read(openrao::path("files/crac/epic20/crac_ep20us1case1_6.json")).expect("crac");
-    let resolution = Resolution::with_buses(&crac, &net.branch_ids, &net.node_codes);
-    let network = Network {
-        generation: &net.generation,
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &net.initially_open,
-        bus_countries: &net.bus_countries,
-        shunts: &net.shunts,
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+    let resolution = net.resolve(&crac);
+    let network = net.network();
     // `RaoParameters_maxMargin_ampere_second_preventive.json`, in the fields
     // that change this answer.
     let mut options = SearchOptions::default();
@@ -1644,24 +1496,11 @@ fn the_second_preventive_pass_holds_a_curative_close() {
 /// gains over the 2 this test was written against.
 #[test]
 fn the_second_preventive_pass_measures_each_state_in_its_own_network() {
-    let net = ucte::read(ucte_fixture("TestCase16Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase16Nodes.uct");
     let (crac, _) =
         crac_json::read(openrao::path("files/crac/epic13/SL_ep13us3case1.json")).expect("crac");
-    let resolution = Resolution::with_buses(&crac, &net.branch_ids, &net.node_codes);
-    let network = Network {
-        generation: &net.generation,
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &net.initially_open,
-        bus_countries: &net.bus_countries,
-        shunts: &net.shunts,
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+    let resolution = net.resolve(&crac);
+    let network = net.network();
     let mut options = SearchOptions::default();
     options.linear.flow_model = gridoxide::rao::FlowModel::Ac;
     options.linear.objective_unit = gridoxide::rao::ObjectiveUnit::Ampere;
@@ -1707,24 +1546,11 @@ fn the_second_preventive_pass_measures_each_state_in_its_own_network() {
 /// asserted here is therefore the *preventive* answer the column makes possible.
 #[test]
 fn a_curative_shifter_gets_its_own_column_in_the_second_preventive_problem() {
-    let net = ucte::read(ucte_fixture("TestCase16Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase16Nodes.uct");
     let (crac, _) =
         crac_json::read(openrao::path("files/crac/epic13/SL_ep13us3case1.json")).expect("crac");
-    let resolution = Resolution::with_buses(&crac, &net.branch_ids, &net.node_codes);
-    let network = Network {
-        generation: &net.generation,
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &net.initially_open,
-        bus_countries: &net.bus_countries,
-        shunts: &net.shunts,
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+    let resolution = net.resolve(&crac);
+    let network = net.network();
     let mut options = SearchOptions::default();
     options.linear.flow_model = gridoxide::rao::FlowModel::Ac;
     options.linear.objective_unit = gridoxide::rao::ObjectiveUnit::Ampere;
@@ -1797,26 +1623,13 @@ fn a_curative_shifter_gets_its_own_column_in_the_second_preventive_problem() {
 /// this answer.
 #[test]
 fn a_chained_curative_range_governs_the_preventive_tap() {
-    let net = ucte::read(ucte_fixture("TestCase16Nodes.uct")).expect("network");
+    let net = openrao::network("TestCase16Nodes.uct");
     let (crac, _) = crac_json::read(openrao::path(
         "files/crac/epic20/second_preventive_ls_1_4.json",
     ))
     .expect("crac");
-    let resolution = Resolution::with_buses(&crac, &net.branch_ids, &net.node_codes);
-    let network = Network {
-        generation: &net.generation,
-        buses: &net.buses,
-        lines: &net.lines,
-        transformers: &net.transformers,
-        branch_ids: &net.branch_ids,
-        bus_ids: &net.node_codes,
-        initially_open: &net.initially_open,
-        bus_countries: &net.bus_countries,
-        shunts: &net.shunts,
-        tap_changers: &net.tap_changers,
-        switches: &net.switches,
-        base_mva: net.base_mva,
-    };
+    let resolution = net.resolve(&crac);
+    let network = net.network();
     let mut options = SearchOptions::default();
     options.linear.flow_model = gridoxide::rao::FlowModel::Ac;
     options.linear.objective_unit = gridoxide::rao::ObjectiveUnit::Ampere;

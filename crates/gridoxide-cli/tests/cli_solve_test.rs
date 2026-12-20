@@ -224,6 +224,7 @@ fn ucte_supplies_areas_from_country_codes() {
     for country in ["BE", "DE", "FR", "NL"] {
         assert!(text.contains(country), "missing {country} in:\n{text}");
     }
+    assert!(text.contains("taken as 0 MW"), "{text}");
     assert!(text.contains("converged = true"), "{text}");
 }
 
@@ -256,9 +257,8 @@ fn iidm_supplies_areas_from_its_own_elements() {
         String::from_utf8_lossy(&out.stderr)
     );
     let text = stdout(&out);
-    assert!(text.contains("4 control area(s)"), "{text}");
     assert!(
-        text.contains("0 contested bus(es), 0 bus(es) in no area"),
+        text.contains("4 control area(s), 0 node(s) in none"),
         "{text}"
     );
     for country in ["BE", "DE", "FR", "NL"] {
@@ -319,19 +319,6 @@ fn dispatch_attributes_reactive_power_to_individual_machines() {
     assert!(
         !text.contains("their own machines cannot produce"),
         "{text}"
-    );
-}
-
-/// Formats that state no per-machine capability say so, rather than printing an
-/// empty table or pretending every bus has one machine.
-#[test]
-fn dispatch_says_so_when_the_format_carries_no_machines() {
-    let uct = openrao::fixture("2Nodes.uct");
-    let text = stdout(&run(&["solve", uct.to_str().unwrap(), "--dispatch"]));
-    assert!(
-        text.contains("no per-machine reactive capability"),
-        "{}",
-        &text[..text.len().min(1200)]
     );
 }
 

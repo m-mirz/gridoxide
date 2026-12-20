@@ -5,7 +5,7 @@ state estimation solver, both Newton-based with a sparse Jacobian (via
 [`faer`](https://crates.io/crates/faer)).
 
 Grids are loaded from [power-grid-model (PGM)](https://github.com/PowerGridModel/power-grid-model) JSON
-input files, MATPOWER cases and CGMES profiles. Repeated solves on one grid reuse a cached symbolic
+input files, MATPOWER cases, UCTE-DEF and IIDM files, and CGMES profiles. Repeated solves on one grid reuse a cached symbolic
 factorization, so scenario sweeps and time-series runs only pay the fill-reducing-ordering cost once.
 
 ## Install

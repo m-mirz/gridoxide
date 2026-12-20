@@ -229,7 +229,7 @@ pub(super) struct Leg {
     pub z0: Option<Complex<f64>>,
     /// Between each end's neutral and earth, on the base of that end.
     pub neutral: [Complex<f64>; 2],
-    /// Of a tap changer that is to hold something, what each of its positions does to the leg.
+    /// What each position of the tap changer does to the leg, where that is asked for.
     pub changer: Option<types::TapChanger>,
 }
 
@@ -267,7 +267,12 @@ fn turn(hours: i32) -> Complex<f64> {
 
 impl Branches {
     /// Every branch with a connected end. One at a node out of service is left out as a whole.
-    pub fn new(model: &Model, topology: &Topology) -> Result<Self, ModelError> {
+    ///
+    /// The positions of a tap changer are worked out if it is to hold something, or of `all_taps`.
+    pub fn new(model: &Model, topology: &Topology, all_taps: bool) -> Result<Self, ModelError> {
+        let moves = |changer: &&TapChanger| {
+            all_taps || changer.control.as_ref().is_some_and(|c| c.enabled())
+        };
         if !(model.base_mva > 0.0 && model.base_mva.is_finite()) {
             return Err(ModelError::Invalid(format!(
                 "the model's base is {} MVA",
@@ -326,7 +331,7 @@ impl Branches {
                 (y_series, tap)
             };
             let (y_series, tap) = at(tapped);
-            let changer = t.tap.as_ref().map(|changer| {
+            let changer = t.tap.as_ref().filter(moves).map(|changer| {
                 positions(
                     "transformer",
                     id,
@@ -355,7 +360,7 @@ impl Branches {
                     complex(t.neutral[0]) / base_ohm(kv_from),
                     complex(t.neutral[1]) / base,
                 ],
-                changer: changer.transpose()?.flatten(),
+                changer: changer.transpose()?,
             });
         }
 
@@ -399,8 +404,12 @@ impl Branches {
                     (y_series, tap)
                 };
                 let (y_series, tap) = at(tapped[w]);
-                let changer = (t.taps.iter().find(|changer| changer.winding == w))
-                    .map(|changer| positions(kind, id, changer, t.rated_kv[w], at));
+                let changer = (t
+                    .taps
+                    .iter()
+                    .filter(moves)
+                    .find(|changer| changer.winding == w))
+                .map(|changer| positions(kind, id, changer, t.rated_kv[w], at));
                 // The connections decide the zero sequence of the legs after the first, which is
                 // always a path from its winding to the star point.
                 let windings = t.windings.map(|of| match w {
@@ -420,7 +429,7 @@ impl Branches {
                     turn: turn(hours),
                     z0: t.zero.map(|of| pu(of[w][0], of[w][1], base)),
                     neutral: [Complex::default(), complex(t.neutral[w]) / base],
-                    changer: changer.transpose()?.flatten(),
+                    changer: changer.transpose()?,
                 });
             }
         }
@@ -496,28 +505,25 @@ fn winding_at(
     })
 }
 
-/// The leg's series admittance and ratio at each position, of a changer that is to hold something.
+/// The leg's series admittance and ratio at each position of a tap changer.
 fn positions(
     kind: &str,
     id: &str,
     changer: &TapChanger,
     rated_kv: f64,
     at: impl Fn(Tapped) -> (Complex<f64>, Complex<f64>),
-) -> Result<Option<types::TapChanger>, ModelError> {
-    if !changer.control.as_ref().is_some_and(|c| c.enabled()) {
-        return Ok(None);
-    }
+) -> Result<types::TapChanger, ModelError> {
     let (low, high) = changer.range();
     let (series, steps) = (low..=high)
         .map(|position| Ok(at(winding_at(kind, id, changer, position, rated_kv)?)))
         .collect::<Result<(Vec<_>, Vec<_>), ModelError>>()?;
-    Ok(Some(types::TapChanger {
+    Ok(types::TapChanger {
         low,
         position: changer.position.clamp(low, high),
         neutral: changer.neutral,
         steps,
         series: Some(series),
-    }))
+    })
 }
 
 /// The impedance behind which an external grid's voltage is, in per unit; `None` for an ideal one.

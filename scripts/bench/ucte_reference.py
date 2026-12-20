@@ -54,7 +54,7 @@ def listed(extension):
 
 
 def gridoxide_slack(path):
-    """Mirror of `ucte::SlackPolicy::LargestGeneration`.
+    """Mirror of `largest_generation` in `src/ucte.rs`.
 
     The node with the largest generation, preferring one that regulates
     voltage, ties broken on the node code so the choice is reproducible.

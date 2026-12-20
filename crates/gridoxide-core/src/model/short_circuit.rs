@@ -207,7 +207,7 @@ fn by_sources(
     scaling: VoltageScaling,
 ) -> Result<ShortCircuit, ModelError> {
     let topology = Topology::new(model)?;
-    let from_model = Branches::new(model, &topology)?;
+    let from_model = Branches::new(model, &topology, false)?;
     let base = model.base_mva;
     let passive = Passive::new(model, &topology, &from_model)?;
 

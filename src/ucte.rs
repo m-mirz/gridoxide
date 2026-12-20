@@ -1,65 +1,35 @@
-//! UCTE-DEF network import.
+//! UCTE-DEF, the fixed-column text format the continental European TSOs exchanged network
+//! snapshots in before CGMES, as a [`Model`].
 //!
-//! UCTE-DEF is the fixed-column text format the continental-European TSOs used
-//! for exchanging network snapshots before CGMES, and it is still what most
-//! published remedial-action and capacity-calculation test material is written
-//! in. `docs/src/reference/resources.md` lists it as "potential fallback path
-//! if CGMES export isn't available"; this module promotes that note to an
-//! importer, for a reason that has nothing to do with fallback:
+//! Read are `##C` (skipped), `##N` with its `##Z<country>` sub-headers, `##L`, `##T` and `##R`. Any
+//! other block is skipped with a note.
 //!
-//! **UCTE carries the two things gridoxide's network model was missing.** A
-//! `##L` record ends in a current rating and a `##R` record *is* a tap table:
-//!
-//! ```text
-//! ##L
-//! BBE1AA1  BBE2AA1  1 0 0.0000 10.000 0.000000   5000
-//! //                                             ^^^^ permanent rating, amperes
-//! ##R
-//! BBE2AA1  BBE3AA1  1                    -0.68 90.00 16  0        SYMM
-//! //                                     ^^^^^ ^^^^^ ^^ ^^        ^^^^
-//! //                                     du%   theta n  n'        kind
-//! ```
-//!
-//! so the limits of [`crate::ratings`] and the tap changers of
-//! [`crate::types::TapChanger`] arrive populated rather than empty.
-//!
-//! # What is read
-//!
-//! `##C` (skipped), `##N` with its `##Z<country>` sub-headers, `##L`, `##T` and
-//! `##R`. Across the 176 UCTE fixtures in the vendored OpenRAO checkout those
-//! five are the only record types that ever appear — there is no `##TT`, no
-//! `##E`, no `##DD` — so anything else is skipped with a note rather than
-//! treated as an error.
-//!
-//! # Conventions worth stating, because getting them wrong is silent
-//!
-//! - **Generation is negative.** UCTE writes generation as a negative number in
-//!   a field named "active power generation". The net injection at a node is
-//!   therefore `(−generation) − load`, and the reactive limit fields arrive
-//!   pre-swapped by the same negation.
-//! - **Nominal voltage comes from the node code, not the record.** Character 7
-//!   of an 8-character node code is a voltage-level class (`1` = 380 kV,
-//!   `2` = 220 kV, …). The `voltage` field in the record is the *reference*
-//!   value a PU node regulates to — commonly 400 kV on a 380 kV node, which is
-//!   a per-unit set-point of 1.0526 and not a different base.
-//! - **Transformer impedances are referred to side 2**, and its `##R` tap
-//!   changer acts on side 1.
-//! - **Files are Latin-1**, and columns are counted in bytes. Decoding as UTF-8
-//!   would let one accented character in a node name shift every field after
-//!   it, so this module slices bytes and decodes per byte.
+//! - **Ids**: a node's is its code, a line's, transformer's or coupler's is the 19 characters its
+//!   record begins with, both nodes and an order code. What a node generates and draws are
+//!   `<node>_generator` and `<node>_load`.
+//! - **Generation is negative** in the file, and so are its limits, which swaps the lower one and
+//!   the upper one.
+//! - **The nominal voltage** is the class that character 7 of the node code stands for. The voltage
+//!   in the record is the one a regulating node holds, commonly 400 kV at a 380 kV node.
+//! - **A transformer's `from` is the file's second node.** The file has the impedance at the first
+//!   and the tap changer at the second, and [`Transformer`] has them at `to` and `from`.
+//! - **Busbar couplers** (status 2, and 7 for an open one) are switches.
+//! - **Countries** are the `##Z` sub-headers, for a node's [`country`](Node::country) and as control
+//!   areas. The file states no schedule for them.
+//! - **The angle reference** is the node of type 3. Without one it is the largest generator,
+//!   preferring one that holds a voltage.
+//! - **Files are Latin-1**, and columns are counted in bytes, so that an accented character in a
+//!   name does not shift what follows it.
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use num_complex::Complex;
 
-use crate::network::ShuntAdm;
-use crate::ratings::BranchLimits;
-use crate::types::{Bus, BusType, Line, TapChanger, Transformer};
-
-/// Default system base. UCTE states everything in MW/MVar and names no base of
-/// its own, so one has to be chosen; 100 MVA is the universal convention.
-pub const DEFAULT_BASE_MVA: f64 = 100.0;
+use crate::model::{
+    Area, Ends, Generator, Line, Load, Model, Node, Switch, TapChanger, TapControl, TapStep,
+    Transformer,
+};
 
 #[derive(Debug)]
 pub enum UcteError {
@@ -81,9 +51,12 @@ pub enum UcteError {
     },
     /// No node at all, so there is nothing to solve.
     NoNodes,
+    /// Two records with one id.
+    Twice {
+        id: String,
+    },
     /// A data record appeared before any `##` block header, so there is no way
-    /// to know what it describes. The reference implementation rejects the
-    /// same shape with "a node must be defined in a ##Z context".
+    /// to know what it describes.
     DataOutsideBlock {
         line: usize,
     },
@@ -102,6 +75,7 @@ impl std::fmt::Display for UcteError {
             UcteError::TruncatedRecord { block, line } => {
                 write!(f, "##{block} record on line {line} is too short")
             }
+            UcteError::Twice { id } => write!(f, "`{id}` is defined twice"),
             UcteError::NoNodes => write!(f, "file defines no nodes"),
             UcteError::DataOutsideBlock { line } => {
                 write!(f, "line {line} carries data before any `##` block header")
@@ -115,246 +89,6 @@ impl std::error::Error for UcteError {}
 impl From<std::io::Error> for UcteError {
     fn from(e: std::io::Error) -> Self {
         UcteError::Io(e)
-    }
-}
-
-/// How to pick the slack bus when the file does not say.
-///
-/// UCTE has a node type for it — `3`, "U and θ constant" — but **none of the
-/// 176 vendored fixtures uses it**, because the tools that wrote them let the
-/// load flow choose. gridoxide's solver needs one, so this is a decision the
-/// importer has to make and had better make visibly.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub enum SlackPolicy {
-    /// The regulating (`PU`) node with the largest generation, falling back to
-    /// the largest generator of any type, then to node 0. Deterministic: ties
-    /// break on the node code, so re-importing the same file picks the same
-    /// bus.
-    #[default]
-    LargestGeneration,
-    /// A named node code. Errors as [`UcteError::UnknownNode`] if absent.
-    Node(String),
-}
-
-#[derive(Clone, Debug)]
-pub struct UcteOptions {
-    pub base_mva: f64,
-    pub slack: SlackPolicy,
-    /// Substitutions applied to the nominal voltage a node code implies, as
-    /// `(from_volts, to_volts)`.
-    ///
-    /// UCTE's voltage-level classes are *classes*, and some processes operate
-    /// them at a different figure: the CORE capacity-calculation convention
-    /// runs the 380 kV class at 400 kV and the 220 kV class at 225. That is not
-    /// cosmetic — the nominal voltage is the per-unit base, so a 5% change in it
-    /// moves every susceptance by 11% and every ampere-to-MW conversion by 5%.
-    ///
-    /// Applied to the *class* nominal before anything is per-unitised, which is
-    /// why it belongs here rather than in a caller's post-processing: rescaling
-    /// an already-converted network correctly means touching impedances, shunts
-    /// and tap ratios in three different directions.
-    ///
-    /// Empty by default, so the classes are used as UCTE defines them.
-    pub nominal_voltages: Vec<(f64, f64)>,
-}
-
-impl UcteOptions {
-    /// The CORE capacity-calculation convention: 380 kV class at 400, 220 at
-    /// 225.
-    pub fn core_capacity_calculation() -> Self {
-        Self {
-            nominal_voltages: vec![(380_000.0, 400_000.0), (220_000.0, 225_000.0)],
-            ..Default::default()
-        }
-    }
-}
-
-impl Default for UcteOptions {
-    fn default() -> Self {
-        Self {
-            base_mva: DEFAULT_BASE_MVA,
-            slack: SlackPolicy::default(),
-            nominal_voltages: Vec::new(),
-        }
-    }
-}
-
-/// A parsed UCTE file, in gridoxide's own types.
-#[derive(Debug)]
-pub struct UcteImport {
-    pub buses: Vec<Bus>,
-    pub lines: Vec<Line>,
-    pub transformers: Vec<Transformer>,
-    pub shunts: Vec<ShuntAdm>,
-    /// Bus index → the 8-character node code that produced it.
-    pub node_codes: Vec<String>,
-    /// ISO country code per bus, parallel to `buses`, from the file's
-    /// `##Z<cc>` sub-headers. `None` where the file did not say.
-    ///
-    /// The only network fact `rao::search`'s "skip actions far from the most
-    /// limiting element" filter needs, and one no other importer here supplies
-    /// yet.
-    pub bus_countries: Vec<Option<String>>,
-    /// Node code → bus index.
-    pub node_index: HashMap<String, usize>,
-    /// Flat branch index (lines first, then transformers — the crate-wide
-    /// convention `branch_flow::branch_params` defines) → the 19-character
-    /// UCTE element id.
-    pub branch_ids: Vec<String>,
-    /// Flat branch index → operating limits. Same indexing as `branch_ids`.
-    pub limits: Vec<BranchLimits>,
-    /// Parallel to `transformers`: the tap changer, where the file gave one.
-    pub tap_changers: Vec<Option<TapChanger>>,
-    /// The regulating controls `##R` declares, resolved onto this import's own
-    /// indices.
-    ///
-    /// **Empty for every vendored fixture.** UCTE states a ratio regulation's
-    /// held voltage in `##R` columns 33–38 and an angle regulation's held
-    /// power in 58–63, and none of the 207 `##R` records in the corpus
-    /// populates either. The columns are read regardless — an importer that
-    /// skips one is how a plausible wrong answer gets made — but nothing here
-    /// can be gated on the result.
-    pub regulation: Vec<crate::outerloop::TapRegulation>,
-    /// Bus index of the slack, and how it was chosen.
-    pub slack: usize,
-    /// Per-node active generation in per-unit, **positive**, kept apart from
-    /// the net injection [`Bus::p_spec`](crate::types::Bus::p_spec) folds it
-    /// into.
-    ///
-    /// A slack distribution proportional to *generation* — which is what every
-    /// one of the reference's own configurations asks for
-    /// (`PROPORTIONAL_TO_GENERATION_P`) — cannot be recovered from the net
-    /// figure. A node generating 2000 MW against 1000 MW of load nets to the
-    /// same 1000 as one generating 1000 against nothing, and the two machines
-    /// do not pick up an imbalance alike.
-    pub generation: Vec<f64>,
-    /// Per-node active generation limits in per-unit, `(p_min, p_max)`, from
-    /// the permissible-generation fields. Kept because a redispatch range
-    /// action needs them and nothing in [`Bus`] has anywhere to put them.
-    pub p_limits: Vec<Option<(f64, f64)>>,
-    pub base_mva: f64,
-    /// Everything the importer decided rather than read: skipped blocks,
-    /// out-of-service branches, the slack choice. The equivalent of the
-    /// reference implementation's `CracCreationContext` report — a silently
-    /// dropped element is how an importer produces a plausible wrong answer.
-    pub notes: Vec<String>,
-    /// Element ids of branches left out because the file marked them out of
-    /// operation (status 7, 8 or 9).
-    /// Flat branch indices the file marks out of operation (status 7, 8 or 9).
-    ///
-    /// These branches are **kept in the model**, with their real impedance, and
-    /// listed here as open. Dropping them would be simpler and would make a
-    /// whole class of remedial action inexpressible: an automaton that *closes*
-    /// a standby circuit is one of the commonest there is, and it cannot be
-    /// applied to a branch the importer discarded. See
-    /// [`as_switched`](Self::as_switched).
-    pub initially_open: Vec<usize>,
-    /// Element ids of those branches, parallel to `initially_open`.
-    pub out_of_service: Vec<String>,
-    /// Flat branch indices of the busbar couplers (status 2, and 7 open),
-    /// which are switches rather than branches.
-    ///
-    /// Each keeps a slot among [`lines`](Self::lines), as UCTE and a CRAC
-    /// name it like a line and a remedial action switches it like one; its
-    /// entry there is a stiff stand-in for zero impedance. What solves it is
-    /// [`merged`](Self::merged), and the RAO evaluations through
-    /// `rao::Network::switches`: a closed coupler's two nodes become one bus,
-    /// exactly, as PowSyBl and a CGMES model's TP merge a closed switch.
-    pub switches: Vec<usize>,
-}
-
-impl UcteImport {
-    /// Working copies of the branch arrays with every initially-open branch
-    /// made non-conducting.
-    ///
-    /// [`lines`](Self::lines) and [`transformers`](Self::transformers) hold
-    /// **every** branch the file describes, open ones included, with their real
-    /// impedance — that is what makes a "close this circuit" remedial action
-    /// expressible at all. It also means handing those arrays straight to a
-    /// power flow energises circuits the file says are out of service, so
-    /// anything that just wants to solve the network as given should solve
-    /// these instead.
-    ///
-    /// A consumer that tracks its own open set — the remedial-action layer does
-    /// — should ignore this and pass [`initially_open`](Self::initially_open)
-    /// through its own bookkeeping, so that closing a branch is a removal from
-    /// that set rather than a second copy of the arrays.
-    pub fn as_switched(&self) -> (Vec<Line>, Vec<Transformer>) {
-        let mut lines = self.lines.clone();
-        let mut transformers = self.transformers.clone();
-        for &branch in &self.initially_open {
-            if branch < lines.len() {
-                lines[branch].r = crate::topology::reduction::OPEN_BRANCH_Z;
-                lines[branch].x = crate::topology::reduction::OPEN_BRANCH_Z;
-                lines[branch].b_shunt = 0.0;
-                lines[branch].g_shunt = 0.0;
-            } else if let Some(t) = transformers.get_mut(branch - lines.len()) {
-                t.from_status = 0;
-                t.to_status = 0;
-            }
-        }
-        (lines, transformers)
-    }
-    /// The network as the file switches it, ready to solve: branches out of
-    /// operation open, as [`as_switched`](Self::as_switched) has them, and
-    /// every closed coupler's two nodes merged into one bus.
-    ///
-    /// [`SwitchMerge::bus_of`](crate::switch_branches::SwitchMerge::bus_of)
-    /// says which bus each of [`node_codes`](Self::node_codes) is on, and
-    /// [`SwitchMerge::shunts`](crate::switch_branches::SwitchMerge::shunts)
-    /// moves [`shunts`](Self::shunts) onto them.
-    pub fn merged(&self) -> crate::switch_branches::SwitchMerge {
-        let (lines, transformers) = self.as_switched();
-        crate::switch_branches::merge_switch_branches(
-            &self.buses,
-            &lines,
-            &transformers,
-            &self.switches,
-            &self.initially_open,
-        )
-    }
-
-    pub fn s_base_va(&self) -> f64 {
-        self.base_mva * 1e6
-    }
-
-    /// Country codes as control areas, for
-    /// [`outerloop::AreaInterchange`](crate::outerloop::AreaInterchange).
-    ///
-    /// Returns the per-bus area assignment and the country code each index
-    /// stands for, ordered so the mapping is stable across runs rather than
-    /// depending on which bus happened to be visited first.
-    ///
-    /// UCTE states no scheduled net position anywhere — the `##Z<cc>`
-    /// sub-headers give the *membership* and nothing else — so the caller
-    /// supplies [`AreaDefinition::targets`](crate::outerloop::AreaDefinition).
-    /// That is the honest split: a country is a fact about the file, a net
-    /// position is an agreement about the hour.
-    ///
-    /// A bus whose country the file never stated is left in no area. Its
-    /// injections are then nobody's to dispatch, and any branch it shares with
-    /// an area counts as that area's boundary — see
-    /// [`AreaInterchange`](crate::outerloop::AreaInterchange).
-    pub fn country_areas(&self) -> (Vec<Option<usize>>, Vec<String>) {
-        let mut names: Vec<String> = self.bus_countries.iter().flatten().cloned().collect();
-        names.sort();
-        names.dedup();
-        let of_bus = self
-            .bus_countries
-            .iter()
-            .map(|c| c.as_ref().and_then(|c| names.iter().position(|n| n == c)))
-            .collect();
-        (of_bus, names)
-    }
-
-    /// Number of branches, lines and transformers together.
-    pub fn n_branches(&self) -> usize {
-        self.lines.len() + self.transformers.len()
-    }
-
-    /// Flat branch index of transformer `i`.
-    pub fn transformer_branch(&self, i: usize) -> usize {
-        self.lines.len() + i
     }
 }
 
@@ -425,12 +159,12 @@ impl<'a> Record<'a> {
     }
 }
 
-/// Nominal voltage in volts for a UCTE voltage-level class character.
+/// Nominal voltage in kV for a UCTE voltage-level class character.
 ///
 /// The ordinal ordering is the format's, not a sorted one — `8` and `9` were
 /// appended when 330 kV and 500 kV networks joined.
-fn voltage_level_v(code: char) -> Option<f64> {
-    let kv = match code {
+fn voltage_level_kv(code: char) -> Option<f64> {
+    Some(match code {
         '0' => 750.0,
         '1' => 380.0,
         '2' => 220.0,
@@ -442,8 +176,7 @@ fn voltage_level_v(code: char) -> Option<f64> {
         '8' => 330.0,
         '9' => 500.0,
         _ => return None,
-    };
-    Some(kv * 1000.0)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -475,6 +208,19 @@ impl RawNode {
 
     fn generation_mvar(&self) -> f64 {
         -self.reactive_generation.unwrap_or(0.0)
+    }
+
+    /// Whether there is a generator here: one that holds a voltage may well feed in nothing yet.
+    fn generates(&self) -> bool {
+        let stated = [
+            self.active_generation,
+            self.reactive_generation,
+            self.min_p,
+            self.max_p,
+            self.min_q,
+            self.max_q,
+        ];
+        self.regulates_voltage() || stated.iter().flatten().any(|v| *v != 0.0)
     }
 
     fn regulates_voltage(&self) -> bool {
@@ -518,12 +264,7 @@ struct RatioRegulation {
     n: i32,
     position: i32,
     /// `##R` columns 33–38: the voltage this regulation holds, in kV.
-    ///
-    /// Read but unexercised: across all 207 `##R` records in the vendored
-    /// `.uct` corpus, **none** populates it. Reading it anyway is the point —
-    /// an importer that silently skips a column is how a plausible wrong answer
-    /// gets made, and the field being empty everywhere available is a fact
-    /// about the corpus rather than about the format.
+    /// None of the 207 `##R` records in OpenRAO's files has it.
     target_kv: Option<f64>,
 }
 
@@ -535,8 +276,7 @@ struct AngleRegulation {
     position: i32,
     symmetrical: bool,
     /// `##R` columns 58–63: the active power this regulation holds, in MW.
-    /// Same caveat as [`RatioRegulation::target_kv`] — no vendored record has
-    /// one.
+    /// None of OpenRAO's files has it either.
     target_mw: Option<f64>,
 }
 
@@ -556,25 +296,14 @@ fn status_is_coupler(status: i32) -> bool {
 // Parsing
 // ---------------------------------------------------------------------------
 
-/// Read and convert a UCTE-DEF file.
-pub fn read(path: impl AsRef<Path>) -> Result<UcteImport, UcteError> {
-    read_with(path, &UcteOptions::default())
+pub fn read(path: impl AsRef<Path>) -> Result<Model, UcteError> {
+    parse(&std::fs::read(path)?)
 }
 
-pub fn read_with(path: impl AsRef<Path>, options: &UcteOptions) -> Result<UcteImport, UcteError> {
-    let bytes = std::fs::read(path)?;
-    parse_with(&bytes, options)
-}
-
-/// Convert an in-memory UCTE-DEF document.
-pub fn parse(bytes: &[u8]) -> Result<UcteImport, UcteError> {
-    parse_with(bytes, &UcteOptions::default())
-}
-
-pub fn parse_with(bytes: &[u8], options: &UcteOptions) -> Result<UcteImport, UcteError> {
+pub fn parse(bytes: &[u8]) -> Result<Model, UcteError> {
     let mut notes = Vec::new();
     let (nodes, branches, regulations) = parse_records(bytes, &mut notes)?;
-    convert(nodes, branches, regulations, options, notes)
+    to_model(nodes, branches, regulations, notes)
 }
 
 /// Which block a physical line belongs to. `None` for a block this importer
@@ -680,7 +409,7 @@ fn parse_node(record: &Record<'_>, line: usize) -> Result<RawNode, UcteError> {
         // Filled in by the caller, which is the only place that knows which
         // `##Z<cc>` sub-header this record fell under.
         country: None,
-        code: record.text(0, 8),
+        code: code(record, 0),
         type_code: record.digit_at(24).unwrap_or(0),
         voltage_reference: record.number(26, 32),
         active_load: record.number(33, 40),
@@ -694,8 +423,17 @@ fn parse_node(record: &Record<'_>, line: usize) -> Result<RawNode, UcteError> {
     })
 }
 
+/// The node code at a column. A shorter one is padded in the file.
+fn code(record: &Record<'_>, at: usize) -> String {
+    record.text(at, at + 8).trim_end().to_string()
+}
+
+fn id(record: &Record<'_>) -> String {
+    record.text(0, 19).trim_end().to_string()
+}
+
 fn element_id(record: &Record<'_>) -> (String, String, String) {
-    (record.text(0, 19), record.text(0, 8), record.text(9, 17))
+    (id(record), code(record, 0), code(record, 9))
 }
 
 fn parse_line(record: &Record<'_>, line: usize) -> Result<RawBranch, UcteError> {
@@ -746,7 +484,7 @@ fn parse_regulation(
     if record.raw.len() < 19 {
         return Err(UcteError::TruncatedRecord { block: 'R', line });
     }
-    let id = record.text(0, 19);
+    let id = id(record);
     let mut reg = RawRegulation::default();
 
     let du = record.number(20, 25);
@@ -784,8 +522,7 @@ fn parse_regulation(
             n: an.unwrap_or(0),
             position: anp.unwrap_or(0),
             target_mw,
-            // ASYM is the other spelling; anything unrecognised is treated as
-            // symmetrical, which is what every vendored fixture but one uses.
+            // Symmetrical unless the file says otherwise, as nearly all files have it.
             symmetrical: !kind.eq_ignore_ascii_case("ASYM"),
         });
     }
@@ -837,459 +574,236 @@ fn angle_multiplier(reg: &AngleRegulation, position: i32) -> Complex<f64> {
 }
 
 // ---------------------------------------------------------------------------
-// Conversion
+// The model
 // ---------------------------------------------------------------------------
 
-fn convert(
+fn to_model(
     nodes: Vec<RawNode>,
     branches: Vec<RawBranch>,
     regulations: HashMap<String, RawRegulation>,
-    options: &UcteOptions,
-    mut notes: Vec<String>,
-) -> Result<UcteImport, UcteError> {
-    let s_base_va = options.base_mva * 1e6;
-
-    let mut buses = Vec::with_capacity(nodes.len());
-    let mut node_codes = Vec::with_capacity(nodes.len());
-    let mut bus_countries = Vec::with_capacity(nodes.len());
-    let mut node_index = HashMap::with_capacity(nodes.len());
-    let mut p_limits = Vec::with_capacity(nodes.len());
-    let mut generation: Vec<f64> = Vec::new();
-    let mut x_nodes = 0usize;
-
-    for (idx, node) in nodes.iter().enumerate() {
-        let level = node.code.chars().nth(6).unwrap_or(' ');
-        let class = voltage_level_v(level).ok_or_else(|| UcteError::BadVoltageLevel {
-            node: node.code.clone(),
+    notes: Vec<String>,
+) -> Result<Model, UcteError> {
+    let mut model = Model::default();
+    model.notes = notes;
+    let mut x_nodes = 0;
+    for node in &nodes {
+        let id = &node.code;
+        // Of the padded code, as a blank in column 7 is no class either.
+        let level = id.chars().nth(6).unwrap_or(' ');
+        let kv = voltage_level_kv(level).ok_or_else(|| UcteError::BadVoltageLevel {
+            node: id.clone(),
             code: level,
         })?;
-        let u_rated = options
-            .nominal_voltages
-            .iter()
-            .find(|(from, _)| (class - from).abs() < 1.0)
-            .map(|(_, to)| *to)
-            .unwrap_or(class);
-        if node.code.starts_with('X') {
-            x_nodes += 1;
+        x_nodes += usize::from(id.starts_with('X'));
+        if let Some(country) = &node.country {
+            model.areas.insert(country, Area::default());
         }
-
-        let bus_type = match node.type_code {
-            3 => BusType::Slack,
-            2 => BusType::PV,
-            _ => BusType::PQ,
+        let of = Node {
+            country: node.country.clone(),
+            area: node.country.clone(),
+            ..Node::new(kv)
         };
-        let voltage_mag = match (node.regulates_voltage(), node.voltage_reference) {
-            (true, Some(v)) if v > 0.0 => v * 1000.0 / u_rated,
-            _ => 1.0,
-        };
-        // Net injection: generation (sign-corrected) minus load.
-        let p_mw = node.generation_mw() - node.active_load.unwrap_or(0.0);
-        let q_mvar = node.generation_mvar() - node.reactive_load.unwrap_or(0.0);
-        // The permissible-generation fields are negated too, which swaps which
-        // of the pair is the lower bound.
-        let (q_min, q_max) = match (node.min_q, node.max_q) {
-            (Some(lo), Some(hi)) => (-lo * 1e6 / s_base_va, -hi * 1e6 / s_base_va),
-            _ => (f64::NEG_INFINITY, f64::INFINITY),
-        };
-        // Those bound the node's generation; its load is the rest of the net
-        // injection a voltage-holding node's bound is on (`Bus::limit_net_of`).
-        let (q_min, q_max) = if bus_type == BusType::PQ {
-            (q_min, q_max)
-        } else {
-            let load = node.reactive_load.unwrap_or(0.0) * 1e6 / s_base_va;
-            (q_min - load, q_max - load)
-        };
-
-        buses.push(Bus {
-            idx,
-            bus_type,
-            voltage_mag,
-            voltage_ang: 0.0,
-            p_spec: p_mw * 1e6 / s_base_va,
-            q_spec: q_mvar * 1e6 / s_base_va,
-            q_min,
-            q_max,
-            u_rated,
-            zip_terms: Vec::new(),
-        });
-        p_limits.push(match (node.min_p, node.max_p) {
-            (Some(lo), Some(hi)) => Some((-lo * 1e6 / s_base_va, -hi * 1e6 / s_base_va)),
-            _ => None,
-        });
-        // Kept apart from `p_spec`, which nets it against the load. A slack
-        // distribution proportional to *generation* cannot be recovered from
-        // the net figure: a node generating 2000 against a load of 1000 nets to
-        // the same 1000 as one generating 1000 against nothing, and the two
-        // machines do not respond alike.
-        generation.push(node.generation_mw().max(0.0) * 1e6 / s_base_va);
-        node_index.insert(node.code.clone(), idx);
-        node_codes.push(node.code.clone());
-        bus_countries.push(node.country.clone());
-    }
-
-    if !options.nominal_voltages.is_empty() {
-        notes.push(format!(
-            "nominal voltages substituted: {}",
-            options
-                .nominal_voltages
-                .iter()
-                .map(|(a, b)| format!("{:.0}->{:.0} kV", a / 1000.0, b / 1000.0))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
+        if model.nodes.insert(id, of).is_some() {
+            return Err(UcteError::Twice { id: id.clone() });
+        }
+        let (p, q) = (
+            node.active_load.unwrap_or(0.0),
+            node.reactive_load.unwrap_or(0.0),
+        );
+        if p != 0.0 || q != 0.0 {
+            (model.loads).insert(format!("{id}_load"), Load::new(id, p, q));
+        }
+        if node.generates() {
+            let reference = node.voltage_reference.filter(|v| *v > 0.0).unwrap_or(kv);
+            let negated = |limit: Option<f64>| limit.map(|limit| -limit);
+            model.generators.insert(
+                format!("{id}_generator"),
+                Generator {
+                    voltage: node.regulates_voltage().then_some(reference),
+                    p_min: negated(node.min_p),
+                    p_max: negated(node.max_p),
+                    q_min: negated(node.min_q),
+                    q_max: negated(node.max_q),
+                    ..Generator::new(id, node.generation_mw(), node.generation_mvar())
+                },
+            );
+        }
     }
     if x_nodes > 0 {
-        notes.push(format!(
-            "{x_nodes} X-node(s) kept as ordinary buses; boundary-line semantics are not modelled"
+        model.notes.push(format!(
+            "{x_nodes} X-node(s) kept as nodes: the two halves of a tie line are two lines"
         ));
     }
 
-    // Branches, split into the crate-wide flat order: lines then transformers.
-    let mut lines = Vec::new();
-    let mut line_ids = Vec::new();
-    let mut line_limits = Vec::new();
-    let mut transformers = Vec::new();
-    let mut transformer_ids = Vec::new();
-    let mut transformer_limits = Vec::new();
-    let mut tap_changers = Vec::new();
-    let mut tap_regulation: Vec<crate::outerloop::TapRegulation> = Vec::new();
-    // An angle regulation's branch index is flat — lines first — and the line
-    // count is not final inside this loop, so these are resolved afterwards.
-    let mut pending_power_regulation: Vec<(usize, usize, f64, String)> = Vec::new();
-    let mut out_of_service = Vec::new();
-    let mut initially_open: Vec<usize> = Vec::new();
-    let mut initially_open_transformers: Vec<usize> = Vec::new();
-    let mut couplers = 0usize;
-    let mut switches: Vec<usize> = Vec::new();
-    let mut coupler_impedance = 0usize;
-
+    let mut coupler_impedance = 0;
     for branch in &branches {
-        let node1 = *node_index
-            .get(&branch.node1)
-            .ok_or_else(|| UcteError::UnknownNode {
-                record: branch.id.clone(),
-                node: branch.node1.clone(),
-            })?;
-        let node2 = *node_index
-            .get(&branch.node2)
-            .ok_or_else(|| UcteError::UnknownNode {
-                record: branch.id.clone(),
-                node: branch.node2.clone(),
-            })?;
-        // Lines keep the file's order. **Transformers are reversed**: UCTE
-        // refers a transformer's impedance to its node-1 side and puts the tap
-        // changer on node 2, whereas gridoxide's `branch_calc_param` — the
-        // MATPOWER convention — wants the series admittance at `to` and the
-        // complex ratio at `from`. Mapping `from = node2`, `to = node1` lines
-        // the two up exactly, and is the same swap the reference importer makes
-        // (`UcteImporter.createTransformers` sets `VoltageLevel1` from
-        // `ucteVoltageLevel2`). Getting this wrong is invisible on a 400/400
-        // phase shifter and a 3% error on a 400/225 unit.
-        let (from, to) = match branch.transformer {
-            None => (node1, node2),
-            Some(_) => (node2, node1),
-        };
-
-        let in_service = status_in_service(branch.status);
-        if !in_service {
-            out_of_service.push(branch.id.clone());
-        }
-        if status_is_coupler(branch.status) && branch.transformer.is_none() {
-            couplers += 1;
-            switches.push(lines.len());
-            if branch.r != 0.0 || branch.x != 0.0 || branch.b != 0.0 {
-                coupler_impedance += 1;
-            }
-        }
-
-        let limits = match branch.current_limit {
-            Some(a) if a > 0.0 => BranchLimits::permanent(a),
-            _ => BranchLimits::default(),
-        };
-
-        match &branch.transformer {
-            None => {
-                let z_base = buses[from].u_rated * buses[from].u_rated / s_base_va;
-                let (r, x) = crate::topology::reduction::clamp_branch_impedance(
-                    branch.r / z_base,
-                    branch.x / z_base,
-                );
-                lines.push(Line {
-                    from,
-                    to,
-                    r,
-                    x,
-                    b_shunt: branch.b * z_base,
-                    g_shunt: 0.0,
+        let id = &branch.id;
+        for node in [&branch.node1, &branch.node2] {
+            if !model.nodes.contains(node) {
+                return Err(UcteError::UnknownNode {
+                    record: id.clone(),
+                    node: node.clone(),
                 });
-                if !in_service {
-                    initially_open.push(lines.len() - 1);
-                }
-                line_ids.push(branch.id.clone());
-                line_limits.push(limits);
             }
+        }
+        let in_service: Ends<2> = status_in_service(branch.status).into();
+        let rating = branch.current_limit.filter(|a| *a > 0.0);
+        let twice = match &branch.transformer {
+            None if status_is_coupler(branch.status) => {
+                coupler_impedance +=
+                    usize::from(branch.r != 0.0 || branch.x != 0.0 || branch.b != 0.0);
+                model
+                    .switches
+                    .insert(
+                        id,
+                        Switch {
+                            name: None,
+                            from: branch.node1.clone(),
+                            to: branch.node2.clone(),
+                            open: !status_in_service(branch.status),
+                        },
+                    )
+                    .is_some()
+            }
+            None => model
+                .lines
+                .insert(
+                    id,
+                    Line {
+                        in_service,
+                        b: branch.b,
+                        rating_a: [rating; 2],
+                        ..Line::new(&branch.node1, &branch.node2, branch.r, branch.x)
+                    },
+                )
+                .is_some(),
             Some(t) => {
-                // Impedances are referred to side 2, so they per-unit on the
-                // to-bus base.
-                let z_base = buses[to].u_rated * buses[to].u_rated / s_base_va;
-                let (r, x) = crate::topology::reduction::clamp_branch_impedance(
-                    branch.r / z_base,
-                    branch.x / z_base,
-                );
-                let y_series = Complex::new(1.0, 0.0) / Complex::new(r, x);
-                let y_shunt = Complex::new(t.g * z_base, branch.b * z_base);
-
-                // Nominal from-side ratio, expressed on the two buses' own
-                // per-unit bases: `k = (V1r/Vn1) / (V2r/Vn2)`.
-                // `from` is UCTE node 2 and `to` is node 1, so the rated
-                // voltages pair up the other way round.
-                let nominal = if t.rated_v1 > 0.0 && t.rated_v2 > 0.0 {
-                    (t.rated_v2 * 1000.0 / buses[from].u_rated)
-                        / (t.rated_v1 * 1000.0 / buses[to].u_rated)
-                } else {
-                    1.0
+                let nominal = |node: &str| model.nodes.get(node).expect("checked above").kv;
+                let rated_kv = match t.rated_v1 > 0.0 && t.rated_v2 > 0.0 {
+                    true => [t.rated_v2, t.rated_v1],
+                    false => [nominal(&branch.node2), nominal(&branch.node1)],
                 };
-
-                let regulation = regulations.get(&branch.id);
-                let (tap, changer) = build_tap(nominal, regulation);
-                // A held voltage names this transformer's own regulated side.
-                // UCTE's `##R` acts on side 1, which `build_transformer` has
-                // made the `to` bus, so that is the bus whose voltage a ratio
-                // regulation holds.
-                if let Some(reg) = regulation {
-                    if let Some(kv) = reg.ratio.and_then(|r| r.target_kv) {
-                        tap_regulation.push(crate::outerloop::TapRegulation {
-                            transformer: transformers.len(),
-                            controlled_bus: to,
-                            mode: crate::outerloop::RegulationMode::Voltage,
-                            target: kv * 1000.0 / buses[to].u_rated,
-                            deadband: 0.0,
-                            enabled: true,
-                            id: branch.id.clone(),
-                        });
-                    } else if let Some(mw) = reg.angle.and_then(|a| a.target_mw) {
-                        pending_power_regulation.push((
-                            transformers.len(),
-                            to,
-                            mw,
-                            branch.id.clone(),
-                        ));
-                    }
+                let mut transformer = Transformer {
+                    in_service,
+                    g: t.g,
+                    b: branch.b,
+                    // The file states it for the side of the first node.
+                    rating_a: [None, rating],
+                    ..Transformer::new(&branch.node2, &branch.node1, rated_kv, branch.r, branch.x)
+                };
+                if let Some(regulation) = regulations.get(id) {
+                    regulate(&mut transformer, id, regulation);
                 }
-                transformers.push(Transformer {
-                    from,
-                    to,
-                    from_status: 1,
-                    to_status: 1,
-                    y_series,
-                    y_shunt,
-                    tap,
-                });
-                transformer_ids.push(branch.id.clone());
-                transformer_limits.push(limits);
-                tap_changers.push(changer);
-                if !in_service {
-                    // Recorded against the *flat* index, which for a
-                    // transformer is offset by the line count — resolved below,
-                    // once that count is final.
-                    initially_open_transformers.push(transformers.len() - 1);
-                }
+                model.transformers.insert(id, transformer).is_some()
             }
+        };
+        if twice {
+            return Err(UcteError::Twice { id: id.clone() });
         }
-    }
-
-    if couplers > 0 {
-        notes.push(format!(
-            "{couplers} busbar coupler(s) kept as switches: a solve merges a closed one's nodes"
-        ));
     }
     if coupler_impedance > 0 {
-        notes.push(format!(
+        model.notes.push(format!(
             "{coupler_impedance} coupler(s) state an impedance, which a switch has no place for"
         ));
     }
-
-    for i in initially_open_transformers {
-        initially_open.push(lines.len() + i);
-    }
-    initially_open.sort_unstable();
-    if !out_of_service.is_empty() {
-        notes.push(format!(
-            "{} branch(es) present but open (out of operation)",
-            out_of_service.len()
-        ));
-    }
-    // Now that `lines` is final, an angle regulation's regulated branch is the
-    // flat index of its own transformer: a UCTE phase shifter holds the power
-    // on the branch it sits in, which is the only flow the `##R` record names.
-    for (transformer, to, mw, id) in pending_power_regulation {
-        tap_regulation.push(crate::outerloop::TapRegulation {
-            transformer,
-            controlled_bus: to,
-            mode: crate::outerloop::RegulationMode::ActivePower {
-                branch: lines.len() + transformer,
-                terminal: crate::branch_flow::Terminal::To,
-            },
-            target: mw * 1e6 / (options.base_mva * 1e6),
-            deadband: 0.0,
-            enabled: true,
-            id,
-        });
-    }
-
-    let unmatched = regulations.len().saturating_sub(
-        transformer_ids
-            .iter()
-            .filter(|id| regulations.contains_key(*id))
-            .count(),
-    );
+    let unmatched = (regulations.keys())
+        .filter(|id| !model.transformers.contains(id))
+        .count();
     if unmatched > 0 {
-        notes.push(format!(
-            "{unmatched} `##R` record(s) matched no in-service transformer"
-        ));
+        (model.notes).push(format!("{unmatched} `##R` record(s) match no transformer"));
     }
 
-    let mut branch_ids = line_ids;
-    branch_ids.extend(transformer_ids);
-    let mut limits = line_limits;
-    limits.extend(transformer_limits);
-
-    let slack = choose_slack(&nodes, &node_index, &options.slack, &mut notes)?;
-    buses[slack].bus_type = BusType::Slack;
-
-    Ok(UcteImport {
-        generation,
-        buses,
-        lines,
-        transformers,
-        shunts: Vec::new(),
-        node_codes,
-        bus_countries,
-        node_index,
-        branch_ids,
-        limits,
-        tap_changers,
-        regulation: tap_regulation,
-        slack,
-        p_limits,
-        base_mva: options.base_mva,
-        notes,
-        initially_open,
-        out_of_service,
-        switches,
-    })
+    let reference = match nodes.iter().find(|n| n.type_code == 3) {
+        Some(node) => node,
+        None => {
+            let node = largest_generation(&nodes);
+            model.notes.push(format!(
+                "the file names no angle reference; node \"{}\", of the largest generation, is taken",
+                node.code
+            ));
+            node
+        }
+    };
+    crate::load::hold_reference(&mut model, &reference.code);
+    Ok(model)
 }
 
-/// Build the current tap value and, when the file gave a regulation, the whole
-/// tap table.
-///
-/// When a transformer has *both* regulations the table is built over the angle
-/// positions with the ratio held at its current position. That is an
-/// approximation, and it is the same one the reference implementation makes,
-/// for the same reason: the exact answer is a two-dimensional table indexed by
-/// both tap numbers, and no downstream consumer models a transformer with two
-/// independent changers. One vendored fixture out of 176 is affected.
-fn build_tap(
-    nominal: f64,
-    regulation: Option<&RawRegulation>,
-) -> (Complex<f64>, Option<TapChanger>) {
-    let base = Complex::new(nominal, 0.0);
-    let Some(reg) = regulation else {
-        return (base, None);
-    };
-
-    let ratio_at = |pos: i32| {
-        reg.ratio
-            .map(|r| ratio_multiplier(&r, pos))
-            .unwrap_or(Complex::new(1.0, 0.0))
-    };
-    let angle_at = |pos: i32| {
-        reg.angle
-            .map(|a| angle_multiplier(&a, pos))
-            .unwrap_or(Complex::new(1.0, 0.0))
-    };
-
-    // The angle regulation owns the tap table when present, since that is what
-    // a phase-shifter remedial action moves.
-    let (n, position, use_angle) = match (&reg.angle, &reg.ratio) {
-        (Some(a), _) => (a.n, a.position, true),
-        (None, Some(r)) => (r.n, r.position, false),
-        (None, None) => return (base, None),
-    };
-    if n <= 0 {
-        let tap = base
-            * ratio_at(reg.ratio.map(|r| r.position).unwrap_or(0))
-            * angle_at(reg.angle.map(|a| a.position).unwrap_or(0));
-        return (tap, None);
-    }
-
-    let held_ratio = ratio_at(reg.ratio.map(|r| r.position).unwrap_or(0));
-    let held_angle = angle_at(reg.angle.map(|a| a.position).unwrap_or(0));
-    let steps: Vec<Complex<f64>> = (-n..=n)
-        .map(|i| {
-            if use_angle {
-                base * held_ratio * angle_at(i)
-            } else {
-                base * ratio_at(i) * held_angle
-            }
-        })
-        .collect();
-
-    let position = position.clamp(-n, n);
-    let changer = TapChanger {
-        low: -n,
-        position,
-        neutral: 0,
-        steps,
-        series: None,
-    };
-    let tap = changer.current().unwrap_or(base);
-    (tap, Some(changer))
-}
-
-fn choose_slack(
-    nodes: &[RawNode],
-    node_index: &HashMap<String, usize>,
-    policy: &SlackPolicy,
-    notes: &mut Vec<String>,
-) -> Result<usize, UcteError> {
-    if let SlackPolicy::Node(code) = policy {
-        return node_index
-            .get(code)
-            .copied()
-            .ok_or_else(|| UcteError::UnknownNode {
-                record: "slack policy".to_string(),
-                node: code.clone(),
-            });
-    }
-
-    // The file's own answer, if it gave one.
-    if let Some(i) = nodes.iter().position(|n| n.type_code == 3) {
-        return Ok(i);
-    }
-
-    // Otherwise the largest generator, preferring one that regulates voltage.
-    // `total_cmp` on the negated generation plus the node code makes the choice
-    // independent of hash order, so two imports of one file agree.
-    let pick = |filter: &dyn Fn(&RawNode) -> bool| -> Option<usize> {
+/// The node with the largest generation, of those that hold their voltage if any of them
+/// generates; the first node if none does. Of equal ones the first by its code.
+fn largest_generation(nodes: &[RawNode]) -> &RawNode {
+    let largest = |held: bool| {
         nodes
             .iter()
-            .enumerate()
-            .filter(|(_, n)| filter(n) && n.generation_mw() > 0.0)
-            .max_by(|(_, a), (_, b)| {
+            .filter(|n| n.generation_mw() > 0.0 && (n.regulates_voltage() || !held))
+            .max_by(|a, b| {
                 a.generation_mw()
                     .total_cmp(&b.generation_mw())
                     .then_with(|| b.code.cmp(&a.code))
             })
-            .map(|(i, _)| i)
     };
+    largest(true).or(largest(false)).unwrap_or(&nodes[0])
+}
 
-    let chosen = pick(&|n: &RawNode| n.regulates_voltage())
-        .or_else(|| pick(&|_: &RawNode| true))
-        .unwrap_or(0);
-    notes.push(format!(
-        "no `U and theta constant` node in file; slack chosen as `{}` (largest generation)",
-        nodes[chosen].code
-    ));
-    Ok(chosen)
+/// Gives a transformer what its `##R` record says.
+///
+/// The record can have a ratio and an angle regulation at once, a table over two positions, where
+/// [`TapChanger`] has one. The angle is then what moves, at the position the ratio is at.
+fn regulate(transformer: &mut Transformer, id: &str, regulation: &RawRegulation) {
+    let step = |by: Complex<f64>| TapStep {
+        ratio: by.norm(),
+        angle: by.arg().to_degrees(),
+        x: None,
+    };
+    let held =
+        (regulation.ratio).map_or(Complex::new(1.0, 0.0), |r| ratio_multiplier(&r, r.position));
+    let rated = transformer.rated_kv[0];
+    let changer = |n: i32, position: i32| TapChanger {
+        winding: 0,
+        position: position.clamp(-n, n),
+        low: -n,
+        high: n,
+        neutral: 0,
+        step_kv: 0.0,
+        table: None,
+        control: None,
+        on_load: true,
+    };
+    match (&regulation.angle, &regulation.ratio) {
+        (Some(angle), _) if angle.n > 0 => {
+            let at = |position| step(held * angle_multiplier(angle, position));
+            transformer.tap = Some(TapChanger {
+                table: Some((-angle.n..=angle.n).map(at).collect()),
+                // It is in the transformer the power of which it holds, the only one the record names.
+                control: angle.target_mw.map(|target| TapControl::ActivePower {
+                    branch: id.to_string(),
+                    end: 1,
+                    target,
+                    deadband: 0.0,
+                    enabled: true,
+                }),
+                ..changer(angle.n, angle.position)
+            });
+        }
+        (None, Some(ratio)) if ratio.n > 0 => {
+            transformer.tap = Some(TapChanger {
+                step_kv: rated * ratio.du_percent / 100.0,
+                control: ratio.target_kv.map(|target| TapControl::Voltage {
+                    node: transformer.to.clone(),
+                    target,
+                    deadband: 0.0,
+                    enabled: true,
+                }),
+                ..changer(ratio.n, ratio.position)
+            });
+        }
+        // No range to move in: where it is, for good.
+        (angle, _) => {
+            let fixed = step(
+                held * (angle.as_ref())
+                    .map_or(Complex::new(1.0, 0.0), |a| angle_multiplier(a, a.position)),
+            );
+            transformer.rated_kv[0] = rated * fixed.ratio;
+            transformer.shift = fixed.angle;
+        }
+    }
 }
