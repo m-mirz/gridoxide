@@ -6,15 +6,17 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
+use gridoxide::linear::DcApproximation;
 use gridoxide::matpower::{self, MatpowerCase};
 use gridoxide::model::{
     Area, Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Line, Load,
     Model, ModelError, Node, Power, PowerFlow, Switch, TapChanger, TapControl, TapStep,
     Transformer, Transformer3, Winding, ZeroSequence,
 };
-use gridoxide::opf::OptStatus;
 use gridoxide::opf::ac::AcOpfOptions;
-use gridoxide::opf::from_model;
+use gridoxide::opf::dc::{DcOpf, DcOpfOptions};
+use gridoxide::opf::ipm::IpmSolver;
+use gridoxide::opf::{OptStatus, Solver, from_model};
 use gridoxide::outerloop::ControllerOutcome;
 use gridoxide::pgm::model::to_model;
 use gridoxide::pgm::{PgmInput, PgmNodeAsymOutput, PgmNodeOutput, PgmOutputData};
@@ -1159,6 +1161,110 @@ fn an_optimal_power_flow_serves_a_converter() {
         assert_eq!(b.q.abs() > 1e-3, holds.is_some(), "{b:?}");
         assert!(result.generators.get("g").unwrap().p > 80.0);
     }
+}
+
+fn dc_solved(model: &Model) -> from_model::DcOptimalPowerFlow {
+    let problem = from_model::dc_problem(model, DcApproximation::IgnoreG).unwrap();
+    let opf = DcOpf::build(problem.network, DcOpfOptions::default()).unwrap();
+    let result = opf.interpret(&IpmSolver::new().solve(opf.problem()).unwrap());
+    let result = problem.back.read_dc(model, &result);
+    assert_eq!(result.status, OptStatus::Optimal);
+    result
+}
+
+/// A generator at `a` and a load at `b`, with a line rated in amperes between them.
+fn fed_over_a_line(amps: [Option<f64>; 2]) -> Model {
+    let mut model = Model::default();
+    for id in ["a", "b"] {
+        model.nodes.insert(id, Node::new(100.0));
+    }
+    model.nodes.get_mut("a").unwrap().reference = Some(0.0);
+    let mut line = Line::new("a", "b", 1.0, 5.0);
+    line.rating_a = amps;
+    model.lines.insert("line", line);
+    let mut g = Generator::new("a", 0.0, 0.0);
+    (g.voltage, g.p_min, g.p_max) = (Some(100.0), Some(0.0), Some(500.0));
+    g.cost = Some(gridoxide::cost::CostCurve::Polynomial {
+        coefficients: vec![0.0, 20.0],
+    });
+    model.generators.insert("g", g);
+    model.loads.insert("load", Load::new("b", 80.0, 0.0));
+    model
+}
+
+/// The lower current limit of a line's two ends holds, as the power it carries at nominal voltage,
+/// and a load goes without the rest. What a converter draws cannot be shed.
+#[test]
+fn a_dc_optimal_power_flow_sheds_what_a_line_cannot_carry() {
+    let model = fed_over_a_line([Some(1000.0), Some(300.0)]);
+    let carried = 3f64.sqrt() * 100.0 * 0.3;
+    let result = dc_solved(&model);
+    assert!((result.lines.get("line").unwrap() - carried).abs() < 1e-5);
+    assert!((result.generators.get("g").unwrap() - carried).abs() < 1e-5);
+    assert!((result.shed.get("load").unwrap() - (80.0 - carried)).abs() < 1e-5);
+    let [binding] = &result.binding[..] else {
+        panic!("{:?}", result.binding)
+    };
+    assert_eq!(binding.id, "line");
+    assert!((binding.flow - carried).abs() < 1e-5 && binding.price > 0.0);
+
+    // Held, the generator at `b` takes from what the line has to carry.
+    let mut helped = model.clone();
+    helped
+        .generators
+        .insert("held", Generator::new("b", 50.0, 0.0));
+    let result = dc_solved(&helped);
+    assert!((result.lines.get("line").unwrap() - 30.0).abs() < 1e-5);
+    assert_eq!(result.generators.get("held"), Some(&50.0));
+    assert!(result.shed.get("load").unwrap().abs() < 1e-5 && result.binding.is_empty());
+}
+
+#[test]
+fn a_dc_optimal_power_flow_serves_a_converter() {
+    let mut model = monopole(50.0);
+    for side in ["a", "b"] {
+        model.external_grids.remove(&format!("grid {side}"));
+    }
+    model
+        .lines
+        .insert("tie", Line::new("a far", "b far", 1.0, 5.0));
+    let mut g = Generator::new("a far", 0.0, 0.0);
+    (g.voltage, g.p_min, g.p_max) = (Some(100.0), Some(-500.0), Some(500.0));
+    g.cost = Some(gridoxide::cost::CostCurve::Polynomial {
+        coefficients: vec![0.0, 20.0],
+    });
+    model.generators.insert("g", g);
+    model.nodes.get_mut("a far").unwrap().reference = Some(0.0);
+    model.loads.insert("load", Load::new("b near", 80.0, 0.0));
+    let result = dc_solved(&model);
+    let (a, b) = (
+        result.converters.get("a").unwrap(),
+        result.converters.get("b").unwrap(),
+    );
+    assert!((b + 50.0).abs() < 1e-6 && *a > 50.0, "{a} {b}");
+    // The link's losses are served too.
+    let fed = result.generators.get("g").unwrap();
+    assert!((fed - (80.0 + a + b)).abs() < 1e-5, "{fed}");
+}
+
+/// What is apart is refused, and solved without it once it is taken out of service.
+#[test]
+fn an_optimal_power_flow_takes_the_largest_part() {
+    let mut model = fed_over_a_line([None; 2]);
+    assert!(from_model::keep_largest_part(&mut model).unwrap().is_none());
+    let alone = dc_solved(&model).cost;
+    model.nodes.insert("apart", Node::new(100.0));
+    model.loads.insert("other", Load::new("apart", 7.0, 0.0));
+    model
+        .generators
+        .insert("small", Generator::new("apart", 7.0, 0.0));
+    assert!(from_model::dc_problem(&model, DcApproximation::IgnoreG).is_err());
+    let note = from_model::keep_largest_part(&mut model).unwrap().unwrap();
+    assert!(note.contains("1 generator(s) and 7.0 MW"), "{note}");
+    assert!(!model.loads.get("other").unwrap().in_service);
+    assert!(!model.generators.get("small").unwrap().in_service);
+    assert!(model.loads.get("load").unwrap().in_service);
+    assert!((dc_solved(&model).cost - alone).abs() < 1e-6);
 }
 
 /// A node per entry of `areas`, in a row, each with a generator that holds its voltage and a load.

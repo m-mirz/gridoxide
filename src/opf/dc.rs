@@ -77,6 +77,9 @@ pub struct DcGenerator {
 pub struct DcLoad {
     pub bus: usize,
     pub p: f64,
+    /// Whether shedding can relieve it. Not so for what only acts like a load: a shunt's losses,
+    /// what a converter moves, the output of a generator that is held.
+    pub sheddable: bool,
 }
 
 /// Everything DC-OPF needs, with every quantity already in per-unit on
@@ -103,7 +106,7 @@ pub struct DcOpfNetwork {
 ///
 /// Not held here — it is fixed when the network is built, by the
 /// `approximation` argument to
-/// [`dc_opf_network_from_pgm`](crate::pgm::opf::dc_opf_network_from_pgm) — but
+/// [`from_model::dc_problem`](crate::opf::from_model::dc_problem) — but
 /// this is where a caller will look for it, so the reasoning is recorded here.
 ///
 /// DC has two defensible susceptances, and OPF is far more sensitive to the
@@ -336,7 +339,8 @@ impl DcOpf {
         for d in 0..n_shed {
             let col = layout.shed + d;
             lp.col_lower[col] = 0.0;
-            lp.col_upper[col] = network.loads[d].p.max(0.0);
+            let load = &network.loads[d];
+            lp.col_upper[col] = if load.sheddable { load.p.max(0.0) } else { 0.0 };
             lp.col_cost[col] = options.shed_price * network.base_mva;
         }
 
@@ -631,7 +635,11 @@ mod tests {
                     }),
                 },
             ],
-            loads: vec![DcLoad { bus: 1, p: 1.0 }],
+            loads: vec![DcLoad {
+                bus: 1,
+                p: 1.0,
+                sheddable: true,
+            }],
             angle_limits: Vec::new(),
             base_mva: 100.0,
         }

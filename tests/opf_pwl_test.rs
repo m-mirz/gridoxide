@@ -56,9 +56,7 @@ fn documents(name: &str) -> (PgmInput, OpfData) {
 
 fn dc(name: &str) -> gridoxide::opf::dc::DcOpfResult {
     let (input, data) = documents(name);
-    let network =
-        gridoxide::pgm::opf::dc_opf_network_from_pgm(input, &data, 50.0, DcApproximation::IgnoreG)
-            .unwrap();
+    let network = pglib::dc_network(&input, &data, DcApproximation::IgnoreG);
     let opf = DcOpf::build(network, DcOpfOptions::default()).unwrap();
     opf.interpret(&IpmSolver::new().solve(opf.problem()).unwrap())
 }
@@ -162,7 +160,11 @@ fn two_bus(cost_0: CostCurve, cost_1: CostCurve) -> DcOpfNetwork {
                 cost: Some(cost_1),
             },
         ],
-        loads: vec![DcLoad { bus: 1, p: 1.0 }],
+        loads: vec![DcLoad {
+            bus: 1,
+            p: 1.0,
+            sheddable: true,
+        }],
         angle_limits: Vec::new(),
         base_mva: 100.0,
     }

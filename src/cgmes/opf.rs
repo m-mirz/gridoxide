@@ -430,7 +430,11 @@ pub fn cgmes_to_opf(
             p.into_iter()
                 .enumerate()
                 .filter(|(_, p)| *p != 0.0)
-                .map(|(bus, p)| DcLoad { bus, p })
+                .map(|(bus, p)| DcLoad {
+                    bus,
+                    p,
+                    sheddable: true,
+                })
                 .collect()
         },
         angle_limits: angle_limits.clone(),

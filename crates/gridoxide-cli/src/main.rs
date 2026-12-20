@@ -585,17 +585,12 @@ fn run_estimate(a: &args::EstimateArgs) -> Result<(), String> {
     Ok(())
 }
 
-/// `gridox opf`: the AC problem ([`run_ac_opf`]) unless `--dc`, and with it a
-/// DC optimal power flow over the PGM document at `path` and its companion OPF
-/// document.
-///
-/// Prints what a dispatcher reads off one: what each unit should produce, what
-/// it costs, what a marginal megawatt is worth at each bus, and which limits
-/// are the reason the answer is not simply "run the cheapest unit".
+/// The model `gridox opf` solves, and the currency of its costs.
 #[cfg(feature = "opf")]
-fn run_opf(a: &args::OpfArgs) -> Result<(), String> {
-    if std::path::Path::new(&a.network).is_dir() {
-        return run_cgmes_opf(a);
+fn opf_model(a: &args::OpfArgs) -> Result<(gridoxide::model::Model, String), String> {
+    let path = a.network.as_str();
+    if std::path::Path::new(path).is_dir() {
+        return cgmes_opf_model(a);
     }
     for (given, flag) in [
         (a.gridox.is_some(), "--gridox"),
@@ -603,33 +598,23 @@ fn run_opf(a: &args::OpfArgs) -> Result<(), String> {
     ] {
         if given {
             return Err(format!(
-                "{flag} is for a CGMES model, a directory of profiles; {} is not one",
-                a.network
+                "{flag} is for a CGMES model, a directory of profiles; {path} is not one"
             ));
         }
     }
-    if !a.dc {
-        return run_ac_opf(a);
+    if is_matpower(path) {
+        if a.data.is_some() {
+            return Err(format!(
+                "--data is a PGM document's companion; {path} states its own costs and limits"
+            ));
+        }
+        return Ok((matpower_model(path)?, "$".into()));
     }
-    if is_matpower(&a.network) {
-        return Err(
-            "the DC OPF reads a PGM JSON document and its companion; a MATPOWER case is \
-             solved as AC, as `runopf` does (drop --dc)"
-                .into(),
-        );
-    }
-    let path = a.network.as_str();
-    use gridoxide::opf::OptStatus;
-    use gridoxide::opf::dc::{DcOpf, DcOpfOptions};
-    use gridoxide::opf::model::OpfData;
-
-    // The converter writes `<network>.opf.json` beside the network document,
-    // so defaulting to that makes the common case a single argument.
+    // The converter writes `<network>.opf.json` beside the network document.
     let data_path = match &a.data {
         Some(p) => PathBuf::from(p),
         None => PathBuf::from(path).with_extension("opf.json"),
     };
-
     let network_text = fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?;
     let data_text = fs::read_to_string(&data_path).map_err(|e| {
         format!(
@@ -637,110 +622,290 @@ fn run_opf(a: &args::OpfArgs) -> Result<(), String> {
             data_path.display()
         )
     })?;
-
     let input: PgmInput =
         serde_json::from_str(&network_text).map_err(|e| format!("parsing {path}: {e}"))?;
-    let data = OpfData::from_json(&data_text)
+    let data = gridoxide::opf::model::OpfData::from_json(&data_text)
         .map_err(|e| format!("parsing {}: {e}", data_path.display()))?;
+    let model =
+        gridoxide::pgm::opf::to_model(&input, &data, 50.0).map_err(|e| format!("{path}: {e}"))?;
+    Ok((model, "$".into()))
+}
 
-    let mut options = DcOpfOptions {
-        allow_shedding: !a.no_shedding,
-        ..Default::default()
+#[cfg(all(feature = "opf", not(feature = "cgmes")))]
+fn cgmes_opf_model(_: &args::OpfArgs) -> Result<(gridoxide::model::Model, String), String> {
+    Err("this build reads no CGMES; rebuild with `--features cgmes`".into())
+}
+
+/// The profiles in a directory, with the costs of a `.gridox.json` file.
+#[cfg(all(feature = "opf", feature = "cgmes"))]
+fn cgmes_opf_model(a: &args::OpfArgs) -> Result<(gridoxide::model::Model, String), String> {
+    let path = a.network.as_str();
+    let (costs_path, costs) = match &a.gridox {
+        Some(p) => (p.clone(), read_gridox_file(p)?),
+        None => find_gridox_file(path, "costs", "--gridox", |f| !f.costs.is_empty())?,
     };
-    if let Some(price) = a.shed_price {
-        options.shed_price = price;
+    let ds = load_cgmes_directory(path)?;
+    let (costs, fit) = gridoxide::cgmes::gridox::fit(&costs, &ds);
+    print_gridox_fit(&costs_path, &costs, &fit);
+    let buses = gridoxide::load::reported_buses(&ds);
+    let mut model =
+        gridoxide::cgmes::model::to_model(&ds, buses).map_err(|e| format!("{path}: {e}"))?;
+    gridoxide::cgmes::model::add_gridox(&mut model, &ds, &costs);
+    let currency = costs.currency.unwrap_or_else(|| "currency units".into());
+    Ok((model, currency))
+}
+
+/// `gridox opf`: the AC optimal power flow, or with `--dc` the DC one.
+///
+/// Prints what a dispatcher reads off one: what each unit should produce, what
+/// it costs, what a marginal megawatt is worth at each bus, and which limits
+/// are the reason the answer is not simply "run the cheapest unit". And what
+/// was held, assumed or left out: on a model that was not made for an OPF,
+/// that is half the answer.
+#[cfg(feature = "opf")]
+fn run_opf(a: &args::OpfArgs) -> Result<(), String> {
+    use gridoxide::model::{Flow, Table};
+    use gridoxide::opf::OptStatus;
+    use gridoxide::opf::ac::{AcOpf, AcOpfOptions, RatedQuantity};
+    use gridoxide::opf::dc::{DcOpf, DcOpfOptions};
+    use gridoxide::opf::from_model;
+
+    let path = a.network.as_str();
+    let (mut model, currency) = opf_model(a)?;
+    // Before the solve: they say why a case without usable costs is refused.
+    for note in &model.notes {
+        println!("note: {note}");
+    }
+    let apart = from_model::keep_largest_part(&mut model).map_err(|e| format!("{path}: {e}"))?;
+    if let Some(note) = apart {
+        println!("note: {note}");
     }
 
-    // DC-OPF defaults to the true series susceptance rather than the `1/x`
-    // the `dc` command uses; see `DcOpfOptions` for why the two differ.
-    let approximation = if a.ignore_r {
-        gridoxide::linear::DcApproximation::IgnoreR
+    // What both problems answer. Reactive power and voltages are the AC one's.
+    let (notes, cost, how, generators, voltages, prices, binding) = if a.dc {
+        // The true series susceptance, not the `1/x` the `dc` command uses; see
+        // `DcOpfOptions` for why the two differ.
+        let approximation = match a.ignore_r {
+            true => gridoxide::linear::DcApproximation::IgnoreR,
+            false => gridoxide::linear::DcApproximation::IgnoreG,
+        };
+        let mut options = DcOpfOptions {
+            allow_shedding: !a.no_shedding,
+            ..Default::default()
+        };
+        if let Some(price) = a.shed_price {
+            options.shed_price = price;
+        }
+        let problem =
+            from_model::dc_problem(&model, approximation).map_err(|e| format!("{path}: {e}"))?;
+        let opf = DcOpf::build(problem.network, options).map_err(|e| e.to_string())?;
+        let result = opf.interpret(&solve_dc_opf(&opf, a.highs)?);
+        let result = problem.back.read_dc(&model, &result);
+        if result.status != OptStatus::Optimal {
+            return Err(format!(
+                "no optimal dispatch ({:?}). An infeasible case usually means demand cannot be \
+                 served within the limits — try without --no-shedding to see where",
+                result.status
+            ));
+        }
+        let mut generators = Table::default();
+        for (id, &p) in result.generators.iter() {
+            generators.insert(id, Flow { p, q: 0.0 });
+        }
+        let shed: f64 = result.shed.iter().map(|(_, p)| p).sum();
+        let mut how = String::new();
+        if shed > 1e-6 {
+            how += &format!("load shed: {shed:.3} MW — demand could not be served in full\n");
+            for (id, p) in result.shed.iter().filter(|(_, p)| **p > 1e-6) {
+                let name = called(
+                    "load",
+                    id,
+                    model.loads.get(id).and_then(|l| l.name.as_ref()),
+                );
+                how += &format!("  {name}: {p:.3} MW\n");
+            }
+        }
+        (
+            result.notes,
+            result.cost,
+            how,
+            generators,
+            None,
+            result.prices,
+            result.binding,
+        )
     } else {
-        gridoxide::linear::DcApproximation::IgnoreG
+        let mut options = AcOpfOptions {
+            enforce_limits: !a.no_limits,
+            ..Default::default()
+        };
+        if let Some(n) = a.max_iter {
+            options.nlp.max_iterations = n;
+        }
+        let mut problem =
+            from_model::problem(&model, &options).map_err(|e| format!("{path}: {e}"))?;
+        if a.mva_ratings {
+            for limit in &mut problem.network.end_limits {
+                limit.quantity = RatedQuantity::ApparentPower;
+            }
+        }
+        let opf = AcOpf::build(problem.network, options).map_err(|e| e.to_string())?;
+        let result = problem
+            .back
+            .read(&model, &opf.solve().map_err(|e| e.to_string())?);
+        if result.status != OptStatus::Optimal {
+            return Err(format!(
+                "no optimal dispatch ({:?}) after {} iterations, largest constraint violation \
+                 {:.3e} pu. Demand may not be servable within the limits: --dc shows how much is \
+                 not, and --no-limits whether the ratings are why",
+                result.status, result.iterations, result.violation
+            ));
+        }
+        let how = format!(
+            "converged in {} iterations, largest constraint violation {:.2e} pu\n\
+             this is a local optimum — AC-OPF is nonconvex and no solver certifies more\n",
+            result.iterations, result.violation
+        );
+        let mut prices = Table::default();
+        for (id, price) in result.prices.iter() {
+            prices.insert(id, price.p);
+        }
+        (
+            result.notes,
+            result.cost,
+            how,
+            result.generators,
+            Some(result.voltages),
+            prices,
+            result.binding,
+        )
     };
-    let network = gridoxide::pgm::opf::dc_opf_network_from_pgm(input, &data, 50.0, approximation)
-        .map_err(|e| e.to_string())?;
-    let n_buses = network.n_buses;
-    let generators = network.generators.clone();
-    let total_load: f64 = network.loads.iter().map(|l| l.p).sum::<f64>() * network.base_mva;
 
-    let opf = DcOpf::build(network, options).map_err(|e| e.to_string())?;
-
-    // The in-house interior-point method is the default because it needs no
-    // system install; `--highs` reaches the reference backend where one is
-    // available. The two are cross-checked in `tests/opf_cross_test.rs`, so
-    // this is a choice about dependencies rather than about the answer.
-    let solution = solve_dc_opf(&opf, a.highs)?;
-    let result = opf.interpret(&solution);
-
-    if result.status != OptStatus::Optimal {
-        return Err(format!(
-            "no optimal dispatch ({:?}). An infeasible case usually means demand cannot be \
-             served within the limits — try without --no-shedding to see where",
-            result.status
-        ));
+    let generator = |id: &str| {
+        let g = model.generators.get(id).expect("the model's own");
+        (called("generator", id, g.name.as_ref()), g)
+    };
+    let node = |id: &str| called("bus", id, model.nodes.get(id).and_then(|n| n.name.as_ref()));
+    for note in &notes {
+        println!("note: {note}");
     }
+    for (id, _) in generators.iter() {
+        let (name, g) = generator(id);
+        if g.cost.is_none() && (g.p_min.is_none() || g.p_min != g.p_max) {
+            println!("note: held at its schedule, {name}: no cost");
+        }
+    }
+    for (id, g) in model.generators.iter() {
+        if g.cost.is_some() && !generators.contains(id) {
+            println!(
+                "note: not dispatched, {}: not in service, or not connected",
+                called("generator", id, g.name.as_ref())
+            );
+        }
+    }
+    let demand: f64 = (model.loads.iter().filter(|(_, l)| l.in_service))
+        .map(|(_, l)| l.p.total())
+        .sum();
+    println!(
+        "{} bus(es), {} generator(s), {demand:.1} MW of demand",
+        prices.len(),
+        generators.len(),
+    );
+    println!("total cost: {cost:.2} {currency}/h");
+    // A PGM companion states no schedule.
+    let scheduled = || {
+        let costs = generators.iter().map(|(id, _)| generator(id).1);
+        costs.filter_map(|g| Some((g.cost.as_ref()?, g.p.total())))
+    };
+    if scheduled().any(|(_, p)| p != 0.0) {
+        let cost: f64 = scheduled().map(|(cost, p)| cost.evaluate(p)).sum();
+        println!("the schedule's dispatch costs {cost:.2} {currency}/h");
+    }
+    print!("{how}");
 
     println!(
-        "{n_buses} bus(es), {} generator(s), {:.1} MW of demand",
-        generators.len(),
-        total_load
+        "\ndispatch (MW{}; scheduled):",
+        if voltages.is_some() { "; MVAr" } else { "" }
     );
-    println!("total cost: {:.2} $/h", result.objective);
-
-    println!("\ndispatch (MW):");
-    for (g, generator) in generators.iter().enumerate() {
-        let p = result.dispatch[g];
-        // A unit at a limit is the interesting one — it is where the answer is
-        // being shaped by something other than price.
-        let at = if (p - generator.p_max * opf.network().base_mva).abs() < 1e-6 {
-            " (at max)"
-        } else if (p - generator.p_min * opf.network().base_mva).abs() < 1e-6 {
-            " (at min)"
-        } else {
-            ""
+    for (id, output) in generators.iter() {
+        let (name, g) = generator(id);
+        // A unit at a limit is the interesting one: there something other than
+        // price shapes the answer.
+        let at = |limit: Option<f64>| limit.is_some_and(|limit| (output.p - limit).abs() < 1e-6);
+        let mark = match g.cost.is_some() {
+            true if at(g.p_max) => " (at max)",
+            true if at(g.p_min) => " (at min)",
+            _ => "",
         };
-        println!("  generator {:>4}: {:>10.3}{at}", generator.index, p);
+        let q = match voltages.is_some() {
+            true => format!(" {:>10.3}", output.q),
+            false => String::new(),
+        };
+        println!(
+            "  {name:<24} {:>10.3}{q} {:>10.3}{mark}",
+            output.p,
+            g.p.total()
+        );
     }
 
-    println!("\nlocational marginal price ($/MWh):");
-    let min = result.lmp.iter().cloned().fold(f64::INFINITY, f64::min);
-    let max = result.lmp.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    if (max - min).abs() < 1e-9 {
-        println!("  uniform at {min:.4} — nothing is congested");
-    } else {
-        for (bus, price) in result.lmp.iter().enumerate() {
-            println!("  bus {bus:>4}: {price:>10.4}");
+    let ends = |values: &mut dyn Iterator<Item = (String, f64)>| {
+        let values: Vec<_> = values.collect();
+        let by_value = |a: &&(String, f64), b: &&(String, f64)| a.1.total_cmp(&b.1);
+        let low = values.iter().min_by(by_value).cloned();
+        low.zip(values.iter().max_by(by_value).cloned())
+    };
+    if let Some(voltages) = &voltages {
+        let found = ends(&mut voltages.iter().map(|(id, v)| (node(id), v.pu)));
+        if let Some(((low, lo), (high, hi))) = found {
+            println!("\nvoltage magnitudes (pu): {lo:.4} at {low} to {hi:.4} at {high}");
         }
-        println!("  spread: {:.4} (the congestion)", max - min);
     }
-
-    if result.binding.is_empty() {
-        println!("\nno binding branch limits");
-    } else {
-        println!("\nbinding branch limits:");
-        for b in &result.binding {
+    if let Some(((low, lo), (high, hi))) = ends(&mut prices.iter().map(|(id, p)| (node(id), *p))) {
+        println!("\nlocational marginal price ({currency}/MWh):");
+        if hi - lo < 1e-6 {
+            println!("  uniform at {lo:.4} — nothing is congested");
+        } else {
+            // Of a large grid, the list says less than its ends.
+            if prices.len() <= 300 {
+                for (id, price) in prices.iter() {
+                    println!("  {:<24} {price:>10.4}", node(id));
+                }
+            }
             println!(
-                "  branch {:>4}: flow {:>10.3} of {:>9.3} MW, worth {:>9.4} $/MWh to relieve",
-                b.branch,
-                b.flow,
-                b.rate,
-                b.price.abs()
+                "  spread: {:.4}, from {lo:.4} at {low} to {hi:.4} at {high}",
+                hi - lo
             );
         }
     }
 
-    let shed: f64 = result.shed.iter().sum();
-    if shed > 1e-6 {
-        println!("\nload shed: {shed:.3} MW — demand could not be served in full");
-        for (d, amount) in result.shed.iter().enumerate() {
-            if *amount > 1e-6 {
-                println!("  load {d:>4}: {amount:>10.3} MW");
-            }
+    if binding.is_empty() {
+        println!("\nno binding branch limits");
+    } else {
+        println!("\nbinding branch limits:");
+        for b in &binding {
+            let id = b.id.as_str();
+            let name = (model.lines.get(id).map(|l| &l.name))
+                .or_else(|| model.transformers.get(id).map(|t| &t.name))
+                .or_else(|| model.transformers3.get(id).map(|t| &t.name));
+            println!(
+                "  {}: flow {:.3} MW, worth {:.4} {currency}/h per MVA to relieve",
+                called("branch", id, name.and_then(Option::as_ref)),
+                b.flow,
+                b.price
+            );
         }
     }
-
     Ok(())
+}
+
+/// What to call an element: by its name, else its id, with its kind where that is a number.
+#[cfg(feature = "opf")]
+fn called(kind: &str, id: &str, name: Option<&String>) -> String {
+    match name {
+        Some(name) => name.clone(),
+        None if id.parse::<u64>().is_ok() => format!("{kind} {id}"),
+        None => id.to_string(),
+    }
 }
 
 /// Solves a DC-OPF with the built-in interior-point method, or HiGHS.
@@ -770,329 +935,6 @@ fn solve_dc_opf(
         let mut solver = gridoxide::opf::ipm::IpmSolver::new();
         solver.solve(opf.problem()).map_err(|e| e.to_string())
     }
-}
-
-#[cfg(all(feature = "opf", not(feature = "cgmes")))]
-fn run_cgmes_opf(_: &args::OpfArgs) -> Result<(), String> {
-    Err("this build reads no CGMES; rebuild with `--features cgmes`".into())
-}
-
-/// Optimal power flow over the CGMES profiles in a directory, with the costs
-/// of a `.gridox.json` file: AC, or DC with --dc.
-///
-/// Names things as the model does, and lists what the import held or assumed:
-/// on a model that was not made for an OPF, that is half the answer.
-#[cfg(all(feature = "opf", feature = "cgmes"))]
-fn run_cgmes_opf(a: &args::OpfArgs) -> Result<(), String> {
-    use gridoxide::cgmes::opf::{CgmesOpfOptions, OpfNote, cgmes_to_opf};
-    use gridoxide::opf::OptStatus;
-    use gridoxide::opf::ac::{AcOpf, AcOpfOptions, RatedQuantity};
-    use gridoxide::opf::dc::{DcOpf, DcOpfOptions};
-
-    let path = a.network.as_str();
-    let (costs_path, costs) = match &a.gridox {
-        Some(p) => (p.clone(), read_gridox_file(p)?),
-        None => find_gridox_file(path, "costs", "--gridox", |f| !f.costs.is_empty())?,
-    };
-    let ds = load_cgmes_directory(path)?;
-    let (costs, fit) = gridoxide::cgmes::gridox::fit(&costs, &ds);
-    print_gridox_fit(&costs_path, &costs, &fit);
-    let mut options = CgmesOpfOptions::default();
-    if a.mva_ratings {
-        options.ratings = RatedQuantity::ApparentPower;
-    }
-    if a.ignore_r {
-        options.dc_approximation = gridoxide::linear::DcApproximation::IgnoreR;
-    }
-    let case = cgmes_to_opf(&ds, &costs, &options).map_err(|e| format!("{path}: {e}"))?;
-
-    let name = |mrid: &str| -> String {
-        ds.entries
-            .get(mrid)
-            .and_then(|e| e.get_str("IdentifiedObject.name"))
-            .unwrap_or(mrid)
-            .to_string()
-    };
-    let currency = costs.currency.as_deref().unwrap_or("currency units");
-    let base = case.ac.base_mva;
-    println!(
-        "{} bus(es), {} generator(s), {:.1} MW of demand",
-        case.ac.n_buses,
-        case.ac.generators.len(),
-        case.ac.p_load.iter().sum::<f64>() * base
-    );
-    let report = &case.report;
-    let list = |what: &str, notes: &[OpfNote]| {
-        for n in notes {
-            println!("note: {what} {}: {}", name(&n.mrid), n.note);
-        }
-    };
-    list("held at its schedule,", &report.held);
-    list("assumed for", &report.assumed);
-    list("not used, the entry of", &report.unused);
-    if report.default_voltage_limits > 0 {
-        println!(
-            "note: {} bus(es) without voltage limits: {} to {} pu",
-            report.default_voltage_limits, options.default_v_min, options.default_v_max
-        );
-    }
-    if report.unrated_branches > 0 {
-        println!(
-            "note: {} branch(es) without a rating",
-            report.unrated_branches
-        );
-    }
-    if report.left_out_buses > 0 {
-        println!(
-            "note: {} bus(es) outside the largest island left out, {:.1} MW of load on them",
-            report.left_out_buses, report.left_out_load_mw
-        );
-    }
-
-    // What both problems answer: per generator P and any Q, the prices, what binds.
-    let (objective, p, q, prices, binding) = if a.dc {
-        let mut dc_options = DcOpfOptions {
-            allow_shedding: !a.no_shedding,
-            ..Default::default()
-        };
-        if let Some(price) = a.shed_price {
-            dc_options.shed_price = price;
-        }
-        let opf = DcOpf::build(case.dc.clone(), dc_options).map_err(|e| e.to_string())?;
-        let result = opf.interpret(&solve_dc_opf(&opf, a.highs)?);
-        if result.status != OptStatus::Optimal {
-            return Err(format!("no optimal dispatch ({:?})", result.status));
-        }
-        let shed: f64 = result.shed.iter().sum();
-        if shed > 1e-6 {
-            println!("load shed: {shed:.3} MW — demand could not be served in full");
-        }
-        let binding: Vec<_> = result
-            .binding
-            .iter()
-            .map(|b| (b.branch, b.price.abs()))
-            .collect();
-        (result.objective, result.dispatch, None, result.lmp, binding)
-    } else {
-        let mut ac_options = AcOpfOptions {
-            enforce_limits: !a.no_limits,
-            ..Default::default()
-        };
-        if let Some(n) = a.max_iter {
-            ac_options.nlp.max_iterations = n;
-        }
-        let opf = AcOpf::build(case.ac.clone(), ac_options).map_err(|e| e.to_string())?;
-        let result = opf.solve().map_err(|e| e.to_string())?;
-        if result.status != OptStatus::Optimal {
-            return Err(format!(
-                "no optimal dispatch ({:?}), largest constraint violation {:.3e} pu. Demand may \
-                 not be servable within the limits: --dc shows how much is not, and --no-limits \
-                 whether the ratings are why",
-                result.status, result.violation
-            ));
-        }
-        let binding: Vec<_> = result
-            .ratings
-            .iter()
-            .filter(|r| r.loading > 1.0 - 1e-4)
-            .map(|r| (r.branch, r.price))
-            .collect();
-        (
-            result.objective,
-            result.p_gen,
-            Some(result.q_gen),
-            result.lmp_p,
-            binding,
-        )
-    };
-
-    println!("total cost: {objective:.2} {currency}/h");
-    println!(
-        "the schedule's dispatch costs {:.2} {currency}/h",
-        case.scheduled_cost()
-    );
-    println!("\ndispatch (MW; scheduled; MVAr):");
-    for (k, mrid) in case.generator_ids.iter().enumerate() {
-        let q = q
-            .as_ref()
-            .map_or(String::new(), |q| format!(" {:>10.3}", q[k]));
-        println!(
-            "  {:<24} {:>10.3} {:>10.3}{q}",
-            name(mrid),
-            p[k],
-            case.scheduled[k].0
-        );
-    }
-    let extreme = |worst: fn(&f64, &f64) -> std::cmp::Ordering| {
-        prices
-            .iter()
-            .enumerate()
-            .max_by(|a, b| worst(a.1, b.1))
-            .map(|(i, price)| (name(&case.bus_ids[i]), *price))
-            .unwrap_or_default()
-    };
-    let (dear, cheap) = (extreme(f64::total_cmp), extreme(|a, b| b.total_cmp(a)));
-    println!(
-        "\nlocational marginal price ({currency}/MWh): {:.4} at {} to {:.4} at {}",
-        cheap.1, cheap.0, dear.1, dear.0
-    );
-    if binding.is_empty() {
-        println!("\nno binding branch limits");
-    } else {
-        println!("\nbinding branch limits:");
-        for (branch, price) in binding {
-            println!(
-                "  {}: worth {price:.4} {currency}/h per MVA to relieve",
-                name(&case.branch_ids[branch])
-            );
-        }
-    }
-    Ok(())
-}
-
-/// AC optimal power flow.
-///
-/// Prints the same things the DC form does plus what only AC has: voltage
-/// magnitudes, reactive dispatch, and the reactive price. The reported
-/// constraint violation is not decoration — on a nonconvex problem an
-/// objective at an infeasible point is not an answer, so the two belong
-/// together.
-#[cfg(feature = "opf")]
-fn run_ac_opf(a: &args::OpfArgs) -> Result<(), String> {
-    let path = a.network.as_str();
-    use gridoxide::opf::OptStatus;
-    use gridoxide::opf::ac::AcOpfOptions;
-    use gridoxide::opf::from_model;
-    use gridoxide::opf::model::OpfData;
-
-    let mut options = AcOpfOptions {
-        enforce_limits: !a.no_limits,
-        ..AcOpfOptions::default()
-    };
-    if let Some(n) = a.max_iter {
-        options.nlp.max_iterations = n;
-    }
-
-    let model = if is_matpower(path) {
-        if a.data.is_some() {
-            return Err(format!(
-                "--data is a PGM document's companion; {path} states its own costs and limits"
-            ));
-        }
-        matpower_model(path)?
-    } else {
-        let data_path = match &a.data {
-            Some(p) => PathBuf::from(p),
-            None => PathBuf::from(path).with_extension("opf.json"),
-        };
-        let network_text = fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?;
-        let data_text = fs::read_to_string(&data_path).map_err(|e| {
-            format!(
-                "reading {}: {e} — pass --data if the companion OPF document is elsewhere",
-                data_path.display()
-            )
-        })?;
-        let input: PgmInput =
-            serde_json::from_str(&network_text).map_err(|e| format!("parsing {path}: {e}"))?;
-        let data = OpfData::from_json(&data_text)
-            .map_err(|e| format!("parsing {}: {e}", data_path.display()))?;
-        gridoxide::pgm::opf::to_model(&input, &data, 50.0).map_err(|e| format!("{path}: {e}"))?
-    };
-    // Before the solve: they say why a case without usable costs is refused.
-    for note in &model.notes {
-        println!("note: {note}");
-    }
-    let result = from_model::solve(&model, options).map_err(|e| format!("{path}: {e}"))?;
-    for note in &result.notes {
-        println!("note: {note}");
-    }
-
-    if result.status != OptStatus::Optimal {
-        return Err(format!(
-            "no optimal dispatch ({:?}), largest constraint violation {:.3e} pu. AC-OPF is \
-             nonconvex, so this means the method could not find a first-order point from \
-             its starting guess — not that none exists",
-            result.status, result.violation
-        ));
-    }
-
-    // The ids of a MATPOWER case have their kind in them, those of a PGM document are numbers.
-    let called = |kind: &str, id: &str| match id.starts_with(kind) {
-        true => id.to_string(),
-        false => format!("{kind} {id}"),
-    };
-    let demand: f64 = (model.loads.iter().filter(|(_, l)| l.in_service))
-        .map(|(_, l)| l.p.total())
-        .sum();
-    println!(
-        "{} bus(es), {} generator(s), {demand:.1} MW of demand",
-        result.voltages.len(),
-        result.generators.len(),
-    );
-    println!("total cost: {:.2} $/h", result.cost);
-    println!(
-        "converged in {} iterations, largest constraint violation {:.2e} pu",
-        result.iterations, result.violation
-    );
-    // Said plainly, because it is the difference between this and the DC form.
-    println!("this is a local optimum — AC-OPF is nonconvex and no solver certifies more");
-
-    println!("\ndispatch (MW, MVAr):");
-    for (id, output) in result.generators.iter() {
-        println!("  {id:<14} P {:>10.3}   Q {:>10.3}", output.p, output.q);
-    }
-
-    println!("\nvoltage magnitudes (pu):");
-    let by_voltage = |a: &(&str, _), b: &(&str, _)| f64::total_cmp(&a.1, &b.1);
-    let voltages = || result.voltages.iter().map(|(id, v)| (id, v.pu));
-    if let (Some((low, lo)), Some((high, hi))) =
-        (voltages().min_by(by_voltage), voltages().max_by(by_voltage))
-    {
-        println!("  lowest  {}: {lo:.4}", called("bus", low));
-        println!("  highest {}: {hi:.4}", called("bus", high));
-    }
-
-    println!("\nlocational marginal price ($/MWh):");
-    let prices = || result.prices.iter().map(|(_, price)| price.p);
-    let min = prices().fold(f64::INFINITY, f64::min);
-    let max = prices().fold(f64::NEG_INFINITY, f64::max);
-    if (max - min).abs() < 1e-6 {
-        println!("  uniform at {min:.4} — nothing is congested");
-    } else {
-        for (id, price) in result.prices.iter() {
-            println!("  {:<10} {:>10.4}", called("bus", id), price.p);
-        }
-        println!("  spread: {:.4} (the congestion)", max - min);
-    }
-
-    let rated = (model.lines.iter().zip(result.lines.iter()))
-        .map(|((id, l), (_, flow))| (id, l.rating_mva, flow))
-        .chain(
-            (model.transformers.iter().zip(result.transformers.iter()))
-                .map(|((id, t), (_, flow))| (id, t.rating_mva, flow)),
-        );
-    let mut loaded: Vec<(&str, f64, f64)> = rated
-        .filter_map(|(id, rating, flow)| {
-            let apparent = flow.iter().map(|end| end.p.hypot(end.q));
-            Some((id, apparent.fold(0.0, f64::max), rating?))
-        })
-        .filter(|(_, apparent, rating)| *apparent > 0.99 * rating)
-        .collect();
-    loaded.sort_by(|a, b| (b.1 / b.2).total_cmp(&(a.1 / a.2)));
-    if loaded.is_empty() {
-        println!("\nno branch above 99% of its rating");
-    } else {
-        println!("\nbranches at or near their rating:");
-        for (id, apparent, rating) in loaded {
-            println!(
-                "  {}: |S| {apparent:>10.3} of {rating:>9.3} MVA ({:.1}%)",
-                called("branch", id),
-                apparent / rating * 100.0
-            );
-        }
-    }
-
-    Ok(())
 }
 
 #[cfg(all(feature = "opf", feature = "matpower"))]

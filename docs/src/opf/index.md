@@ -256,29 +256,30 @@ gridox opf network.json --dc
 ```
 
 `--dc` because `gridox opf` solves the AC problem by default, as `solve` does. Costs and limits come from a companion document defaulting to `<network>.opf.json` — the pair
-`gridoxide-matpower` writes when converting a MATPOWER case. On `case5_pjm`:
+`gridoxide-matpower` writes when converting a MATPOWER case. A MATPOWER case itself, or a
+[CGMES model](#cgmes-models), is solved the same way. On `case5_pjm`:
 
 ```
 5 bus(es), 5 generator(s), 1000.0 MW of demand
 total cost: 17479.90 $/h
 
-dispatch (MW):
-  generator    0:     40.000 (at max)
-  generator    1:    170.000 (at max)
-  generator    2:    323.495
-  generator    3:      0.000 (at min)
-  generator    4:    466.505
+dispatch (MW; scheduled):
+  generator 0                  40.000      0.000 (at max)
+  generator 1                 170.000      0.000 (at max)
+  generator 2                 323.495      0.000
+  generator 3                   0.000      0.000 (at min)
+  generator 4                 466.505      0.000
 
 locational marginal price ($/MWh):
-  bus    0:    16.9774
-  bus    1:    26.3845
-  bus    2:    30.0000
-  bus    3:    39.9427
-  bus    4:    10.0000
-  spread: 29.9427 (the congestion)
+  bus 1                       16.9774
+  bus 2                       26.3845
+  bus 3                       30.0000
+  bus 4                       39.9427
+  bus 5                       10.0000
+  spread: 29.9427, from 10.0000 at bus 5 to 39.9427 at bus 4
 
 binding branch limits:
-  branch    5: flow   -240.000 of   240.000 MW, worth   62.3220 $/MWh to relieve
+  branch 10000016: flow -240.000 MW, worth 62.3220 $/h per MVA to relieve
 ```
 
 Every number that makes this an OPF rather than a power flow is in the bottom two blocks: the
@@ -295,17 +296,19 @@ use gridoxide::linear::DcApproximation;
 use gridoxide::opf::dc::{DcOpf, DcOpfOptions};
 use gridoxide::opf::ipm::IpmSolver;
 use gridoxide::opf::Solver;
-use gridoxide::pgm::opf::dc_opf_network_from_pgm;
+use gridoxide::opf::from_model::dc_problem;
 
-let network = dc_opf_network_from_pgm(input, &data, 50.0, DcApproximation::IgnoreG)?;
-let opf = DcOpf::build(network, DcOpfOptions::default())?;
+let model = gridoxide::pgm::opf::to_model(&input, &data, 50.0)?;
+let problem = dc_problem(&model, DcApproximation::IgnoreG)?;
+let opf = DcOpf::build(problem.network, DcOpfOptions::default())?;
 
 let mut solver = IpmSolver::new();
-let result = opf.interpret(&solver.solve(opf.problem())?);
+let solution = opf.interpret(&solver.solve(opf.problem())?);
+let result = problem.back.read_dc(&model, &solution);
 
-println!("{:.2} $/h", result.objective);
+println!("{:.2} $/h", result.cost);
 for b in &result.binding {
-    println!("branch {} at {:.1} MW, worth {:.2} $/MWh", b.branch, b.flow, b.price);
+    println!("{} at {:.1} MW, worth {:.2} $/h per MW", b.id, b.flow, b.price);
 }
 ```
 
@@ -548,22 +551,23 @@ gridox opf model/                                  # the file in model/ that has
 gridox opf model/ --gridox winter.gridox.json      # AC; --dc for the DC problem
 ```
 
-`cgmes::opf::cgmes_to_opf` builds both problems on the power flow's own buses and branches:
+Both problems are built from the [model](../getting_started/model.md) of the profiles:
 
 | | From |
 |---|---|
 | Dispatched | Machines and external injections in service with a cost |
-| Active power | `GeneratingUnit.min/maxOperatingP`; an injection's `minP`/`maxP` |
+| Active power | `GeneratingUnit.min/maxOperatingP`; an injection's `minP`/`maxP`. A cost without them is refused |
 | Reactive power | `minQ`/`maxQ`, else the widest the `ReactiveCapabilityCurve` gives, else unlimited |
 | Voltage | `VoltageLimit`s, else the `VoltageLevel`'s limits, else 0.9 to 1.1 p.u. |
-| Branches | Permanent `CurrentLimit`s, each end by its own, held as currents |
+| Branches | Permanent `CurrentLimit`s, each end by its own, held as currents. In the DC problem, the lower one at nominal voltage |
 
-Everything else stays at its SSH value: loads, shunts, taps, phase shifters, HVDC, and any machine
-without a cost. A held machine that regulates voltage still has its Q to give, as in a power flow.
+Everything else stays at its SSH value: loads, shunts, taps, phase shifters, the power of HVDC
+converters, and any machine without a cost. A held machine or compensator that regulates voltage
+still has its Q to give, as in a power flow.
 The voltage targets are not held, since the voltages are part of the answer. Only the largest
 island is optimized.
 
-What was held, assumed or left out is in the report, and the command prints it. A file that prices
+The command prints what was held, assumed or left out. A file that prices
 nothing in the model is refused: with every cost zero, any dispatch is optimal.
 
 `--mva-ratings` holds a current limit as the MVA it carries at nominal voltage instead. That is

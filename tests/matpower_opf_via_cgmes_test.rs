@@ -136,7 +136,11 @@ fn direct_dc(ac: &AcOpfNetwork, use_transformer_ratio: bool) -> DcOpfNetwork {
         loads: p
             .into_iter()
             .enumerate()
-            .map(|(bus, p)| DcLoad { bus, p })
+            .map(|(bus, p)| DcLoad {
+                bus,
+                p,
+                sheddable: true,
+            })
             .collect(),
         angle_limits: ac.angle_limits.clone(),
         base_mva: ac.base_mva,
@@ -582,6 +586,19 @@ fn a_model_read_from_the_converted_case_has_its_optimum() {
         assert_eq!(here.status, OptStatus::Optimal, "{name}");
         let apart = gap(here.cost, there.objective);
         assert!(apart.abs() < 1e-7, "{name}: {apart:.1e} from the reader");
+        let there = dc(opf(&ds, &file, RatedQuantity::Current).dc);
+        let here = dc(from_model::dc_problem(&model, DcApproximation::IgnoreG)
+            .unwrap()
+            .network);
+        let expected = match there.status {
+            OptStatus::Optimal => there.objective,
+            _ => f64::INFINITY,
+        };
+        let apart = dc_gap(&here, expected);
+        assert!(
+            apart.abs() < 1e-7,
+            "{name}: {apart:.1e} from the reader's DC"
+        );
 
         let mva = |node: &str, amps: Option<f64>| {
             Some(3f64.sqrt() * amps? * model.nodes.get(node).unwrap().kv / 1e3)

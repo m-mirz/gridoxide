@@ -44,7 +44,7 @@ fn stdout_of(out: &Output) -> String {
 fn the_companion_document_is_found_by_convention() {
     let text = stdout_of(&opf("pglib_opf_case5_pjm", &[]));
     assert!(text.contains("total cost:"), "{text}");
-    assert!(text.contains("dispatch (MW):"), "{text}");
+    assert!(text.contains("dispatch (MW; scheduled):"), "{text}");
     assert!(text.contains("locational marginal price"), "{text}");
 }
 

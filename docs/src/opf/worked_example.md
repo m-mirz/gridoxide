@@ -71,9 +71,9 @@ $ gridox opf docs/examples/two-bus-lmp.json --dc
 2 bus(es), 2 generator(s), 100.0 MW of demand
 total cost: 1000.00 $/h
 
-dispatch (MW):
-  generator    0:    100.000
-  generator    1:      0.000 (at min)
+dispatch (MW; scheduled):
+  generator 0                 100.000      0.000
+  generator 1                   0.000      0.000 (at min)
 
 locational marginal price ($/MWh):
   uniform at 10.0000 — nothing is congested
@@ -124,17 +124,17 @@ $ gridox opf docs/examples/two-bus-lmp.json --dc
 2 bus(es), 2 generator(s), 100.0 MW of demand
 total cost: 1800.00 $/h
 
-dispatch (MW):
-  generator    0:     60.000
-  generator    1:     40.000
+dispatch (MW; scheduled):
+  generator 0                  60.000      0.000
+  generator 1                  40.000      0.000
 
 locational marginal price ($/MWh):
-  bus    0:    10.0000
-  bus    1:    30.0000
-  spread: 20.0000 (the congestion)
+  bus 1                       10.0000
+  bus 2                       30.0000
+  spread: 20.0000, from 10.0000 at bus 1 to 30.0000 at bus 2
 
 binding branch limits:
-  branch    0: flow     60.000 of    60.000 MW, worth   20.0000 $/MWh to relieve
+  branch 10: flow 60.000 MW, worth 20.0000 $/h per MVA to relieve
 ```
 
 ### Congestion rent

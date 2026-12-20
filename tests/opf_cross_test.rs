@@ -65,9 +65,7 @@ fn dc_opf(name: &str, options: DcOpfOptions) -> DcOpf {
     let data =
         OpfData::from_json(&std::fs::read_to_string(dir.join(format!("{name}.opf.json"))).unwrap())
             .unwrap();
-    let network =
-        gridoxide::pgm::opf::dc_opf_network_from_pgm(input, &data, 50.0, DcApproximation::IgnoreG)
-            .unwrap();
+    let network = pglib::dc_network(&input, &data, DcApproximation::IgnoreG);
     DcOpf::build(network, options).unwrap()
 }
 
