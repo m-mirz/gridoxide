@@ -462,6 +462,8 @@ impl UnbalancedNetwork {
             areas: Table::default(),
             taps: Vec::new(),
             remote: Vec::new(),
+            islands: Vec::new(),
+            q_limited: Vec::new(),
             notes: [&*self.topology.notes, &*self.dc.notes].concat(),
         })
     }

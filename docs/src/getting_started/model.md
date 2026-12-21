@@ -224,7 +224,10 @@ A power flow's results are dicts by id: `v_pu`, `v_kv` and `angle` by node; `lin
 with `(p, q)` into the branch at each end; `generators` and `external_grids` with `(p, q)` fed in;
 `converters` with the `p` and `q` drawn from the AC node, `dc_kv`, `dc_current` and `loss`;
 `dc_voltages` to earth and the currents of `dc_lines`; `areas` with their export.
-`unsupplied` lists the nodes in service that have no connection to a source.
+`unsupplied` lists the nodes in service that have no connection to a source. Of a balanced power
+flow, `islands` has a dict for each part of the grid that nothing joins to the rest: its `nodes`, the `references` among them, the
+`mismatch` left and, where the imbalance was shared out, what its generators were moved by together.
+`q_limited` lists the nodes that stopped holding their voltage at a reactive limit.
 
 Generators and converters that hold one bus's voltage together share its reactive power in proportion to
 their ranges, and the first generator at the reference takes up the active power that balances the grid.

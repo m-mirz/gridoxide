@@ -524,6 +524,27 @@ fn what_is_cut_off_has_no_voltage() {
     );
 }
 
+/// Each part of the grid that nothing joins to the rest is an island, and one without a source has
+/// no reference and is not solved.
+#[test]
+fn what_is_cut_off_is_an_island_of_its_own() {
+    use gridoxide::powerflow::solver::IslandStatus;
+
+    let mut model = small();
+    model.lines.get_mut("l1").unwrap().in_service = false.into();
+    let islands = solved(&model).islands;
+    assert_eq!(islands.len(), 2, "{islands:?}");
+    let (fed, alone) = (&islands[0], &islands[1]);
+    assert_eq!(fed.status, IslandStatus::Converged);
+    assert_eq!(fed.nodes, ["hv", "mv", "spare"]);
+    // Behind the grid's impedance, which stands for its node.
+    assert_eq!(fed.references, ["hv"]);
+    assert!(fed.mismatch.unwrap() < 1e-6 && fed.shared.is_none());
+    assert_eq!(alone.status, IslandStatus::NoReferenceBus);
+    assert_eq!(alone.nodes, ["far"]);
+    assert!(alone.references.is_empty() && alone.mismatch.is_none());
+}
+
 #[test]
 fn what_is_missing_is_named() {
     let mut model = small();
@@ -731,6 +752,10 @@ fn a_generator_past_its_reactive_limit_is_noted() {
             ..options()
         })
         .unwrap();
+    assert_eq!(
+        held.q_limited,
+        [model.generators.get(&id).unwrap().node.clone()]
+    );
     let held = past(&held.notes);
     assert!(held.len() == 1 && held[0].contains("\"gen 1\""), "{held:?}");
 }
@@ -1744,6 +1769,9 @@ fn a_shared_slack_is_in_the_generators_output() {
     assert!(moved("g1", 40.0) > 5.0);
     assert!((moved("g0", 100.0) - moved("g1", 40.0)).abs() < 1e-3);
     balances(&model, &result);
+    let all = moved("g0", 100.0) + moved("g1", 40.0) + moved("g2", 30.0);
+    let shared = result.islands[0].shared.unwrap();
+    assert!((shared - all).abs() < 1e-6, "{shared} {all}");
 }
 
 #[test]
