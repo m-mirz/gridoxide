@@ -14,15 +14,19 @@ use pyo3::types::{
 };
 use serde_json::Value;
 
-use super::compiled::CompiledModel;
+use super::arrays::PyArrays;
+use super::batch::{self, PyPowerFlows};
+use super::dc_power_flow::PyDcPowerFlow;
 use super::estimation::{self, PyObservability, PyStateEstimation};
 use super::security::{self, PySecurityAnalysis};
 use crate::model::{
     Fault, Flow, IecNetwork, Model, ModelError, PowerFlow, ShortCircuit, ShortCircuitMethod,
     ShortCircuitOptions, StateEstimation, Table, TapResult, Voltage,
 };
+use crate::model::{ImbalanceSharing, RemoteVoltage};
 use crate::powerflow::PowerFlowOptions;
-use crate::powerflow::outerloop::ControllerOutcome;
+use crate::powerflow::outerloop::{ControllerOutcome, RemoteOutcome};
+use crate::powerflow::{PowerFlowInit, PowerFlowMethod};
 use crate::shortcircuit::{FaultType, VoltageScaling};
 
 type Shared = Arc<Mutex<Model>>;
@@ -408,6 +412,16 @@ impl From<Model> for PyModel {
     }
 }
 
+impl PyModel {
+    /// Runs `f` on the model under its lock, its error as Python's.
+    pub(super) fn with_model<R>(
+        &self,
+        f: impl FnOnce(&Model) -> Result<R, ModelError>,
+    ) -> PyResult<R> {
+        f(&lock(&self.model)).map_err(analysis_error)
+    }
+}
+
 #[pymethods]
 impl PyModel {
     /// A model without equipment. `base_mva` is the base of its per-unit values.
@@ -580,8 +594,20 @@ impl PyModel {
     ///
     /// `control_areas=True` moves the generators until each area has the `export` it is to, but for
     /// the one with the angle reference. The result's `generators` have what that took.
+    ///
+    /// `sharing` is who takes up what the schedule lacks: `"reference"`, what is at the angle
+    /// reference; `"capability"`, the generators in service that participate, by their `p_max`; or
+    /// `"equal"`, the nodes where a generator holds a voltage, each alike.
+    ///
+    /// `method` is `"newton_raphson"`, or `"linear_impedance"`, with every load and generator a
+    /// constant admittance: one linear solve, a start rather than a solution. `init` is where
+    /// Newton's method starts: `"linear_impedance"` from that solve, `"flat"` from 1 per unit and
+    /// the set-points, or `"dc"` from the angles of a DC power flow.
+    ///
+    /// A generator or converter that holds the voltage of another node always does; the result's
+    /// `remote` says what each reached.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (three_phase=false, *, enforce_q_limits=None, control_taps=false, control_areas=false, tol=None, max_iter=None))]
+    #[pyo3(signature = (three_phase=false, *, enforce_q_limits=None, control_taps=false, control_areas=false, sharing="reference", method="newton_raphson", init="linear_impedance", tol=None, max_iter=None))]
     fn power_flow(
         &self,
         py: Python<'_>,
@@ -589,6 +615,9 @@ impl PyModel {
         enforce_q_limits: Option<bool>,
         control_taps: bool,
         control_areas: bool,
+        sharing: &str,
+        method: &str,
+        init: &str,
         tol: Option<f64>,
         max_iter: Option<usize>,
     ) -> PyResult<PyPowerFlow> {
@@ -596,18 +625,52 @@ impl PyModel {
             if enforce_q_limits.is_some()
                 || control_taps
                 || control_areas
+                || sharing != "reference"
+                || method != "newton_raphson"
+                || init != "linear_impedance"
                 || tol.is_some()
                 || max_iter.is_some()
             {
                 return Err(PyValueError::new_err(
-                    "enforce_q_limits, control_taps, control_areas, tol and max_iter are for a \
-                     balanced power flow",
+                    "enforce_q_limits, control_taps, control_areas, sharing, method, init, tol \
+                     and max_iter are for a balanced power flow",
                 ));
             }
             let result = py.detach(|| lock(&self.model).power_flow_3ph());
             return PyPowerFlow::new(py, &self.model, result.map_err(analysis_error)?);
         }
-        let mut options = PowerFlowOptions::default();
+        let method = match method {
+            "newton_raphson" => PowerFlowMethod::NewtonRaphson,
+            "linear_impedance" => PowerFlowMethod::LinearImpedance,
+            "dc" => {
+                return Err(PyValueError::new_err(
+                    "the DC power flow is Model.dc_power_flow()",
+                ));
+            }
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown method '{other}', expected 'newton_raphson' or 'linear_impedance'"
+                )));
+            }
+        };
+        let init = match init {
+            "flat" => PowerFlowInit::Flat,
+            "linear_impedance" => PowerFlowInit::LinearImpedance,
+            "dc" => PowerFlowInit::Dc,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown init '{other}', expected 'flat', 'linear_impedance' or 'dc'"
+                )));
+            }
+        };
+        let sharing: ImbalanceSharing = sharing.parse().map_err(PyValueError::new_err)?;
+        let mut options = PowerFlowOptions {
+            method,
+            init,
+            distribute_slack: (lock(&self.model).slack_distribution(sharing))
+                .map_err(analysis_error)?,
+            ..Default::default()
+        };
         options.enforce_q_limits = enforce_q_limits.unwrap_or(options.enforce_q_limits);
         options.control_taps = control_taps;
         if control_areas {
@@ -627,37 +690,116 @@ impl PyModel {
         PyPowerFlow::new(py, &self.model, result.map_err(analysis_error)?)
     }
 
-    /// The model as the solvers take it, for many runs on one grid: see `CompiledModel`.
+    /// Solves the power flow with each change of `scenarios`, in parallel: Newton's method alone,
+    /// without reactive limits, tap changers or other outer loops. Each starts from the model as it
+    /// is.
     ///
-    /// `backend` factorizes Newton's matrix: `"klu_native"`, `"scalar"`, `"block"`, or `"klu"` where
-    /// the build has it.
+    /// A scenario is a dict of what it changes: `"loads"`, load id to `(p, q)` in MW and MVAr;
+    /// `"generators"`, generator id to `p` in MW; and `"out"`, the ids of branches out of service,
+    /// named as `ModelDcPowerFlow.branches` names them. `{}` is the model as it is.
     ///
-    /// `retain` is the ids of switches that stay branches instead of making their two nodes one bus,
-    /// so that each has a flow and can be opened and closed: `retain=m.switches` for all. Each adds
-    /// up to one bus.
+    /// `start` is where each starts: `"linear"`, a linear solve of its own, or `"base"`, the model's
+    /// power flow, solved first, for changes around one operating point. `threads` is by default one
+    /// per core; the model keeps the workers, with the factorization's pattern each worked out, for
+    /// the next call with as many. `backend` is how the Newton step is solved: `"klu_native"`,
+    /// `"scalar"`, `"block"` or, built with the `klu` feature, `"klu"`.
     ///
-    /// `dc_approximation` is the susceptance DC solves and sensitivity factors take for a branch:
-    /// `"ignore_r"` for 1/x, or `"ignore_g"` for x/(r²+x²).
-    #[pyo3(signature = (*, backend="klu_native", retain=None, dc_approximation="ignore_r"))]
-    fn compile(
+    /// Raises `ValueError` for an id the model does not have, and for a load or generator whose
+    /// power follows the voltage.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (scenarios, *, threads=None, start="linear", tol=None, max_iter=None, backend=None))]
+    fn power_flows(
         &self,
-        backend: &str,
-        retain: Option<&Bound<'_, PyAny>>,
-        dc_approximation: &str,
-    ) -> PyResult<CompiledModel> {
-        let retain: Vec<String> = match retain {
-            None => Vec::new(),
-            Some(ids) if ids.is_instance_of::<PyString>() => {
-                return Err(PyValueError::new_err(
-                    "retain takes several ids: retain=[\"...\"] for one",
-                ));
-            }
-            Some(ids) => ids
-                .try_iter()?
-                .map(|id| id?.extract())
-                .collect::<PyResult<_>>()?,
+        py: Python<'_>,
+        scenarios: &Bound<'_, PyAny>,
+        threads: Option<usize>,
+        start: &str,
+        tol: Option<f64>,
+        max_iter: Option<usize>,
+        backend: Option<&str>,
+    ) -> PyResult<PyPowerFlows> {
+        let changes = batch::changes(scenarios)?;
+        let mut options = crate::model::BatchOptions {
+            threads,
+            ..Default::default()
         };
-        CompiledModel::new(&lock(&self.model), backend, &retain, dc_approximation)
+        options.start = match start {
+            "linear" => crate::model::Start::Linear,
+            "base" => crate::model::Start::Base,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown start '{other}', expected 'linear' or 'base'"
+                )));
+            }
+        };
+        options.tol = tol.unwrap_or(options.tol);
+        options.max_iter = max_iter.unwrap_or(options.max_iter);
+        if let Some(backend) = backend {
+            options.backend = super::parse_backend(backend)?;
+        }
+        let found = py.detach(|| lock(&self.model).power_flows(&changes, options));
+        PyPowerFlows::new(py, found.map_err(analysis_error)?)
+    }
+
+    /// The network as the solvers take it, as plain arrays by bus: see `ModelArrays`.
+    fn arrays(&self) -> PyResult<PyArrays> {
+        self.with_model(PyArrays::new)
+    }
+
+    /// Solves the DC power flow: the angles alone, every voltage at 1 per unit and no losses, and a
+    /// shunt's conductance a load at nominal voltage, as MATPOWER's `rundcpf` has it. The result
+    /// keeps the factorization, for the sensitivity factors and outages: see `ModelDcPowerFlow`.
+    ///
+    /// `approximation` is the susceptance of a branch: `"ignore_r"` for 1/x, or `"ignore_g"` for
+    /// x/(r²+x²).
+    ///
+    /// Raises `ValueError` where the susceptance matrix is singular.
+    #[pyo3(signature = (*, approximation="ignore_r"))]
+    fn dc_power_flow(&self, py: Python<'_>, approximation: &str) -> PyResult<PyDcPowerFlow> {
+        let options = crate::powerflow::linear::DcOptions {
+            approximation: super::parse_dc_approximation(approximation, "approximation")?,
+            ..Default::default()
+        };
+        let found = py.detach(|| lock(&self.model).dc_power_flow(options));
+        Ok(PyDcPowerFlow::new(found.map_err(analysis_error)?))
+    }
+
+    /// The reactive power it takes to hold `node` at each voltage from `v_max` down to `v_min`, by
+    /// `step`, all per unit of its nominal voltage: its Q-V curve, and the margin at the nose.
+    ///
+    /// What holds the node is a condenser without limits; everything else keeps its reactive limits
+    /// if `enforce_q_limits`. `refine` finds the nose from a parabola through the points around
+    /// the lowest. `tol` (per unit) and `max_iter` are each point's power flow's.
+    ///
+    /// Raises `ValueError` for a node that holds the angle reference, is out of service or has no
+    /// supply, and for an empty range.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (node, *, v_max=1.10, v_min=0.40, step=0.01, refine=true, enforce_q_limits=false, tol=None, max_iter=None))]
+    fn qv_curve(
+        &self,
+        py: Python<'_>,
+        node: &str,
+        v_max: f64,
+        v_min: f64,
+        step: f64,
+        refine: bool,
+        enforce_q_limits: bool,
+        tol: Option<f64>,
+        max_iter: Option<usize>,
+    ) -> PyResult<PyQvCurve> {
+        let mut options = crate::model::QvOptions {
+            v_max,
+            v_min,
+            step,
+            refine,
+            ..Default::default()
+        };
+        let pf = &mut options.power_flow;
+        pf.enforce_q_limits = enforce_q_limits;
+        pf.tol = tol.unwrap_or(pf.tol);
+        pf.max_iter = max_iter.unwrap_or(pf.max_iter);
+        let curve = py.detach(|| lock(&self.model).qv_curve(node, options));
+        PyQvCurve::new(py, curve.map_err(analysis_error)?)
     }
 
     /// Finds the cheapest dispatch of the generators within the limits of the model. Every generator
@@ -1031,6 +1173,24 @@ fn tap(py: Python<'_>, t: &TapResult) -> PyResult<Py<PyDict>> {
     Ok(dict.unbind())
 }
 
+fn remote(py: Python<'_>, r: &RemoteVoltage) -> PyResult<Py<PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("machine", &r.machine)?;
+    dict.set_item("node", &r.node)?;
+    dict.set_item("target", r.target)?;
+    dict.set_item("reached", r.reached)?;
+    dict.set_item("setpoint", r.setpoint)?;
+    dict.set_item("moves", r.moves)?;
+    let outcome = match r.outcome {
+        RemoteOutcome::Held => "held",
+        RemoteOutcome::Insensitive => "insensitive",
+        RemoteOutcome::Unfinished => "unfinished",
+        RemoteOutcome::AtReactiveLimit => "at_reactive_limit",
+    };
+    dict.set_item("outcome", outcome)?;
+    Ok(dict.unbind())
+}
+
 fn voltage_scaling(name: &str) -> PyResult<VoltageScaling> {
     match name {
         "max" => Ok(VoltageScaling::Maximum),
@@ -1202,6 +1362,12 @@ pub struct PyPowerFlow {
     /// `"closest"` where no position comes closer, `"insensitive"` where it has no influence on
     /// what it is to hold, `"hunting"` or `"unfinished"`.
     taps: Vec<Py<PyDict>>,
+    /// A dict for each generator or converter that holds the voltage of another node: its
+    /// `machine`, the `node` it holds, the `target` and what it `reached` there, kV, the
+    /// `setpoint` it holds at its own node for it, kV, how often it `moves`, and the `outcome`:
+    /// `"held"`, `"insensitive"` where it barely moves that voltage, `"unfinished"`, or
+    /// `"at_reactive_limit"`.
+    remote: Vec<Py<PyDict>>,
     /// What was decided for the model where it left something open.
     notes: Vec<String>,
 }
@@ -1244,8 +1410,80 @@ impl PyPowerFlow {
             dc_lines: by_id(py, &r.dc_lines, |py, v| v.to_py(py))?,
             areas: by_id(py, &r.areas, |py, v| v.to_py(py))?,
             taps: r.taps.iter().map(|t| tap(py, t)).collect::<PyResult<_>>()?,
+            remote: (r.remote.iter())
+                .map(|r| remote(py, r))
+                .collect::<PyResult<_>>()?,
             notes: r.notes,
         })
+    }
+}
+
+/// The Q-V curve of a node: what `Model.qv_curve` found.
+#[pyclass(frozen, get_all, module = "gridoxide", name = "ModelQvCurve")]
+pub struct PyQvCurve {
+    node: String,
+    /// `"nose_found"`, `"nose_not_reached"` where the curve still falls at `v_min`, so that the
+    /// nose's margin is a lower bound, or `"failed"` where too few points converged.
+    status: &'static str,
+    /// The voltages held that converged, per unit of the node's nominal one, from the highest down.
+    voltage: Vec<f64>,
+    /// At each, the reactive power fed in at the node to hold it, MVAr. Negative is drawn.
+    q: Vec<f64>,
+    /// At each, Newton's iterations.
+    iterations: Vec<usize>,
+    /// The bottom of the curve as a dict: `voltage`, `q`, `margin` (`-q`, MVAr: larger is
+    /// stronger) and `refined`, whether it is from the parabola. `None` if the curve failed.
+    nose: Option<Py<PyDict>>,
+    /// The voltages held whose power flow did not converge.
+    failed: Vec<f64>,
+    /// The node's voltage without anything added, per unit; NaN if that power flow did not
+    /// converge.
+    base_voltage: f64,
+    /// Whether a generator holds the node's voltage already: then `q` includes what it fed in.
+    already_controlled: bool,
+}
+
+impl PyQvCurve {
+    fn new(py: Python<'_>, c: crate::model::QvCurve) -> PyResult<Self> {
+        use crate::model::QvStatus;
+        let nose = match c.nose {
+            Some(n) => {
+                let dict = PyDict::new(py);
+                dict.set_item("voltage", n.voltage)?;
+                dict.set_item("q", n.q)?;
+                dict.set_item("margin", n.margin)?;
+                dict.set_item("refined", n.refined)?;
+                Some(dict.unbind())
+            }
+            None => None,
+        };
+        Ok(Self {
+            node: c.node,
+            status: match c.status {
+                QvStatus::NoseFound => "nose_found",
+                QvStatus::NoseNotReached => "nose_not_reached",
+                QvStatus::Failed => "failed",
+            },
+            voltage: c.points.iter().map(|p| p.voltage).collect(),
+            q: c.points.iter().map(|p| p.q).collect(),
+            iterations: c.points.iter().map(|p| p.iterations).collect(),
+            nose,
+            failed: c.failed,
+            base_voltage: c.base_voltage,
+            already_controlled: c.already_controlled,
+        })
+    }
+}
+
+#[pymethods]
+impl PyQvCurve {
+    fn __repr__(&self) -> String {
+        format!(
+            "ModelQvCurve(node={:?}, status={:?}, points={})",
+            self.node,
+            self.status,
+            self.voltage.len()
+        )
     }
 }
 

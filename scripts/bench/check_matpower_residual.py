@@ -113,11 +113,16 @@ def gridoxide_solution(json_path, backend="klu_native"):
     import gridoxide
 
     grid = gridoxide.Model.load(json_path)
-    model = grid.compile(backend=backend)
-    model.solve()
-    vm, va = model.voltage_mag(), model.voltage_ang()
-    bus = {int(node): model.bus_of(node) for node in grid.nodes}
-    return {n: vm[b] for n, b in bus.items()}, {n: va[b] for n, b in bus.items()}
+    # A batch of one, no change: Newton's method on the chosen backend. A node without supply
+    # has no voltage.
+    found = grid.power_flows([{}], threads=1, backend=backend)
+    if found.status != ["converged"]:
+        raise RuntimeError(f"the power flow ended {found.status[0]}")
+    vm = {int(node): 0.0 for node in grid.nodes}
+    va = dict(vm)
+    for node, v, a in zip(found.nodes, memoryview(found.v_pu), memoryview(found.angle)):
+        vm[int(node)], va[int(node)] = v, np.deg2rad(a)
+    return vm, va
 
 
 def residual(ids, ybus, s_spec, bus_type, vm, va, base_mva):

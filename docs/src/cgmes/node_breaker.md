@@ -42,7 +42,7 @@ let branch = network.switch_branch[k];
 network.set_switch(k, true); // open, in this network only
 ```
 
-From Python it is [`compile(retain=...)`](../getting_started/python.md#switches).
+Python merges every closed switch: to open one there, set the switch's `open` and solve again.
 
 The cost is bus count, and it is not small:
 

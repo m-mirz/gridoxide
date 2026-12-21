@@ -461,6 +461,7 @@ impl UnbalancedNetwork {
             dc_lines: self.dc.currents(model),
             areas: Table::default(),
             taps: Vec::new(),
+            remote: Vec::new(),
             notes: [&*self.topology.notes, &*self.dc.notes].concat(),
         })
     }

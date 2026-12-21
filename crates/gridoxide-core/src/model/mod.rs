@@ -30,13 +30,16 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub mod balanced;
+mod batch;
 pub mod cost;
 mod dc;
+mod dc_power_flow;
 pub mod dynamics;
 mod equipment;
 mod estimation;
 mod iec;
 mod measurement;
+mod qv;
 mod result;
 mod reuse;
 mod security;
@@ -46,7 +49,9 @@ mod topology;
 pub mod unbalanced;
 
 pub use balanced::{BalancedNetwork, Solved};
+pub use batch::{BatchInput, BatchOptions, Change, PowerFlows, Start};
 pub use dc::{DcGrid, DcPoint};
+pub use dc_power_flow::{DcContingencies, DcPowerFlow};
 pub use equipment::{
     Area, Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Infeed,
     InfeedLevel, Line, Load, Node, Power, Shunt, Switch, TapChanger, TapControl, TapStep,
@@ -58,7 +63,8 @@ pub use estimation::{
 };
 pub use iec::{Correction, Decision, IecNetwork};
 pub use measurement::{MeasuredAt, Measurement, Reading};
-pub use result::{ConverterFlow, Flow, PowerFlow, TapResult, Voltage};
+pub use qv::{QvCurve, QvNose, QvOptions, QvPoint, QvStatus};
+pub use result::{ConverterFlow, Flow, PowerFlow, RemoteVoltage, TapResult, Voltage};
 pub use security::{
     BranchEnd, Contingency, Curative, EndFlow, ImbalanceSharing, Limit, PastLimit,
     SecurityAnalysis, SecurityOptions, Violation, Worst,
@@ -169,6 +175,10 @@ struct Kept {
     network: Mutex<Option<(Revision, Arc<BalancedNetwork>)>>,
     /// Taken out while a power flow uses it: another one at the same time starts without.
     reuse: Mutex<Reuse>,
+    /// The workers of [`Model::power_flows`], each with the factorization's pattern it worked out.
+    batch: Mutex<batch::KeptBatch>,
+    /// What a batch takes of the network, for the next batch of the network as it is.
+    input: Mutex<batch::KeptInput>,
 }
 
 /// What is kept is replaced as a whole, so a panic elsewhere leaves it usable.
@@ -188,6 +198,9 @@ impl Clone for Kept {
         Kept {
             network: Mutex::new(lock(&self.network).clone()),
             reuse: Mutex::default(),
+            batch: Mutex::default(),
+            // Of the network, which the copy keeps too.
+            input: Mutex::new(lock(&self.input).clone()),
         }
     }
 }

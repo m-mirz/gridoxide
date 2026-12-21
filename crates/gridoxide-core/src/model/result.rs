@@ -1,7 +1,7 @@
 //! A power flow's result by the ids of the model.
 
 use super::Table;
-use crate::powerflow::outerloop::ControllerOutcome;
+use crate::powerflow::outerloop::{ControllerOutcome, RemoteOutcome};
 
 /// `T` is `f64` for a balanced result and `[f64; 3]` for phases a, b and c.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -46,6 +46,23 @@ pub struct TapResult {
     pub outcome: ControllerOutcome,
 }
 
+/// What a generator or converter that holds the voltage of another node than its own reached.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemoteVoltage {
+    /// The generator or converter.
+    pub machine: String,
+    /// The node whose voltage it holds.
+    pub node: String,
+    /// What that node is to have, and has, kV.
+    pub target: f64,
+    pub reached: f64,
+    /// The voltage it holds at its own node to get there, kV.
+    pub setpoint: f64,
+    /// How often its own voltage was moved.
+    pub moves: usize,
+    pub outcome: RemoteOutcome,
+}
+
 #[derive(Clone, Debug)]
 pub struct PowerFlow<T> {
     /// Where this is false, nothing below is a solution.
@@ -72,6 +89,8 @@ pub struct PowerFlow<T> {
     pub areas: Table<f64>,
     /// The tap changers that were to hold something, if the analysis was to move them.
     pub taps: Vec<TapResult>,
+    /// For each generator or converter that holds the voltage of another node.
+    pub remote: Vec<RemoteVoltage>,
     /// What was decided for the model where it left something open.
     pub notes: Vec<String>,
 }

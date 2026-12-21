@@ -228,7 +228,53 @@ with `(p, q)` into the branch at each end; `generators` and `external_grids` wit
 
 Generators and converters that hold one bus's voltage together share its reactive power in proportion to
 their ranges, and the first generator at the reference takes up the active power that balances the grid.
-These are MATPOWER's rules.
+These are MATPOWER's rules. Each one is then as far into its own reactive range as the bus is into theirs
+together, so one is past a limit only where all are; `notes` names each generator past one. See
+[Reactive Limits](../powerflow/q_limits.md#which-machine-not-just-which-bus).
+
+## Q-V curves
+
+`m.qv_curve(node)` finds how much reactive power it takes to hold a node at each voltage from
+`v_max` down to `v_min`, and the margin at the nose of that curve, in MVAr: larger is stronger.
+Voltages are per unit of the node's nominal one.
+
+```python
+curve = m.qv_curve("bus 14", v_min=0.2)
+curve.status            # "nose_found", or "nose_not_reached" where the margin is a lower bound
+curve.nose["margin"]    # MVAr
+curve.voltage, curve.q  # the curve, from the highest voltage down
+```
+
+What holds the node is a condenser without limits. A node that holds the angle reference has no
+curve. See [Q-V Curves](../powerflow/qv.md) for the method.
+
+## DC power flow and sensitivity factors
+
+`m.dc_power_flow()` solves for the angles alone, every voltage at 1 per unit and no losses, as
+MATPOWER's `rundcpf` does. The result keeps the factorization of the susceptance matrix, so each
+sensitivity factor and each outage after it is one solve against it.
+
+```python
+dc = m.dc_power_flow()                 # approximation="ignore_g" for b = x/(r²+x²)
+dc.branches, dc.flows                  # MW into each branch at its `from` end
+dc.nodes, dc.angles                    # degrees, for the nodes with supply
+dc.ptdf_column("bus 7")                # per branch, what one MW more at the node adds
+dc.ptdf_row("line 3")                  # per node, the same for one branch, in one solve
+dc.lodf_column("line 3")               # per branch, its share of line 3's flow if that goes out
+dc.outage_flows(["line 3", "line 5"])  # the flows after both go out together
+dc.separates("line 3")                 # whether its outage cuts the grid apart
+dc.flow_changes({"bus 7": 10, "bus 9": -10})
+angles, flows, solved = dc.contingencies(dc.branches)  # each out on its own, in parallel
+```
+
+What is per branch is a list in the order of `branches`, and what is per node one in the order of
+`nodes`. A leg of a three-winding transformer is the branch `"{id} winding {w}"`. An outage that cuts
+the grid apart has no flows after it: `outage_flows` and `lodf_column` give `None`, and
+`contingencies` a row of NaN. `contingencies` gives read-only buffers, which
+`numpy.frombuffer(flows).reshape(len(branches), -1)` reads without a copy.
+
+The result is of the model as it was: after a change, call `dc_power_flow()` again. See
+[DC Power Flow](../powerflow/dc.md) for the method.
 
 ## Short circuits
 
@@ -348,5 +394,52 @@ flow. It depends only on which buses are connected and which hold their voltage,
 a load, an output or an impedance the next power flow takes about a third to half of the time of the
 first one. A copy of a model starts without.
 
-For thousands of scenarios on one grid, the batch methods of
-[`m.compile()`](./python.md#compiledmodel-many-runs-on-one-grid) are faster.
+For many scenarios on one grid, `m.power_flows` below is faster: it changes no model, and the
+scenarios share the admittance matrix and run in parallel.
+
+## Many power flows
+
+`m.power_flows(scenarios)` solves the power flow with each change of `scenarios`, in parallel, each from
+the model as it is. A scenario is a dict of what it changes: `"loads"` by id to `(p, q)`, `"generators"`
+by id to `p`, and `"out"`, the branches out of service, named as `dc_power_flow().branches` names them.
+
+```python
+found = m.power_flows([{"out": [b]} for b in m.dc_power_flow().branches])   # AC N-1
+found = m.power_flows(
+    [{"loads": {"load 3": (30 * f, 10 * f)}} for f in (0.8, 0.9, 1.1)],
+    start="base",                       # from the solved model, for changes around it
+)
+found.status            # per scenario: "converged", "max_iterations" or "singular"
+found.nodes             # the nodes with supply, the columns of each row
+v = numpy.frombuffer(found.v_pu).reshape(len(found), -1)   # and found.angle, degrees
+```
+
+It is Newton's method alone, without reactive limits, tap changers or other outer loops, and a load or
+generator whose power follows the voltage cannot change in it. A scenario that does not converge is a
+result, not an error. A node that a scenario cuts off from every source has a voltage of zero.
+
+The model keeps the workers, `threads` of them, one per core by default, each with the factorization's
+pattern it worked out, for the next call with as many. An outage that leaves the grid in one piece is
+taken off each worker's copy of the matrix in place, so the whole sweep shares one pattern. The model
+keeps the matrix too, until it changes. On case1354pegase 200 single outages take 720 ms on one thread
+and 133 ms on 16. Reading the changes from their dicts takes Python's lock, so it does not run in
+parallel: on case9241pegase 64 scalings of every load and generator take 299 ms on 16 threads, 26 ms of
+it reading.
+
+Built with the `gpu` feature, `GpuBatchSolver(m)` solves such scenarios on an NVIDIA GPU, and
+`GpuDcSolver(m)` the DC outages and sweeps of `dc_power_flow()`: see the GPU section of
+`python/README.md` in the repository.
+
+`security_analysis` gives more for each contingency, and takes longer: it makes the model after it,
+with its angle reference moved where the outage took it, shares the imbalance among the generators,
+and holds the flows against the limits. Its contingencies run in parallel too: the same 200 take
+2.4 s on one thread and 0.6 s on 16.
+
+## The network as arrays
+
+`m.arrays()` is the network as the solvers take it, by bus: the admittance matrix (`ybus()`, as
+row, column, conductance and susceptance), what each bus feeds in at constant power and which it holds
+(`bus_spec()`), where Newton's method starts (`initial_guess()`), each bus's nominal voltage (`kv`), and
+`bus_of(node)`. Values are per unit of `base_mva` and each bus's nominal voltage. It is for an
+implementation outside gridoxide to start from exactly what gridoxide solves:
+`scripts/bench/jax_oracle.py` solves it again in JAX.

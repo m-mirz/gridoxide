@@ -66,64 +66,78 @@ def published(paths):
 
 @dataclass
 class Solution:
-    model: object
+    flow: object
+    buses: int
     state: dict
     problems: list
 
 
-def compare(model, nodes, state, against_sv=True):
-    """What is wrong with a converged *model* of these *nodes*: its references and voltages, and if
-    *against_sv*, how far it is from the published *state*."""
+def parts(model, flow):
+    """The supplied nodes of *flow* by the part of the grid they are in: the connected components
+    of the admittance matrix, the parts the solver solves one by one."""
+    arrays = model.arrays()
+    rows, cols, _, _ = arrays.ybus()
+    root = list(range(arrays.n_buses))
+
+    def find(bus):
+        while root[bus] != bus:
+            root[bus] = root[root[bus]]
+            bus = root[bus]
+        return bus
+
+    for i, j in zip(rows, cols):
+        root[find(i)] = find(j)
+    found = collections.defaultdict(list)
+    for node in flow.v_pu:
+        found[find(arrays.bus_of(node))].append(node)
+    return list(found.values())
+
+
+def compare(model, flow, state, against_sv=True):
+    """What is wrong with the power flow *flow* of *model*: its voltages, and if *against_sv*, how
+    far it is from the published *state*."""
     problems = []
-    magnitude, angle, kv = model.voltage_mag(), model.voltage_ang(), model.voltage_kv()
-    on_bus = collections.defaultdict(list)
-    buses = {f"_{node}": model.bus_of(f"_{node}") for node in state if f"_{node}" in nodes}
+    on = {}
     for node, (name, v, _deg) in state.items():
-        bus = buses.get(f"_{node}")
-        if bus is None:
-            problems.append(f"{name}: has a SvVoltage but no bus")
-        elif v and not magnitude[bus]:
+        id = f"_{node}"
+        if id not in model.nodes:
+            problems.append(f"{name}: has a SvVoltage but no node")
+        elif v and id not in flow.v_pu:
             problems.append(f"{name}: published at {v:g} kV, solved de-energised")
         elif v:
-            on_bus[bus].append(node)
-    if not on_bus:
+            on[id] = node
+    if not on:
         problems.append("no published voltage to compare with")
-    for island in model.islands():
-        component = island["buses"]
-        if island["status"] == "no_reference":
-            continue
-        if island["status"] != "converged":
-            # Each reference held to its own published angle: the voltages say nothing.
-            problems.append(f"{island['status']} in a component of {len(component)} buses")
-            continue
-        off = [(100 * abs(kv[bus] - state[node][1]) / state[node][1], state[node][0], state[node][1], kv[bus])
-               for bus in component for node in on_bus[bus]]
+    for part in parts(model, flow):
+        # In the order of the SV, which names the node of a problem where several tie.
+        members = set(part)
+        published = [id for id in on if id in members]
+        off = [(100 * abs(flow.v_kv[id] - state[on[id]][1]) / state[on[id]][1], state[on[id]][0],
+                state[on[id]][1], flow.v_kv[id]) for id in published]
         if off and against_sv:
             pct, name, want, got = max(off, key=lambda o: (round(o[0], 6), o[1]))
             if pct > VOLTAGE_TOLERANCE:
                 problems.append(f"{name}: solved {got:.1f} kV, published {want:.1f} kV")
-        turned = {bus: math.degrees(angle[bus]) - state[on_bus[bus][0]][2] for bus in component if on_bus[bus]}
+        turned = {id: flow.angle[id] - state[on[id]][2] for id in published}
         if against_sv and turned and (spread := max(turned.values()) - min(turned.values())) > ANGLE_TOLERANCE:
-            problems.append(f"{state[on_bus[max(turned, key=turned.get)][0]][0]}: angle {spread:.0f} degrees "
+            problems.append(f"{state[on[max(turned, key=turned.get)]][0]}: angle {spread:.0f} degrees "
                             "off the published angles")
-        outside = [bus for bus in component if on_bus[bus]
-                   and not VOLTAGE_RANGE[0] <= magnitude[bus] <= VOLTAGE_RANGE[1]]
+        outside = [id for id in published if not VOLTAGE_RANGE[0] <= flow.v_pu[id] <= VOLTAGE_RANGE[1]]
         if outside:
-            problems.append(f"{len(outside)} buses out of range, {magnitude[outside[0]]:.2f} p.u. of nominal")
+            problems.append(f"{len(outside)} nodes out of range, {flow.v_pu[outside[0]]:.2f} p.u. of nominal")
     return sorted(problems)
 
 
 def solve(paths, against_sv=True, **options):
-    """Solve *paths*, with reactive limits unless told otherwise; a Solution whose model
+    """Solve *paths*, with reactive limits unless told otherwise; a Solution whose flow
     is None if gridoxide refuses or does not converge."""
     state = published(paths)
     try:
-        grid = gridoxide.Model.load(paths, buses="reported")
-        model = grid.compile()
-        model.solve(**{"enforce_q_limits": True, **options})
+        model = gridoxide.Model.load(paths, buses="reported")
+        flow = model.power_flow(**{"enforce_q_limits": True, **options})
     except RuntimeError as error:
-        return Solution(None, state, [str(error).split(" (component", 1)[0]])
-    return Solution(model, state, compare(model, set(grid.nodes), state, against_sv))
+        return Solution(None, 0, state, [str(error).split(" in ", 1)[0]])
+    return Solution(flow, model.arrays().n_buses, state, compare(model, flow, state, against_sv))
 
 
 @functools.cache
@@ -131,7 +145,7 @@ def case_solution(case):
     return solve(case_files(case), against_sv=case not in COMBINATIONS)
 
 
-STALLED = "power flow did not converge within 20 iterations"
+STALLED = "the power flow did not converge"
 ESPHEIM_WHY = ("Espheim's SSH has TannrsCk SM and the two ExternalNetworkInjections hold CONNECTIVITY_NODE527 at "
                "220 kV; its SV has them holding it at 231 kV (1.05 times that), within their reactive limits. With "
                "the SSH's target the machines' limits cannot all hold: Newton stalls once they switch "
@@ -175,11 +189,8 @@ def test_power_flow(case):
 @pytest.mark.parametrize("case", [c for c, (_why, problems) in KNOWN.items() if problems == [STALLED]])
 def test_stalled_cases_converge_without_reactive_limits(case):
     """What stalls is the reactive limits on those targets, not the network: without
-    them every component converges, at one reference each."""
-    solution = solve(case_files(case), against_sv=False, enforce_q_limits=False)
-    assert solution.model
-    solved = [i for i in solution.model.islands() if i["status"] != "no_reference"]
-    assert solved and all(i["status"] == "converged" and len(i["references"]) == 1 for i in solved)
+    them every part of the grid converges."""
+    assert solve(case_files(case), against_sv=False, enforce_q_limits=False).flow
 
 
 def test_espheim_solves_with_the_target_its_sv_holds(tmp_path):
@@ -189,9 +200,9 @@ def test_espheim_solves_with_the_target_its_sv_holds(tmp_path):
     held = espheim_at_the_voltage_its_sv_holds()
     assert len(held) == 3
     fixed = with_targets(paths, held, tmp_path)
-    assert solve(fixed).model
+    assert solve(fixed).flow
     unlimited = solve(fixed, enforce_q_limits=False)
-    assert unlimited.model and not [p for p in unlimited.problems if "kV" in p]
+    assert unlimited.flow and not [p for p in unlimited.problems if "kV" in p]
 
 
 @pytest.mark.parametrize("case", SOLVED)
@@ -201,7 +212,7 @@ def test_the_boundary_changes_nothing(case):
     root = ROOT / "boundaryData" / "Grid" / "cimxml"
     merged = solve(case_files(case) + sorted(str(p) for p in root.glob("*.xml")))
     assert merged.problems == case_solution(case).problems
-    assert merged.model.voltage_kv() == pytest.approx(case_solution(case).model.voltage_kv(), abs=1e-9)
+    assert merged.flow.v_kv == pytest.approx(case_solution(case).flow.v_kv, abs=1e-9)
 
 
 @pytest.mark.parametrize("area", ["Belgovia", "Galia", "Svedala"])
@@ -234,7 +245,7 @@ def test_exported_files_solve_the_same(case, tmp_path):
             out.write_text(cimoxide.CimDataset.decode_file(path).to_xml_for_profile(code), encoding="utf-8")
             path = str(out)
         paths.append(path)
-    model, exported = case_solution(case).model, solve(paths).model
-    assert exported.n_buses == model.n_buses
-    assert exported.voltage_mag() == pytest.approx(model.voltage_mag(), abs=1e-9)
-    assert exported.voltage_ang() == pytest.approx(model.voltage_ang(), abs=1e-9)
+    supplied, exported = case_solution(case), solve(paths)
+    assert exported.buses == supplied.buses
+    assert exported.flow.v_pu == pytest.approx(supplied.flow.v_pu, abs=1e-9)
+    assert exported.flow.angle == pytest.approx(supplied.flow.angle, abs=1e-7)

@@ -157,17 +157,34 @@ capability of everything holding that bus — which is the right bound to enforc
 importer accumulates. But it leaves a question unanswered: when six machines hold one bus, which of
 them is carrying the reactive power?
 
-`gridox solve --dispatch` (and `CompiledModel.machine_dispatch()`) answers it, by attributing
-the solved injection after the fact:
+A power flow of a `Model` answers it after the solve, by MATPOWER's rule. The machines at a bus
+share its reactive injection \(Q\) by their ranges:
+
+\[
+Q_i = Q_{min,i} + \left(Q - \sum_j Q_{min,j}\right)
+      \frac{Q_{max,i} - Q_{min,i}}{\sum_j \left(Q_{max,j} - Q_{min,j}\right)}
+\]
+
+so each is as far into its own range as the bus is into theirs together. Where a range is not
+finite they share evenly. It follows that no machine is at its own limit while the bus is inside
+the sum of theirs, and that where the bus is past that sum, every one of them is past its own. The
+result's `generators` have each one's share, and `notes` names each generator past a limit, with
+what it feeds in.
+
+With `enforce_q_limits` a bus stops at the sum, so such a note is left only at the angle reference,
+which no outer loop clamps: MATPOWER's case14 has its reference generator draw 16.5 MVAr against a
+lower limit of 0.
+
+`gridox solve --dispatch` attributes by powsybl's rule instead:
 
 - by an explicit per-machine key where the source document states one;
 - else in proportion to each machine's own reactive range;
 - else evenly.
 
-The fallback is **wholesale**: one implausible or missing value discards the whole basis rather than
-leaving a split half-derived from capability and half from nothing. Shares are then clamped to each
-machine's own range and the excess re-split, so no machine is handed more than it can produce while
-another sits idle.
+The fallback is **wholesale**: one implausible or missing value (a range under 1 MVAr or over
+10 GVAr) discards the whole basis rather than leaving a split half-derived from capability and half
+from nothing. Shares are then clamped to each machine's own range and the excess re-split. For
+ranges symmetric about zero, without keys, the two rules give the same split.
 
 **This changes no answer.** It is arithmetic on a solved state, not a constraint inside the solve.
 Every shared-control case in the vendored CGMES corpus is machines sitting at the bus they regulate,
@@ -175,14 +192,16 @@ so that bus is an ordinary `PV` bus with a single injection. The genuinely diffe
 several machines at *different* buses holding one remote bus — needs extra equations inside the
 Newton system, and is not built, because no fixture exercises it.
 
-On RealGrid 62 of the 417 voltage-regulated nodes are shared. Against the published `SvPowerFlow` of
-each machine there the split is within 7.4%, where the solve itself differs from the published state
-by 7.5%. Where two controllers state different targets for one bus, the network's notes say which was kept.
+On RealGrid 62 of the 416 nodes that generators hold are held by more than one. Their limits are
+symmetric there, so both rules split alike, and `tests/cgmes_sv_test.rs` holds 99 in 100 of
+RealGrid's generators within 10 MVAr of their published `SvPowerFlow`. Where two controllers state
+different targets for one bus, the network's notes say which was kept.
 
-### What a non-zero `unattributed` means
+### What a machine past its limit means
 
-It means the machines at that bus are all at their limits and *still* cannot account for the reactive
-power the solve put there.
+It means the solve put more reactive power at the bus than its machines can feed in together, so
+that every one of them is past its own limit. `--dispatch` reports the same as a non-zero
+`unattributed`.
 
 The bound on a bus's net injection has to be the machines' capability *shifted by the load* beside
 them (above). Bounding the net injection by the capability alone makes a machine cover the load beyond

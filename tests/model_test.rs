@@ -627,6 +627,322 @@ fn nodes_joined_by_a_line_share_a_base() {
     );
 }
 
+/// A Q-V curve is per unit of the node's own voltage and in MVAr: at a node of 380 kV on a 400 kV
+/// base it is the curve of its bus, its voltages scaled by 400/380 and its reactive power by the
+/// base, and it crosses zero where the power flow puts the node.
+#[test]
+fn a_qv_curve_is_of_the_node() {
+    use gridoxide::analysis::qv;
+    use gridoxide::model::{QvOptions, QvStatus};
+
+    let mut model = Model::new(100.0);
+    for (id, kv) in [("a", 400.0), ("b", 400.0), ("c", 380.0)] {
+        model.nodes.insert(id, Node::new(kv));
+    }
+    model
+        .external_grids
+        .insert("grid", ExternalGrid::ideal("a", 400.0));
+    model.lines.insert("ab", Line::new("a", "b", 0.5, 5.0));
+    model.lines.insert("bc", Line::new("b", "c", 0.5, 5.0));
+    model.loads.insert("load", Load::new("c", 300.0, 100.0));
+    let options = QvOptions {
+        v_min: 0.2,
+        ..Default::default()
+    };
+    let curve = model.qv_curve("c", options.clone()).unwrap();
+    assert_eq!(curve.status, QvStatus::NoseFound);
+    let at = solved(&model).voltages.get("c").unwrap().pu;
+    assert!(
+        (curve.base_voltage - at).abs() < 1e-6,
+        "{} against {at}",
+        curve.base_voltage
+    );
+    for p in &curve.points {
+        let past = p.voltage - at;
+        assert!(
+            past.abs() < 0.01 || past.signum() == p.q.signum(),
+            "{p:?} with the node at {at}"
+        );
+    }
+
+    let network = model.balanced().unwrap();
+    let ratio = 400.0 / 380.0;
+    let bus = qv::qv_curve(
+        &network.buses,
+        &network.lines,
+        &network.transformers,
+        &network.shunts,
+        2,
+        qv::QvOptions {
+            v_max: options.v_max / ratio,
+            v_min: options.v_min / ratio,
+            step: options.step / ratio,
+            ..Default::default()
+        },
+    );
+    assert_eq!(bus.points.len(), curve.points.len());
+    for (b, n) in bus.points.iter().zip(&curve.points) {
+        assert!((b.voltage * ratio - n.voltage).abs() < 1e-12, "{b:?} {n:?}");
+        assert!((b.q * 100.0 - n.q).abs() < 1e-9, "{b:?} {n:?}");
+    }
+    let nose = curve.nose.unwrap();
+    assert!((bus.nose.unwrap().margin_pu * 100.0 - nose.margin).abs() < 1e-9);
+
+    assert!(
+        matches!(model.qv_curve("a", options.clone()), Err(ModelError::Invalid(why)) if why.contains("angle reference"))
+    );
+    assert!(
+        matches!(model.qv_curve("d", options), Err(ModelError::Invalid(why)) if why.contains("no node"))
+    );
+}
+
+/// A generator that holding its voltage takes past a reactive limit is named, unless the power flow
+/// holds the limits. At the angle reference nothing holds them: case14's draws 16.5 MVAr, where its
+/// lower limit is 0.
+#[test]
+fn a_generator_past_its_reactive_limit_is_noted() {
+    let mut model = matpower::to_model(&case("matpower/case14.m")).unwrap();
+    let result = solved(&model);
+    let past = |notes: &[String]| -> Vec<String> {
+        (notes.iter())
+            .filter(|n| n.contains("MVAr to hold its voltage"))
+            .cloned()
+            .collect()
+    };
+    let reference = past(&result.notes);
+    assert_eq!(reference.len(), 1, "{reference:?}");
+    assert!(
+        reference[0].contains("\"gen 1\" feeds in -16.5 MVAr"),
+        "{reference:?}"
+    );
+    let (id, q) = (model.generators.iter())
+        .filter(|(id, g)| g.voltage.is_some() && *id != "gen 1")
+        .map(|(id, _)| (id.to_string(), result.generators.get(id).unwrap().q))
+        .find(|(_, q)| *q > 5.0)
+        .expect("case14 has a generator that feeds in reactive power");
+    model.generators.get_mut(&id).unwrap().q_max = Some(q - 5.0);
+
+    let notes = past(&solved(&model).notes);
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[1].contains(&format!("\"{id}\"")), "{notes:?}");
+    let held = model
+        .power_flow(PowerFlowOptions {
+            enforce_q_limits: true,
+            ..options()
+        })
+        .unwrap();
+    let held = past(&held.notes);
+    assert!(held.len() == 1 && held[0].contains("\"gen 1\""), "{held:?}");
+}
+
+/// The model's DC power flow is MATPOWER's case solved without the model, branch by branch, and
+/// an outage's predicted flows are those of the model without the branch.
+#[test]
+fn a_dc_power_flow_is_the_cases_and_knows_its_outages() {
+    use gridoxide::powerflow::linear::{DcOptions, DcSolver, shunts_as_load};
+
+    for name in [
+        "matpower/case14.m",
+        "matpower/case118.m",
+        "matpower/case1354pegase.m",
+    ] {
+        let case = case(name);
+        let direct = matpower::to_network(&case).unwrap();
+        let mut buses = direct.buses.clone();
+        shunts_as_load(&mut buses, &direct.shunts);
+        let solver = DcSolver::new(
+            &buses,
+            &direct.lines,
+            &direct.transformers,
+            DcOptions::default(),
+        );
+        let solution = solver.solve(&mut buses);
+        let mut model = matpower::to_model(&case).unwrap();
+        let dc = model.dc_power_flow(DcOptions::default()).unwrap();
+        let by_id: std::collections::HashMap<&str, f64> = (dc.branches().iter())
+            .map(String::as_str)
+            .zip(dc.flows().iter().copied())
+            .collect();
+        for (row, p) in direct.branch_rows.iter().zip(&solution.branch_p) {
+            let id = format!("branch {}", row + 1);
+            let found = by_id[id.as_str()];
+            assert!(
+                (found - p * 100.0).abs() < 1e-8,
+                "{name}: {id} {found} MW, not {p}"
+            );
+        }
+        let pickup: f64 = solution.islands.iter().map(|i| i.slack_pickup).sum();
+        let found: f64 = dc.slack_pickup().iter().sum();
+        assert!((found - pickup * 100.0).abs() < 1e-8, "{name}: {found} MW");
+
+        let lines: Vec<(usize, &String)> = (dc.branches().iter().enumerate())
+            .filter(|(_, id)| model.lines.get(id).is_some())
+            .step_by(dc.branches().len() / 10)
+            .take(10)
+            .collect();
+        let mut outages = 0;
+        for (k, id) in lines {
+            let Some(after) = dc.outage_flows(&[id], None).unwrap() else {
+                assert!(dc.separates(&[id]).unwrap());
+                continue;
+            };
+            assert_eq!(after[k], 0.0);
+            model.lines.get_mut(id).unwrap().in_service = false.into();
+            let again = model.dc_power_flow(DcOptions::default()).unwrap();
+            let solved: std::collections::HashMap<&str, f64> = (again.branches().iter())
+                .map(String::as_str)
+                .zip(again.flows().iter().copied())
+                .collect();
+            for (other, p) in dc.branches().iter().zip(&after) {
+                if other != id {
+                    let q = solved[other.as_str()];
+                    assert!(
+                        (p - q).abs() < 1e-7,
+                        "{name}: {id} out, {other} {p} MW, not {q}"
+                    );
+                }
+            }
+            model.lines.get_mut(id).unwrap().in_service = true.into();
+            outages += 1;
+        }
+        assert!(outages >= 5, "{name}: {outages} outages checked");
+    }
+}
+
+/// The legs of a three-winding transformer are branches of their own, and a node's sensitivity
+/// covers them.
+#[test]
+fn a_dc_power_flow_names_the_legs_of_a_three_winding_transformer() {
+    use gridoxide::powerflow::linear::DcOptions;
+
+    let dc = three_windings(0)
+        .dc_power_flow(DcOptions::default())
+        .unwrap();
+    let legs: Vec<&String> = (dc.branches().iter())
+        .filter(|b| b.contains(" winding "))
+        .collect();
+    assert_eq!(legs.len(), 3, "{:?}", dc.branches());
+    for leg in legs {
+        assert!(dc.ptdf_row(leg).unwrap().is_some(), "{leg}");
+    }
+    assert!(dc.ptdf_column("nowhere").is_err());
+}
+
+/// Each power flow of a batch is the model's own power flow with its change made, from a linear
+/// start or from the solved model, on one thread or several.
+#[test]
+fn a_batch_is_the_power_flows_of_its_changes() {
+    use gridoxide::model::{BatchOptions, Change, Start};
+    use gridoxide::powerflow::solver::SolveStatus;
+
+    let model = matpower::to_model(&case("matpower/case118.m")).unwrap();
+    let loads: Vec<String> = model.loads.ids().iter().step_by(9).cloned().collect();
+    let line = model.lines.ids()[40].clone();
+    let generator = (model.generators.iter())
+        .find(|(_, g)| g.voltage.is_some() && g.p.total() > 50.0)
+        .map(|(id, _)| id.to_string())
+        .unwrap();
+    let scenarios: Vec<Change> = [0.9, 1.1, 1.2]
+        .iter()
+        .map(|f| Change {
+            loads: (loads.iter())
+                .map(|id| {
+                    let l = model.loads.get(id).unwrap();
+                    (id.clone(), l.p.total() * f, l.q.total() * f)
+                })
+                .collect(),
+            ..Default::default()
+        })
+        .chain([
+            Change {
+                out: vec![line.clone()],
+                ..Default::default()
+            },
+            Change {
+                generators: vec![(generator.clone(), 20.0)],
+                out: vec![line.clone()],
+                ..Default::default()
+            },
+        ])
+        .collect();
+    let batch = BatchOptions {
+        tol: 1e-10,
+        threads: Some(3),
+        ..Default::default()
+    };
+    let found = model.power_flows(&scenarios, batch).unwrap();
+    let n = found.nodes.len();
+    assert_eq!(found.v_pu.len(), n * scenarios.len());
+
+    for (k, change) in scenarios.iter().enumerate() {
+        assert_eq!(found.status[k], SolveStatus::Converged, "{k}");
+        let mut alone = model.clone();
+        for (id, p, q) in &change.loads {
+            let l = alone.loads.get_mut(id).unwrap();
+            (l.p, l.q) = (Power::Balanced(*p), Power::Balanced(*q));
+        }
+        for (id, p) in &change.generators {
+            alone.generators.get_mut(id).unwrap().p = Power::Balanced(*p);
+        }
+        for id in &change.out {
+            alone.lines.get_mut(id).unwrap().in_service = false.into();
+        }
+        let expected = alone
+            .power_flow(PowerFlowOptions {
+                tol: 1e-10,
+                ..options()
+            })
+            .unwrap();
+        for (j, node) in found.nodes.iter().enumerate() {
+            let v = expected.voltages.get(node).unwrap();
+            let (pu, angle) = (found.v_pu[k * n + j], found.angles[k * n + j]);
+            assert!(
+                (pu - v.pu).abs() < 1e-8 && (angle - v.angle).abs() < 1e-6,
+                "{k} {node}: {pu} pu, {angle}°, not {v:?}"
+            );
+        }
+    }
+
+    let one = BatchOptions {
+        threads: Some(1),
+        start: Start::Base,
+        ..batch
+    };
+    let from_base = model.power_flows(&scenarios, one).unwrap();
+    for (a, b) in found.v_pu.iter().zip(&from_base.v_pu) {
+        assert!((a - b).abs() < 1e-8);
+    }
+    let unchanged = model.power_flows(&[Change::default()], one).unwrap();
+    assert_eq!(
+        unchanged.iterations,
+        vec![1],
+        "the base case is solved already"
+    );
+
+    for (wrong, why) in [
+        (
+            Change {
+                out: vec!["nothing".into()],
+                ..Default::default()
+            },
+            "no branch",
+        ),
+        (
+            Change {
+                loads: vec![("nothing".into(), 1.0, 0.0)],
+                ..Default::default()
+            },
+            "no load",
+        ),
+    ] {
+        let found = model.power_flows(&[wrong], batch);
+        assert!(
+            matches!(&found, Err(ModelError::Invalid(e)) if e.contains(why)),
+            "{why}"
+        );
+    }
+}
+
 /// A tap changer that is a table of one equal step each is the one given by its step, and a table
 /// without a step per position is refused.
 #[test]
@@ -1580,4 +1896,41 @@ fn a_machine_holds_the_reference_from_afar() {
     assert!(flow.converged);
     assert!(flow.notes.iter().any(|n| n.contains("a source of its own")));
     assert!((flow.generators.get("g").unwrap().q - 5.0).abs() < 1e-6);
+}
+
+/// What a batch takes of the network the model keeps until the model changes, and a copy keeps it
+/// until the copy changes: neither sees the other's changes.
+#[test]
+fn a_batch_follows_the_model_and_its_copies() {
+    use gridoxide::model::{BatchOptions, Change};
+
+    let alone = |model: &Model| {
+        let found = (model.power_flows(&[Change::default()], BatchOptions::default())).unwrap();
+        let expected = model.power_flow(options()).unwrap();
+        for (j, node) in found.nodes.iter().enumerate() {
+            let v = expected.voltages.get(node).unwrap();
+            assert!((found.v_pu[j] - v.pu).abs() < 1e-6, "{node}");
+        }
+        found.v_pu
+    };
+    let mut model = matpower::to_model(&case("matpower/case14.m")).unwrap();
+    let before = alone(&model);
+
+    let mut copy = model.clone();
+    let load = copy.loads.ids()[3].clone();
+    copy.loads.get_mut(&load).unwrap().p = Power::Balanced(80.0);
+    let of_copy = alone(&copy);
+    assert!(
+        of_copy
+            .iter()
+            .zip(&before)
+            .any(|(a, b)| (a - b).abs() > 1e-4)
+    );
+    assert_eq!(alone(&model), before);
+
+    let line = model.lines.ids()[2].clone();
+    model.lines.get_mut(&line).unwrap().in_service = false.into();
+    let after = alone(&model);
+    assert!(after.iter().zip(&before).any(|(a, b)| (a - b).abs() > 1e-4));
+    assert_eq!(alone(&copy), of_copy);
 }

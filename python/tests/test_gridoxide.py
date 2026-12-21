@@ -1,7 +1,7 @@
 """Smoke tests for the `gridoxide` Python extension module (src/python.rs).
 Build it first: `maturin develop --release --features python` (from the
 repo root; no `klu` needed — these tests only exercise `scalar`/`block`,
-the two backends the published wheel ships).
+which every build has).
 
 Uses `tests/data/pgm/powerflow/symmetric/line/input.json`, one of this
 project's own committed PGM test fixtures (same one the Rust integration
@@ -19,45 +19,31 @@ import gridoxide
 FIXTURE_DIR = Path(__file__).resolve().parent.parent.parent / "tests/data/pgm/powerflow/symmetric/line"
 INPUT_JSON = FIXTURE_DIR / "input.json"
 
-# Expected u_pu per node id, from sym_output.json — node ids sort to
-# gridoxide's 0-based indices in the same order (1 -> 0, 2 -> 1, 5 -> 2).
-EXPECTED_U_PU = [1.0000134893760249, 1.000207096167134, 1.0002750640565956]
+# Expected u_pu per node id, from sym_output.json.
+EXPECTED_U_PU = {"1": 1.0000134893760249, "2": 1.000207096167134, "5": 1.0002750640565956}
+
+
+def by_node(found, row=0):
+    n = len(found.nodes)
+    return dict(zip(found.nodes, memoryview(found.v_pu).tolist()[row * n:(row + 1) * n]))
 
 
 @pytest.mark.parametrize("backend", ["scalar", "block"])
 def test_solve_matches_reference_output(backend):
-    model = gridoxide.Model.load(INPUT_JSON).compile(backend=backend)
+    model = gridoxide.Model.load(INPUT_JSON)
     # The 3 nodes of the document, and the voltage behind the source's impedance.
-    assert model.n_buses == 4
-
-    model.solve()
-    vm = model.voltage_mag()
-    assert len(vm) == 4
-    for actual, expected in zip(vm[:3], EXPECTED_U_PU):
-        assert actual == pytest.approx(expected, abs=1e-5)
+    assert model.arrays().n_buses == 4
+    found = model.power_flows([{}], backend=backend)
+    assert by_node(found) == pytest.approx(EXPECTED_U_PU, abs=1e-5)
+    assert model.power_flow().v_pu == pytest.approx(EXPECTED_U_PU, abs=1e-5)
 
 
-def test_repeated_solve_reuses_persistent_solver():
-    """A second solve() call on the same model (same topology, same
-    values) must reproduce the first solve's result exactly — this is
-    PersistentSolver's whole point (reusing cached symbolic
-    factorization across calls shouldn't change the answer)."""
-    model = gridoxide.Model.load(INPUT_JSON).compile(backend="scalar")
-    model.solve()
-    first = model.voltage_mag()
-    model.solve()
-    second = model.voltage_mag()
-    assert first == second
-
-
-def test_reset_then_solve_still_converges():
-    model = gridoxide.Model.load(INPUT_JSON).compile(backend="scalar")
-    model.solve()
-    model.reset()
-    model.solve()
-    vm = model.voltage_mag()
-    for actual, expected in zip(vm, EXPECTED_U_PU):
-        assert actual == pytest.approx(expected, abs=1e-5)
+def test_a_kept_solver_gives_the_same_answer():
+    """The model keeps the batch's worker and its symbolic factorization
+    between calls; that must not change the answer, to the bit."""
+    model = gridoxide.Model.load(INPUT_JSON)
+    first = by_node(model.power_flows([{}], backend="scalar"))
+    assert by_node(model.power_flows([{}], backend="scalar")) == first
 
 
 def test_an_external_grid_without_an_impedance_has_no_bus_of_its_own():
@@ -65,15 +51,13 @@ def test_an_external_grid_without_an_impedance_has_no_bus_of_its_own():
     m = gridoxide.Model.load(INPUT_JSON)
     for grid in m.external_grids.values():
         grid.short_circuit_mva = 1e5
-    stiff = m.compile()
-    stiff.solve(tol=1e-10)
+    stiff_buses, stiff = m.arrays().n_buses, m.power_flow(tol=1e-10)
     for grid in m.external_grids.values():
         grid.short_circuit_mva = None
-    ideal = m.compile()
-    ideal.solve(tol=1e-10)
-    assert ideal.n_buses == len(m.nodes) == stiff.n_buses - len(m.external_grids)
-    assert ideal.voltage_mag() == pytest.approx(stiff.voltage_mag()[:len(m.nodes)], abs=1e-5)
-    assert ideal.voltage_ang() == pytest.approx(stiff.voltage_ang()[:len(m.nodes)], abs=1e-5)
+    ideal_buses, ideal = m.arrays().n_buses, m.power_flow(tol=1e-10)
+    assert ideal_buses == len(m.nodes) == stiff_buses - len(m.external_grids)
+    assert ideal.v_pu == pytest.approx(stiff.v_pu, abs=1e-5)
+    assert ideal.angle == pytest.approx(stiff.angle, abs=1e-3)
 
 
 def test_missing_file_raises():
@@ -108,21 +92,15 @@ def test_block_backend_matches_scalar_on_pv_bus(tmp_path):
     pv_input = tmp_path / "pv_input.json"
     pv_input.write_text(json.dumps(data))
 
-    solved = {}
-    for backend in ("scalar", "block"):
-        model = gridoxide.Model.load(pv_input).compile(backend=backend)
-        model.solve()
-        solved[backend] = (model.voltage_mag(), model.voltage_ang())
+    model = gridoxide.Model.load(pv_input)
+    scalar, block = (model.power_flows([{}], backend=b) for b in ("scalar", "block"))
 
-    # Node id 2 is the regulated (PV) bus, index 1 in sorted-id order — its
-    # magnitude being pinned to the regulator's u_ref is what makes this a
-    # PV bus at all, so assert it before comparing the two backends.
-    assert solved["scalar"][0][1] == pytest.approx(1.0, abs=1e-12)
-
-    mag_s, ang_s = solved["scalar"]
-    mag_b, ang_b = solved["block"]
-    assert mag_b == pytest.approx(mag_s, abs=1e-9)
-    assert ang_b == pytest.approx(ang_s, abs=1e-9)
+    # Node 2 is the regulated (PV) one: its magnitude pinned to the
+    # regulator's u_ref is what makes it one at all, so assert it before
+    # comparing the two backends.
+    assert by_node(scalar)["2"] == pytest.approx(1.0, abs=1e-12)
+    assert memoryview(block.v_pu).tolist() == pytest.approx(memoryview(scalar.v_pu).tolist(), abs=1e-9)
+    assert memoryview(block.angle).tolist() == pytest.approx(memoryview(scalar.angle).tolist(), abs=1e-7)
 
 
 # A fixture a flat start cannot solve inside the default 20 iterations while
@@ -133,27 +111,19 @@ DISTRIBUTION_CASE = INPUT_JSON.parent.parent / "distribution-case" / "input.json
 
 
 def test_init_picks_the_starting_point():
-    model = gridoxide.Model.load(DISTRIBUTION_CASE).compile()
-    with pytest.raises(RuntimeError, match="did not converge"):
-        model.solve(init="flat")
-
-    model.solve()
-    default = model.voltage_mag()
-    model.solve(init="dc")
-    dc = model.voltage_mag()
-    model.solve(init="linear_impedance")
-    assert model.voltage_mag() == default
-    assert dc == pytest.approx(default, abs=1e-6)
+    model = gridoxide.Model.load(DISTRIBUTION_CASE)
+    with pytest.raises(RuntimeError, match="converge"):
+        model.power_flow(init="flat")
+    default = model.power_flow().v_pu
+    assert model.power_flow(init="dc").v_pu == pytest.approx(default, abs=1e-6)
+    assert model.power_flow(init="linear_impedance").v_pu == default
 
 
 def test_flat_start_solves_what_it_can():
-    model = gridoxide.Model.load(INPUT_JSON).compile()
-    model.solve(init="flat")
-    for actual, expected in zip(model.voltage_mag()[:3], EXPECTED_U_PU):
-        assert actual == pytest.approx(expected, abs=1e-5)
+    model = gridoxide.Model.load(INPUT_JSON)
+    assert model.power_flow(init="flat").v_pu == pytest.approx(EXPECTED_U_PU, abs=1e-5)
 
 
 def test_unknown_init_raises():
-    model = gridoxide.Model.load(INPUT_JSON).compile()
     with pytest.raises(ValueError, match="unknown init"):
-        model.solve(init="warm")
+        gridoxide.Model.load(INPUT_JSON).power_flow(init="warm")

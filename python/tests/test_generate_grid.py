@@ -19,11 +19,10 @@ def test_generate_produces_solvable_grid(tmp_path):
     assert len(data["node"]) > 0
     assert len(data["source"]) == 1
 
-    model = gridoxide.Model.load(out_path).compile()
-    model.solve()
-    vm = model.voltage_mag()
-    assert len(vm) == model.n_buses
-    assert all(v == pytest.approx(v) for v in vm)  # all finite, no NaNs
+    model = gridoxide.Model.load(out_path)
+    vm = model.power_flow().v_pu
+    assert set(vm) == set(model.nodes)
+    assert all(v == pytest.approx(v) for v in vm.values())  # all finite, no NaNs
 
 
 def test_generate_is_deterministic_per_seed(tmp_path):

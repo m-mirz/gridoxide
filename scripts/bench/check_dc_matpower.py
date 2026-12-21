@@ -124,11 +124,8 @@ def reference_angles(bbus, pbus, pbusinj, bus_type, va0):
 def gridoxide_angles(json_path, approximation="ignore_r"):
     import gridoxide
 
-    grid = gridoxide.Model.load(json_path)
-    model = grid.compile(dc_approximation=approximation)
-    model.solve("dc")
-    va = model.voltage_ang()
-    return {int(node): va[model.bus_of(node)] for node in grid.nodes}
+    dc = gridoxide.Model.load(json_path).dc_power_flow(approximation=approximation)
+    return {int(node): np.deg2rad(a) for node, a in zip(dc.nodes, dc.angles)}
 
 
 def check(case, zero_phase_shifts, approximation):

@@ -40,9 +40,9 @@ not a subprocess call into a compiled `bench_network.rs` binary. Every tool
 in this comparison is now driven the same way: a small Python script that
 constructs one persistent model/solver object and times repeated `solve()`
 calls on it with `time.perf_counter()`, printing `min=Xms mean=Yms`. This
-also means gridoxide's numbers here are inherently *warm* (`CompiledModel`
-wraps `solver::PersistentSolver` directly, reusing cached symbolic
-factorization across all 5 timed calls) — not cosmetic: every other tool
+also means gridoxide's numbers here are inherently *warm* (the model keeps
+its batch's worker and the symbolic factorization it worked out across all
+5 timed calls) — not cosmetic: every other tool
 here also reuses its own persistent model/solver object across its own
 repeated timed calls (lightsim2grid's `ac_pf`, PGM's `calculate_power_flow`),
 so a `cold` (fresh symbolic factorization every call) number wouldn't

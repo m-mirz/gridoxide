@@ -2,7 +2,9 @@
 
 use num_complex::Complex;
 
-use super::super::{ConverterFlow, Flow, Model, ModelError, PowerFlow, Table, TapResult, Voltage};
+use super::super::{
+    ConverterFlow, Flow, Model, ModelError, PowerFlow, RemoteVoltage, Table, TapResult, Voltage,
+};
 use super::{BalancedNetwork, Solved, capability, dispatched, ends_of};
 use crate::network::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
 use crate::network::{
@@ -40,6 +42,7 @@ impl BalancedNetwork {
         });
         let ybus = restamped.as_ref().unwrap_or(ybus);
         let taps = self.tap_results(model, outer);
+        let remote = self.remote_results(model, outer);
 
         let base = model.base_mva;
         let params = branch_params(&self.lines, transformers);
@@ -54,9 +57,9 @@ impl BalancedNetwork {
 
         let (rest, extra) = self.balancing(model, buses, ybus, outer)?;
         let (external_grids, by_grid) = self.external_grid_flows(model, &rest, flow)?;
-        let (generators, converters) =
-            self.outputs(model, buses, &supplied, &by_grid, &rest, &extra)?;
         let mut notes = self.notes.clone();
+        let (generators, converters) =
+            self.outputs(model, buses, &supplied, &by_grid, &rest, &extra, &mut notes)?;
         note_generators_past_limits(model, &generators, &extra, &mut notes);
         let areas = self.area_exports(model, buses, transformers, outer, &mut notes);
         for (id, _) in converters.iter().filter(|(_, c)| c.p != 0.0) {
@@ -84,6 +87,7 @@ impl BalancedNetwork {
             dc_lines: self.dc.currents(model),
             areas,
             taps,
+            remote,
             notes,
         };
         Ok(Solved {
@@ -157,6 +161,34 @@ impl BalancedNetwork {
                     before: c.initial_position,
                     position: c.final_position,
                     outcome: c.outcome,
+                }
+            })
+            .collect()
+    }
+
+    /// What the machines that hold the voltage of another node reached, by id.
+    fn remote_results(
+        &self,
+        model: &Model,
+        outer: Option<&OuterLoopOutcome>,
+    ) -> Vec<RemoteVoltage> {
+        let kv = &self.topology.kv;
+        (outer.into_iter().flat_map(|o| &o.remote))
+            .map(|r| {
+                let held = (model.generators.get(&r.machine))
+                    .map(|g| g.voltage_node.as_ref().unwrap_or(&g.node))
+                    .or_else(|| {
+                        (model.converters.get(&r.machine))
+                            .map(|c| c.voltage_node.as_ref().unwrap_or(&c.node))
+                    });
+                RemoteVoltage {
+                    machine: r.machine.clone(),
+                    node: held.cloned().unwrap_or_default(),
+                    target: r.target * kv[r.controlled_bus],
+                    reached: r.reached * kv[r.controlled_bus],
+                    setpoint: r.setpoint * kv[r.controller_bus],
+                    moves: r.moves,
+                    outcome: r.outcome,
                 }
             })
             .collect()
@@ -289,8 +321,9 @@ impl BalancedNetwork {
 
     /// What each generator in service feeds in, and each converter draws. Those that hold a voltage
     /// share their bus's reactive power by their ranges, and the first generator at the reference
-    /// takes up the active power that balances the grid: MATPOWER's rules.
-    #[allow(clippy::type_complexity)]
+    /// takes up the active power that balances the grid: MATPOWER's rules. A note names each
+    /// generator that this leaves past a reactive limit.
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
     fn outputs(
         &self,
         model: &Model,
@@ -299,6 +332,7 @@ impl BalancedNetwork {
         by_grid: &[bool],
         rest: &[Complex<f64>],
         extra: &[f64],
+        notes: &mut Vec<String>,
     ) -> Result<(Table<Flow<f64>>, Table<ConverterFlow<f64>>), ModelError> {
         let base = model.base_mva;
         let mut output = Table::default();
@@ -363,12 +397,25 @@ impl BalancedNetwork {
             let lowest: f64 = group.iter().map(|g| g.low).sum();
             let range: f64 = group.iter().map(|g| g.high - g.low).sum();
             let by_range = range.is_finite() && range > 1e-9 * base;
+            // By range, each machine is as far into its own range as the bus is into theirs
+            // together, so one is past a limit only where all are.
             for g in group {
                 let q = if by_range {
                     g.low + (total - lowest) * (g.high - g.low) / range
                 } else {
                     total / group.len() as f64
                 };
+                // Beyond by more than the tolerance it was found to.
+                let past = [(g.high, q - g.high), (g.low, g.low - q)]
+                    .into_iter()
+                    .find(|(_, by)| *by > 1e-3);
+                if let (Some((limit, _)), false) = (past, g.converter) {
+                    notes.push(format!(
+                        "generator \"{}\" feeds in {q:.1} MVAr to hold its voltage, past its \
+                         limit of {limit} MVAr",
+                        g.id
+                    ));
+                }
                 if g.converter {
                     converters.get_mut(&g.id).expect("it is in service").q = -q;
                 } else {
