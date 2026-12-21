@@ -29,6 +29,14 @@ fn combine(ratio: Option<TapEffect>, phase: Option<TapEffect>) -> Option<TapEffe
     }
 }
 
+/// The step a tap changer is at: the SSH's `step`, else the EQ's `normalStep`, as an equipment's
+/// `normallyInService` stands in for its `inService`. A CGM's SSH may leave out a changer whose
+/// transformer its TP has on no node, while the transformer is still connected by its switches.
+pub(super) fn step_of(tc: &Element) -> Option<f64> {
+    (tc.get_f64("TapChanger.step"))
+        .or_else(|| tc.get_i64("TapChanger.normalStep").map(|s| s as f64))
+}
+
 /// Every position of one tap changer, before the owning transformer folds in its structural ratio.
 pub(super) struct RawTapTable {
     pub(super) low: i32,
@@ -86,6 +94,24 @@ impl TapChangerIndex {
         }
     }
 
+    /// How many tap changers on this end have no `step` and are read at their `normalStep`.
+    pub(super) fn at_normal_step(&self, ds: &CimDataset, end_mrid: &str) -> usize {
+        let on_end = [
+            self.ratio.get(end_mrid),
+            self.phase_asym.get(end_mrid),
+            self.phase_sym.get(end_mrid),
+            self.phase_linear.get(end_mrid),
+            self.phase_tabular.get(end_mrid).map(|(m, _)| m),
+        ];
+        (on_end.into_iter().flatten())
+            .filter_map(|m| ds.entries.get(m.as_str()))
+            .filter(|tc| {
+                tc.get_f64("TapChanger.step").is_none()
+                    && tc.get_i64("TapChanger.normalStep").is_some()
+            })
+            .count()
+    }
+
     /// `xtx` is the owning `PowerTransformerEnd`'s own static `x` — needed as
     /// the fallback base reactance when `xMin` is absent/non-positive,
     /// mirroring `CgmesPhaseTapChangerBuilder.getXMin()`.
@@ -109,9 +135,7 @@ impl TapChangerIndex {
     ) -> Result<Option<TapEffect>, CgmesError> {
         if let Some(mrid) = self.ratio.get(end_mrid) {
             let rtc = own(ds, mrid, "RatioTapChanger")?;
-            let step = rtc
-                .get_f64("TapChanger.step")
-                .ok_or_else(|| missing("RatioTapChanger", mrid, "step"))?;
+            let step = step_of(rtc).ok_or_else(|| missing("RatioTapChanger", mrid, "step"))?;
             if let Some(table_ref) = rtc.get_ref("RatioTapChanger.RatioTapChangerTable") {
                 if let Some(effect) = ratio_tap_table(ds, table_ref, step.round() as i64, xtx) {
                     return Ok(Some(effect));
@@ -163,9 +187,8 @@ impl TapChangerIndex {
         }
         if let Some((ptc_mrid, table_mrid)) = self.phase_tabular.get(end_mrid) {
             let ptc = own(ds, ptc_mrid, "PhaseTapChangerTabular")?;
-            let step = ptc
-                .get_f64("TapChanger.step")
-                .ok_or_else(|| missing("PhaseTapChangerTabular", ptc_mrid, "step"))?;
+            let step =
+                step_of(ptc).ok_or_else(|| missing("PhaseTapChangerTabular", ptc_mrid, "step"))?;
             return Ok(Some(phase_tap_tabular(
                 ds,
                 ptc_mrid,
@@ -241,10 +264,7 @@ impl TapChangerIndex {
                 let low = tc.get_i64("TapChanger.lowStep")? as i32;
                 let high = tc.get_i64("TapChanger.highStep")? as i32;
                 let neutral = tc.get_i64("TapChanger.neutralStep").unwrap_or(0) as i32;
-                let position = tc
-                    .get_f64("TapChanger.step")
-                    .map(|s| s.round() as i32)
-                    .unwrap_or(neutral);
+                let position = step_of(tc).map(|s| s.round() as i32).unwrap_or(neutral);
                 if high < low {
                     return None;
                 }
@@ -448,9 +468,7 @@ fn phase_tap_asymmetrical(
 ) -> Result<TapEffect, CgmesError> {
     let step = match at {
         Some(s) => s,
-        None => ptc
-            .get_f64("TapChanger.step")
-            .ok_or_else(|| missing("PhaseTapChanger", mrid, "step"))?,
+        None => step_of(ptc).ok_or_else(|| missing("PhaseTapChanger", mrid, "step"))?,
     };
     let neutral = ptc.get_i64("TapChanger.neutralStep").unwrap_or(0) as f64;
     let low = ptc.get_i64("TapChanger.lowStep").unwrap_or(0);
@@ -518,9 +536,7 @@ fn phase_tap_symmetrical(
 ) -> Result<TapEffect, CgmesError> {
     let step = match at {
         Some(s) => s,
-        None => ptc
-            .get_f64("TapChanger.step")
-            .ok_or_else(|| missing("PhaseTapChanger", mrid, "step"))?,
+        None => step_of(ptc).ok_or_else(|| missing("PhaseTapChanger", mrid, "step"))?,
     };
     let neutral = ptc.get_i64("TapChanger.neutralStep").unwrap_or(0) as f64;
     let low = ptc.get_i64("TapChanger.lowStep").unwrap_or(0);
@@ -578,9 +594,7 @@ fn phase_tap_linear(
 ) -> Result<TapEffect, CgmesError> {
     let step = match at {
         Some(s) => s,
-        None => ptc
-            .get_f64("TapChanger.step")
-            .ok_or_else(|| missing("PhaseTapChangerLinear", mrid, "step"))?,
+        None => step_of(ptc).ok_or_else(|| missing("PhaseTapChangerLinear", mrid, "step"))?,
     };
     let neutral = ptc.get_i64("TapChanger.neutralStep").unwrap_or(0) as f64;
     let low = ptc.get_i64("TapChanger.lowStep").unwrap_or(0);

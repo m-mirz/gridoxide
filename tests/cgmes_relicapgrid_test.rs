@@ -320,6 +320,44 @@ fn cgm(root: &Path) -> Vec<PathBuf> {
     paths
 }
 
+/// The CGM's SSH for Espheim gives its transformer T2 no tap step, as its TP has T2 on no node.
+/// From the switches T2 is connected, and is read at its tap changer's normal step.
+#[test]
+fn a_tap_changer_the_ssh_leaves_out_is_at_its_normal_step() {
+    let Some(root) = instance() else { return };
+    let ds = decode(&cgm(&root));
+    let changer = ds
+        .entries
+        .get("_8452b030-2224-208f-0c9d-77fe0df02ec7")
+        .expect("T2's");
+    assert_eq!(changer.get_f64("TapChanger.step"), None);
+    let normal = changer
+        .get_f64("TapChanger.normalStep")
+        .expect("a normal step");
+
+    let tp = model(&ds, BusBranchFromTp);
+    assert!(
+        !tp.transformers
+            .ids()
+            .iter()
+            .any(|id| id.contains("9c97f017"))
+    );
+    let switches = model(&ds, NodeBreakerFromEq);
+    let (_, t2) = (switches.transformers.iter())
+        .find(|(id, _)| id.contains("9c97f017"))
+        .expect("T2 from the switches");
+    assert_eq!(
+        t2.tap.as_ref().expect("its tap changer").position,
+        normal as i32
+    );
+    assert!(
+        switches
+            .notes
+            .iter()
+            .any(|n| n.starts_with("1 tap changer(s) have no step"))
+    );
+}
+
 fn co_files(root: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for area in std::fs::read_dir(root).expect("instances") {
