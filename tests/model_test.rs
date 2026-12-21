@@ -828,6 +828,121 @@ fn a_dc_power_flow_names_the_legs_of_a_three_winding_transformer() {
     assert!(dc.ptdf_column("nowhere").is_err());
 }
 
+/// Each power flow of a batch is the model's own power flow with its change made, from a linear
+/// start or from the solved model, on one thread or several.
+#[test]
+fn a_batch_is_the_power_flows_of_its_changes() {
+    use gridoxide::model::{BatchOptions, Change, Start};
+    use gridoxide::powerflow::solver::SolveStatus;
+
+    let model = matpower::to_model(&case("matpower/case118.m")).unwrap();
+    let loads: Vec<String> = model.loads.ids().iter().step_by(9).cloned().collect();
+    let line = model.lines.ids()[40].clone();
+    let generator = (model.generators.iter())
+        .find(|(_, g)| g.voltage.is_some() && g.p.total() > 50.0)
+        .map(|(id, _)| id.to_string())
+        .unwrap();
+    let scenarios: Vec<Change> = [0.9, 1.1, 1.2]
+        .iter()
+        .map(|f| Change {
+            loads: (loads.iter())
+                .map(|id| {
+                    let l = model.loads.get(id).unwrap();
+                    (id.clone(), l.p.total() * f, l.q.total() * f)
+                })
+                .collect(),
+            ..Default::default()
+        })
+        .chain([
+            Change {
+                out: vec![line.clone()],
+                ..Default::default()
+            },
+            Change {
+                generators: vec![(generator.clone(), 20.0)],
+                out: vec![line.clone()],
+                ..Default::default()
+            },
+        ])
+        .collect();
+    let batch = BatchOptions {
+        tol: 1e-10,
+        threads: Some(3),
+        ..Default::default()
+    };
+    let found = model.power_flows(&scenarios, batch).unwrap();
+    let n = found.nodes.len();
+    assert_eq!(found.v_pu.len(), n * scenarios.len());
+
+    for (k, change) in scenarios.iter().enumerate() {
+        assert_eq!(found.status[k], SolveStatus::Converged, "{k}");
+        let mut alone = model.clone();
+        for (id, p, q) in &change.loads {
+            let l = alone.loads.get_mut(id).unwrap();
+            (l.p, l.q) = (Power::Balanced(*p), Power::Balanced(*q));
+        }
+        for (id, p) in &change.generators {
+            alone.generators.get_mut(id).unwrap().p = Power::Balanced(*p);
+        }
+        for id in &change.out {
+            alone.lines.get_mut(id).unwrap().in_service = false.into();
+        }
+        let expected = alone
+            .power_flow(PowerFlowOptions {
+                tol: 1e-10,
+                ..options()
+            })
+            .unwrap();
+        for (j, node) in found.nodes.iter().enumerate() {
+            let v = expected.voltages.get(node).unwrap();
+            let (pu, angle) = (found.v_pu[k * n + j], found.angles[k * n + j]);
+            assert!(
+                (pu - v.pu).abs() < 1e-8 && (angle - v.angle).abs() < 1e-6,
+                "{k} {node}: {pu} pu, {angle}°, not {v:?}"
+            );
+        }
+    }
+
+    let one = BatchOptions {
+        threads: Some(1),
+        start: Start::Base,
+        ..batch
+    };
+    let from_base = model.power_flows(&scenarios, one).unwrap();
+    for (a, b) in found.v_pu.iter().zip(&from_base.v_pu) {
+        assert!((a - b).abs() < 1e-8);
+    }
+    let unchanged = model.power_flows(&[Change::default()], one).unwrap();
+    assert_eq!(
+        unchanged.iterations,
+        vec![1],
+        "the base case is solved already"
+    );
+
+    for (wrong, why) in [
+        (
+            Change {
+                out: vec!["nothing".into()],
+                ..Default::default()
+            },
+            "no branch",
+        ),
+        (
+            Change {
+                loads: vec![("nothing".into(), 1.0, 0.0)],
+                ..Default::default()
+            },
+            "no load",
+        ),
+    ] {
+        let found = model.power_flows(&[wrong], batch);
+        assert!(
+            matches!(&found, Err(ModelError::Invalid(e)) if e.contains(why)),
+            "{why}"
+        );
+    }
+}
+
 /// A tap changer that is a table of one equal step each is the one given by its step, and a table
 /// without a step per position is refused.
 #[test]

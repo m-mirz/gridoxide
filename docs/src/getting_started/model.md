@@ -394,5 +394,36 @@ flow. It depends only on which buses are connected and which hold their voltage,
 a load, an output or an impedance the next power flow takes about a third to half of the time of the
 first one. A copy of a model starts without.
 
-For thousands of scenarios on one grid, the batch methods of
-[`m.compile()`](./python.md#compiledmodel-many-runs-on-one-grid) are faster.
+For many scenarios on one grid, `m.power_flows` below is faster: it changes no model, and the
+scenarios share the admittance matrix and run in parallel.
+
+## Many power flows
+
+`m.power_flows(scenarios)` solves the power flow with each change of `scenarios`, in parallel, each from
+the model as it is. A scenario is a dict of what it changes: `"loads"` by id to `(p, q)`, `"generators"`
+by id to `p`, and `"out"`, the branches out of service, named as `dc_power_flow().branches` names them.
+
+```python
+found = m.power_flows([{"out": [b]} for b in m.dc_power_flow().branches])   # AC N-1
+found = m.power_flows(
+    [{"loads": {"load 3": (30 * f, 10 * f)}} for f in (0.8, 0.9, 1.1)],
+    start="base",                       # from the solved model, for changes around it
+)
+found.status            # per scenario: "converged", "max_iterations" or "singular"
+found.nodes             # the nodes with supply, the columns of each row
+v = numpy.frombuffer(found.v_pu).reshape(len(found), -1)   # and found.angle, degrees
+```
+
+It is Newton's method alone, without reactive limits, tap changers or other outer loops, and a load or
+generator whose power follows the voltage cannot change in it. A scenario that does not converge is a
+result, not an error. A node that a scenario cuts off from every source has a voltage of zero.
+
+The model keeps the workers, `threads` of them, one per core by default, each with the factorization's
+pattern it worked out, for the next call with as many. An outage that leaves the grid in one piece is
+taken off each worker's copy of the matrix in place, so the whole sweep shares one pattern. On
+case1354pegase 200 single outages take 712 ms on one thread and 132 ms on 16.
+
+`security_analysis` gives more for each contingency, and takes longer: it makes the model after it,
+with its angle reference moved where the outage took it, shares the imbalance among the generators,
+and holds the flows against the limits. Its contingencies run in parallel too: the same 200 take
+2.4 s on one thread and 0.6 s on 16.

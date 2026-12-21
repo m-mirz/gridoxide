@@ -86,12 +86,7 @@ impl Model {
             ModelError::Invalid("the DC susceptance matrix is singular".to_string())
         })?;
 
-        let branches: Vec<String> = (network.branch_ids(self).into_iter())
-            .map(|(id, leg)| match leg {
-                Some(w) => format!("{id} winding {w}"),
-                None => id.to_string(),
-            })
-            .collect();
+        let branches = network.branch_names(self);
         debug_assert_eq!(branches.len(), branch_count);
         let mut branch_at: HashMap<String, Option<usize>> = HashMap::new();
         for (k, id) in branches.iter().enumerate() {

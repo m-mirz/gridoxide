@@ -225,38 +225,37 @@ def test_several_outages_at_once_and_what_separates():
 
 
 def test_ac_contingency_sweep():
-    """AC N-1 screening through the Python bindings.
+    """AC N-1 screening by `Model.power_flows`, which a test in Rust holds to
+    the model's own power flow with the branch out of service."""
+    model = gridoxide.Model.load(TRANSMISSION)
+    branches = model.dc_power_flow().branches
+    scenarios = [{"out": [b]} for b in branches]
 
-    Checked against solving each outaged network on its own, which is what the
-    factorization reuse inside the sweep has to be indistinguishable from.
-    """
-    model = compiled()
-    n = model.n_branches
+    found = model.power_flows(scenarios)
+    assert len(found) == len(branches)
+    assert set(found.status) <= {"converged", "max_iterations", "singular"}
+    assert len(found.v_pu) == len(branches) * len(found.nodes)
 
-    results = model.solve_contingencies([[b] for b in range(n)])
-    assert len(results) == n
+    # The thread count does not change the answer.
+    single = model.power_flows(scenarios, threads=1)
+    assert single.status == found.status
+    assert memoryview(single.v_pu).tolist() == pytest.approx(memoryview(found.v_pu).tolist(), abs=1e-6)
 
-    for b, (status, vm, va) in enumerate(results):
-        assert status in ("converged", "max_iterations", "singular")
-        assert len(vm) == model.n_buses and len(va) == model.n_buses
-
-    # Thread count must not change the answer.
-    single = model.solve_contingencies([[b] for b in range(n)], threads=1)
-    assert [s for s, _, _ in single] == [s for s, _, _ in results]
-    for (_, a, _), (_, c, _) in zip(single, results):
-        assert max(abs(x - y) for x, y in zip(a, c)) < 1e-6
-
-    # An empty contingency is the base case.
-    base_status, base_vm, _ = model.solve_contingencies([[]])[0]
-    assert base_status == "converged"
-    model.solve()
-    assert max(abs(x - y) for x, y in zip(base_vm, model.voltage_mag())) < 1e-6
+    # No change is the model's own power flow.
+    unchanged = model.power_flows([{}])
+    assert unchanged.status == ["converged"]
+    by_node = dict(zip(unchanged.nodes, memoryview(unchanged.v_pu).tolist()))
+    assert by_node == pytest.approx(model.power_flow().v_pu, abs=1e-6)
 
 
-def test_contingency_sweep_validates_branch_indices():
-    model = compiled()
-    with pytest.raises(ValueError):
-        model.solve_contingencies([[model.n_branches]])
+def test_a_scenario_names_what_the_model_has():
+    model = gridoxide.Model.load(TRANSMISSION)
+    with pytest.raises(ValueError, match='no branch "nothing"'):
+        model.power_flows([{"out": ["nothing"]}])
+    with pytest.raises(ValueError, match="several ids"):
+        model.power_flows([{"out": "12"}])
+    with pytest.raises(ValueError, match='not "outages"'):
+        model.power_flows([{"outages": ["12"]}])
 
 
 def test_contingencies_are_outage_flows_with_angles():

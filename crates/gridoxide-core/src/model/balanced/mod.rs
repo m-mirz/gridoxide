@@ -231,6 +231,17 @@ impl BalancedNetwork {
         ids
     }
 
+    /// The name of each branch, as analyses by id take it: [`branch_ids`](Self::branch_ids), and a
+    /// leg of a three-winding transformer `"{id} winding {w}"`, `w` from 0.
+    pub fn branch_names(&self, model: &Model) -> Vec<String> {
+        (self.branch_ids(model).into_iter())
+            .map(|(id, leg)| match leg {
+                Some(w) => format!("{id} winding {w}"),
+                None => id.to_string(),
+            })
+            .collect()
+    }
+
     /// The id of each bus: its node's, the first of several that switches join. A bus that is no node
     /// is named after what it belongs to: `"t star"` is the star point of the transformer `"t"`, and
     /// `"g source"` the voltage behind the impedance of the external grid `"g"`.

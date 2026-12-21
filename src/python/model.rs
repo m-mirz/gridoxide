@@ -14,6 +14,7 @@ use pyo3::types::{
 };
 use serde_json::Value;
 
+use super::batch::{self, PyPowerFlows};
 use super::compiled::CompiledModel;
 use super::dc_power_flow::PyDcPowerFlow;
 use super::estimation::{self, PyObservability, PyStateEstimation};
@@ -626,6 +627,53 @@ impl PyModel {
         options.max_iter = max_iter.unwrap_or(options.max_iter);
         let result = py.detach(|| lock(&self.model).power_flow(options));
         PyPowerFlow::new(py, &self.model, result.map_err(analysis_error)?)
+    }
+
+    /// Solves the power flow with each change of `scenarios`, in parallel: Newton's method alone,
+    /// without reactive limits, tap changers or other outer loops. Each starts from the model as it
+    /// is.
+    ///
+    /// A scenario is a dict of what it changes: `"loads"`, load id to `(p, q)` in MW and MVAr;
+    /// `"generators"`, generator id to `p` in MW; and `"out"`, the ids of branches out of service,
+    /// named as `ModelDcPowerFlow.branches` names them. `{}` is the model as it is.
+    ///
+    /// `start` is where each starts: `"linear"`, a linear solve of its own, or `"base"`, the model's
+    /// power flow, solved first, for changes around one operating point. `threads` is by default one
+    /// per core; the model keeps the workers, with the factorization's pattern each worked out, for
+    /// the next call with as many.
+    ///
+    /// Raises `ValueError` for an id the model does not have, and for a load or generator whose
+    /// power follows the voltage.
+    #[pyo3(signature = (scenarios, *, threads=None, start="linear", tol=None, max_iter=None))]
+    fn power_flows(
+        &self,
+        py: Python<'_>,
+        scenarios: &Bound<'_, PyAny>,
+        threads: Option<usize>,
+        start: &str,
+        tol: Option<f64>,
+        max_iter: Option<usize>,
+    ) -> PyResult<PyPowerFlows> {
+        let changes = (scenarios.try_iter()?)
+            .map(|s| batch::change(&s?))
+            .collect::<PyResult<Vec<_>>>()?;
+        let mut options = crate::model::BatchOptions {
+            threads,
+            ..Default::default()
+        };
+        options.start = match start {
+            "linear" => crate::model::Start::Linear,
+            "base" => crate::model::Start::Base,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown start '{other}', expected 'linear' or 'base'"
+                )));
+            }
+        };
+        options.tol = tol.unwrap_or(options.tol);
+        options.max_iter = max_iter.unwrap_or(options.max_iter);
+        let found = py.detach(|| lock(&self.model).power_flows(&changes, options));
+        PyPowerFlows::new(py, found.map_err(analysis_error)?)
     }
 
     /// The model as the solvers take it, for many runs on one grid: see `CompiledModel`.

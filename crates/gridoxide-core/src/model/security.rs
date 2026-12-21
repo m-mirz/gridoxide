@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::str::FromStr;
 
+use rayon::prelude::*;
+
 use super::{Ends, Model, ModelError, PowerFlow, Table, TemporaryLimit};
 use crate::network::topology::UnionFind;
 use crate::powerflow::PowerFlowOptions;
@@ -388,8 +390,22 @@ impl Model {
             base,
             base_flows,
         };
-        for (id, contingency) in contingencies.iter() {
-            let Some((model, flows, state)) = self.after(contingency, options)? else {
+        // Each contingency is a model and a power flow of its own, so they run in parallel; what
+        // they found is gathered in their order.
+        let found: Vec<_> = (contingencies.iter().collect::<Vec<_>>())
+            .into_par_iter()
+            .map(|(id, contingency)| {
+                let after = self.after(contingency, options)?;
+                let converged = after.as_ref().is_some_and(|(_, _, state)| state.converged);
+                let cured = match curative.get(id).filter(|_| converged) {
+                    Some(curative) => Some(curative.model.after(contingency, options)?),
+                    None => None,
+                };
+                Ok((id, after, cured))
+            })
+            .collect::<Result<_, ModelError>>()?;
+        for (id, after, cured) in found {
+            let Some((model, flows, state)) = after else {
                 analysis.absent.push(id.to_string());
                 continue;
             };
@@ -415,10 +431,10 @@ impl Model {
                 }
             }
 
-            let Some(curative) = curative.get(id) else {
+            let (Some(curative), Some(cured)) = (curative.get(id), cured) else {
                 continue;
             };
-            let Some((model, flows, state)) = curative.model.after(contingency, options)? else {
+            let Some((model, flows, state)) = cured else {
                 return Err(ModelError::Invalid(format!(
                     "the grid after the curative actions of contingency \"{id}\" does not have what \
                      it takes out"

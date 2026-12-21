@@ -30,6 +30,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub mod balanced;
+mod batch;
 pub mod cost;
 mod dc;
 mod dc_power_flow;
@@ -48,6 +49,7 @@ mod topology;
 pub mod unbalanced;
 
 pub use balanced::{BalancedNetwork, Solved};
+pub use batch::{BatchOptions, Change, PowerFlows, Start};
 pub use dc::{DcGrid, DcPoint};
 pub use dc_power_flow::{DcContingencies, DcPowerFlow};
 pub use equipment::{
@@ -173,6 +175,8 @@ struct Kept {
     network: Mutex<Option<(Revision, Arc<BalancedNetwork>)>>,
     /// Taken out while a power flow uses it: another one at the same time starts without.
     reuse: Mutex<Reuse>,
+    /// The workers of [`Model::power_flows`], each with the factorization's pattern it worked out.
+    batch: Mutex<batch::KeptBatch>,
 }
 
 /// What is kept is replaced as a whole, so a panic elsewhere leaves it usable.
@@ -192,6 +196,7 @@ impl Clone for Kept {
         Kept {
             network: Mutex::new(lock(&self.network).clone()),
             reuse: Mutex::default(),
+            batch: Mutex::default(),
         }
     }
 }

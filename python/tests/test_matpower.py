@@ -104,42 +104,38 @@ def test_the_case_setpoints_are_held():
 
 @needs_case14
 def test_a_batch_starts_from_the_solved_base_case():
-    """`start="last"` starts every scenario from the last `solve()`: the
+    """`start="base"` starts every scenario from the model's power flow: the
     voltages the linear start reaches, and no Newton step for a scenario
     that is the base case itself."""
-    model = gridoxide.Model.load(CASE14).compile()
-    _, p, q = model.bus_spec()
-    scenarios = [[(i, p[i] * f, q[i] * f) for i in range(len(p))] for f in (0.6, 0.8, 1.0)]
-    linear = model.solve_batch(scenarios, threads=2, tol=1e-10)
-
-    model.solve(init="flat", tol=1e-10)
-    model.set_scenarios(scenarios)
-    from_base = model.solve_batch(threads=2, start="last", tol=1e-10)
-    for a, b in zip(linear, from_base):
-        assert b.converged
-        assert b.voltage_mag == pytest.approx(a.voltage_mag, abs=1e-8)
-        assert b.voltage_ang == pytest.approx(a.voltage_ang, abs=1e-8)
-    assert from_base[2].iterations == 1   # one mismatch evaluation, no step
+    model = gridoxide.Model.load(CASE14)
+    scenarios = [
+        {"loads": {id: (l.p * f, l.q * f) for id, l in model.loads.items()}}
+        for f in (0.6, 0.8, 1.0)
+    ]
+    linear = model.power_flows(scenarios, threads=2, tol=1e-10)
+    from_base = model.power_flows(scenarios, threads=2, start="base", tol=1e-10)
+    assert from_base.status == ["converged"] * 3
+    for a, b in [(linear.v_pu, from_base.v_pu), (linear.angle, from_base.angle)]:
+        assert memoryview(b).tolist() == pytest.approx(memoryview(a).tolist(), abs=1e-8)
+    assert from_base.iterations[2] == 1   # one mismatch evaluation, no step
     with pytest.raises(ValueError, match="unknown start"):
-        model.solve_batch(start="base")
+        model.power_flows(scenarios, start="last")
 
 
 @needs_case14
-def test_branch_ids_join_an_outage_to_its_row():
+def test_an_outage_is_named_after_its_row():
     """Every branch in service is named after its row of `mpc.branch`, so an N-1 sweep by row
     reaches the right branch."""
-    model = gridoxide.Model.load(CASE14).compile()
-    ids = model.branch_ids()
-    assert sorted(int(i.split()[-1]) for i in ids) == list(range(1, 21))
-    assert len(ids) == model.n_branches
-    model.solve(init="flat", tol=1e-10)
+    model = gridoxide.Model.load(CASE14)
+    branches = model.dc_power_flow().branches
+    assert sorted(int(i.split()[-1]) for i in branches) == list(range(1, 21))
     # Row 1 (buses 1-2) is a plain line, row 8 (buses 4-7) a transformer;
     # neither outage islands a bus.
-    outages = [[ids.index("branch 1")], [ids.index("branch 8")]]
-    results = model.solve_contingencies(outages, threads=2, start="last", tol=1e-10)
-    assert [status for status, _, _ in results] == ["converged", "converged"]
-    base = model.voltage_mag()
-    assert results[0][1] != pytest.approx(base, abs=1e-6)
+    found = model.power_flows([{"out": ["branch 1"]}, {"out": ["branch 8"]}], start="base", tol=1e-10)
+    assert found.status == ["converged", "converged"]
+    base = model.power_flow(tol=1e-10)
+    first = dict(zip(found.nodes, memoryview(found.v_pu).tolist()))
+    assert first != pytest.approx(base.v_pu, abs=1e-6)
 
 
 @needs_case14

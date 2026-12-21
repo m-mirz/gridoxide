@@ -104,7 +104,9 @@ They are on the model's DC power flow, by id: see
 
 ### AC contingency screening
 
-For the full nonlinear answer rather than the DC approximation:
+`Model.power_flows` does the same by id: see
+[Many power flows](./model.md#many-power-flows). For the full nonlinear answer rather than the DC
+approximation:
 
 ```python
 results = grid.solve_contingencies([[b] for b in range(grid.n_branches)])

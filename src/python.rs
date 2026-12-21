@@ -35,6 +35,7 @@ use crate::powerflow::linear::DcApproximation;
 use crate::powerflow::linear::DcIslandStatus;
 use crate::powerflow::solver::{JacobianBackend, SolveStatus};
 
+mod batch;
 mod compiled;
 mod dc_power_flow;
 mod estimation;
@@ -2425,6 +2426,7 @@ fn _gridoxide(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<model::PyFault>()?;
     m.add_class::<model::PyQvCurve>()?;
     m.add_class::<dc_power_flow::PyDcPowerFlow>()?;
+    m.add_class::<batch::PyPowerFlows>()?;
     m.add_class::<security::PySecurityAnalysis>()?;
     m.add_class::<estimation::PyStateEstimation>()?;
     m.add_class::<estimation::PyResidual>()?;
