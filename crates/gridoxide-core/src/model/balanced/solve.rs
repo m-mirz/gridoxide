@@ -3,7 +3,8 @@
 use num_complex::Complex;
 
 use super::super::{
-    ConverterFlow, Flow, Model, ModelError, PowerFlow, RemoteVoltage, Table, TapResult, Voltage,
+    ConverterFlow, Flow, Island, Model, ModelError, PowerFlow, RemoteVoltage, Table, TapResult,
+    Voltage,
 };
 use super::{BalancedNetwork, Solved, capability, dispatched, ends_of};
 use crate::network::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
@@ -71,6 +72,14 @@ impl BalancedNetwork {
             }
         }
 
+        let shift = (outer.and_then(|o| o.slack.as_ref()))
+            .map(|s| &s.shift[..])
+            .filter(|s| s.len() == buses.len());
+        let behind =
+            (self.grid_branch.iter().flatten()).map(|&b| (self.lines[b].from, self.lines[b].to));
+        let islands = Island::read(model, &self.topology, &report.islands, base, shift, behind);
+        let q_limited = self.q_limited(model, outer);
+
         let transformers = transformers.to_vec();
         let flow = PowerFlow {
             converged: report.stats.status == SolveStatus::Converged,
@@ -88,6 +97,8 @@ impl BalancedNetwork {
             areas,
             taps,
             remote,
+            islands,
+            q_limited,
             notes,
         };
         Ok(Solved {
@@ -164,6 +175,21 @@ impl BalancedNetwork {
                 }
             })
             .collect()
+    }
+
+    /// The nodes of the buses that the outer loop switched from holding their voltage to holding a
+    /// reactive limit, in the order it did, each once.
+    fn q_limited(&self, model: &Model, outer: Option<&OuterLoopOutcome>) -> Vec<String> {
+        let mut seen = vec![false; self.buses.len()];
+        let mut nodes = Vec::new();
+        for &bus in outer.into_iter().flat_map(|o| &o.q_limit_switches) {
+            if std::mem::replace(&mut seen[bus], true) {
+                continue;
+            }
+            let at = model.nodes.ids().iter().zip(&self.topology.bus_of_node);
+            nodes.extend((at.filter(|(_, at)| **at == Some(bus))).map(|(id, _)| id.clone()));
+        }
+        nodes
     }
 
     /// What the machines that hold the voltage of another node reached, by id.

@@ -1,7 +1,8 @@
 //! A power flow's result by the ids of the model.
 
-use super::Table;
+use super::{Model, Table, Topology};
 use crate::powerflow::outerloop::{ControllerOutcome, RemoteOutcome};
+use crate::powerflow::solver::{IslandReport, IslandStatus};
 
 /// `T` is `f64` for a balanced result and `[f64; 3]` for phases a, b and c.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -63,9 +64,82 @@ pub struct RemoteVoltage {
     pub outcome: RemoteOutcome,
 }
 
+/// A part of the grid that no line, transformer or closed switch joins to the rest, and how its
+/// solve ended.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Island {
+    pub status: IslandStatus,
+    /// Its nodes, by id, in the order of [`Model::nodes`].
+    pub nodes: Vec<String>,
+    /// The nodes at its angle reference: none where it has no source, and more than one where it
+    /// has too many.
+    pub references: Vec<String>,
+    /// The most power, MW or MVAr, that the solution leaves unbalanced at one of its buses. `None`
+    /// where it was not solved.
+    pub mismatch: Option<f64>,
+    /// What its generators were moved by together, MW, where the solve shared out the imbalance.
+    pub shared: Option<f64>,
+}
+
+impl Island {
+    /// The islands of a balanced solve, whose mismatches are per unit of `base` MVA. `behind`
+    /// pairs the bus that holds the voltage behind an external grid's impedance with the bus of its
+    /// node.
+    pub(super) fn read(
+        model: &Model,
+        topology: &Topology,
+        reports: &[IslandReport],
+        base: f64,
+        shift: Option<&[f64]>,
+        behind: impl IntoIterator<Item = (usize, usize)>,
+    ) -> Vec<Island> {
+        let buses = topology.kv.len();
+        let mut island_of = vec![None; buses];
+        let mut reference = vec![false; buses];
+        // Past the buses of nodes are those the network adds: star points, which are never a
+        // reference, and the voltages behind external grids, which stand for their node.
+        let behind: std::collections::HashMap<usize, usize> = behind.into_iter().collect();
+        let of = |bus: usize| match bus {
+            bus if bus < buses => Some(bus),
+            bus => behind.get(&bus).copied(),
+        };
+        for (k, report) in reports.iter().enumerate() {
+            for bus in report.bus_indices.iter().filter_map(|&i| of(i)) {
+                island_of[bus].get_or_insert(k);
+            }
+            for bus in report.slack_indices.iter().filter_map(|&i| of(i)) {
+                reference[bus] = true;
+            }
+        }
+        let mut islands: Vec<Island> = (reports.iter())
+            .map(|report| Island {
+                status: report.status,
+                nodes: Vec::new(),
+                references: Vec::new(),
+                mismatch: report.max_mismatch.map(|m| m * base),
+                shared: shift.map(|s| report.bus_indices.iter().map(|&i| s[i]).sum::<f64>() * base),
+            })
+            .collect();
+        for (id, at) in model.nodes.ids().iter().zip(&topology.bus_of_node) {
+            let Some((island, at)) = at.and_then(|at| Some((island_of[at]?, at))) else {
+                continue;
+            };
+            let island = &mut islands[island];
+            island.nodes.push(id.to_string());
+            if reference[at] {
+                island.references.push(id.to_string());
+            }
+        }
+        // Those of star points alone.
+        islands.retain(|island| !island.nodes.is_empty());
+        islands
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PowerFlow<T> {
-    /// Where this is false, nothing below is a solution.
+    /// Where this is false, nothing below is a solution: [`islands`](Self::islands) say where it
+    /// failed.
     pub converged: bool,
     pub iterations: usize,
     /// By node. One out of service, or without a connection to a reference, is not in it.
@@ -91,6 +165,12 @@ pub struct PowerFlow<T> {
     pub taps: Vec<TapResult>,
     /// For each generator or converter that holds the voltage of another node.
     pub remote: Vec<RemoteVoltage>,
+    /// Each island with a node in service. Empty for three phases, whose solve does not tell its
+    /// islands apart from its phases.
+    pub islands: Vec<Island>,
+    /// The nodes whose machines reached a reactive limit and stopped holding their voltage, in the
+    /// order they did, where the analysis was to hold the limits.
+    pub q_limited: Vec<String>,
     /// What was decided for the model where it left something open.
     pub notes: Vec<String>,
 }

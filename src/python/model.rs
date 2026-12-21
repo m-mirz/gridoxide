@@ -23,9 +23,10 @@ use crate::model::{
     Fault, Flow, IecNetwork, Model, ModelError, PowerFlow, ShortCircuit, ShortCircuitMethod,
     ShortCircuitOptions, StateEstimation, Table, TapResult, Voltage,
 };
-use crate::model::{ImbalanceSharing, RemoteVoltage};
+use crate::model::{ImbalanceSharing, Island, RemoteVoltage};
 use crate::powerflow::PowerFlowOptions;
 use crate::powerflow::outerloop::{ControllerOutcome, RemoteOutcome};
+use crate::powerflow::solver::IslandStatus;
 use crate::powerflow::{PowerFlowInit, PowerFlowMethod};
 use crate::shortcircuit::{FaultType, VoltageScaling};
 
@@ -1173,6 +1174,24 @@ fn tap(py: Python<'_>, t: &TapResult) -> PyResult<Py<PyDict>> {
     Ok(dict.unbind())
 }
 
+fn island(py: Python<'_>, i: &Island) -> PyResult<Py<PyDict>> {
+    let dict = PyDict::new(py);
+    // A result that did not converge raises before this.
+    let status = match i.status {
+        IslandStatus::NoReferenceBus => "no_reference",
+        IslandStatus::AmbiguousReferenceBus => "several_references",
+        IslandStatus::Converged | IslandStatus::MaxIterationsReached | IslandStatus::Singular => {
+            "converged"
+        }
+    };
+    dict.set_item("status", status)?;
+    dict.set_item("nodes", &i.nodes)?;
+    dict.set_item("references", &i.references)?;
+    dict.set_item("mismatch", i.mismatch)?;
+    dict.set_item("shared", i.shared)?;
+    Ok(dict.unbind())
+}
+
 fn remote(py: Python<'_>, r: &RemoteVoltage) -> PyResult<Py<PyDict>> {
     let dict = PyDict::new(py);
     dict.set_item("machine", &r.machine)?;
@@ -1368,6 +1387,15 @@ pub struct PyPowerFlow {
     /// `"held"`, `"insensitive"` where it barely moves that voltage, `"unfinished"`, or
     /// `"at_reactive_limit"`.
     remote: Vec<Py<PyDict>>,
+    /// A dict for each part of the grid that nothing joins to the rest: its `status`,
+    /// `"converged"`, `"no_reference"` where it has no source, or `"several_references"`; its
+    /// `nodes` and the `references` among them; the `mismatch` the solution leaves, MW or MVAr;
+    /// and what its generators were moved by together, `shared`, MW, where the imbalance was
+    /// shared out.
+    islands: Vec<Py<PyDict>>,
+    /// The nodes whose machines reached a reactive limit and stopped holding their voltage, in the
+    /// order they did.
+    q_limited: Vec<String>,
     /// What was decided for the model where it left something open.
     notes: Vec<String>,
 }
@@ -1413,6 +1441,10 @@ impl PyPowerFlow {
             remote: (r.remote.iter())
                 .map(|r| remote(py, r))
                 .collect::<PyResult<_>>()?,
+            islands: (r.islands.iter())
+                .map(|i| island(py, i))
+                .collect::<PyResult<_>>()?,
+            q_limited: r.q_limited,
             notes: r.notes,
         })
     }

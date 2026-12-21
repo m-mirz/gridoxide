@@ -38,7 +38,7 @@ result = model.power_flow(
     sharing="equal",           # who takes up the imbalance
     init="flat",               # where Newton's method starts
 )
-result.taps, result.remote, result.notes, result.unsupplied
+result.taps, result.remote, result.notes, result.unsupplied, result.islands, result.q_limited
 ```
 
 - `sharing` is `"reference"` (the default: what is at the angle reference), `"capability"` (the
