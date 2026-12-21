@@ -70,6 +70,7 @@ pub fn to_model(ds: &CimDataset, mode: CgmesTopologyMode) -> Result<Model, Cgmes
         terminals,
         without_node: 0,
         motors_without_rating: 0,
+        normal_steps: 0,
         droops: HashSet::new(),
         flow_ends: HashMap::new(),
     };
@@ -92,6 +93,12 @@ pub fn to_model(ds: &CimDataset, mode: CgmesTopologyMode) -> Result<Model, Cgmes
         model.notes.push(format!(
             "{} asynchronous machines have no rated power: they feed nothing into a short circuit",
             reader.motors_without_rating
+        ));
+    }
+    if reader.normal_steps > 0 {
+        model.notes.push(format!(
+            "{} tap changer(s) have no step in the SSH: read at their normalStep",
+            reader.normal_steps
         ));
     }
     if reader.without_node > 0 {
@@ -319,6 +326,8 @@ struct Reader<'a> {
     terminals: Terminals<'a>,
     without_node: usize,
     motors_without_rating: usize,
+    /// Tap changers of the transformers read that the SSH gives no step: at their `normalStep`.
+    normal_steps: usize,
     /// The compensators whose voltage droops below the one they are set to.
     droops: HashSet<String>,
     /// The transformer each terminal is of, and which end of it: 0 is `from`.
@@ -717,6 +726,9 @@ impl<'a> Reader<'a> {
                     });
                 }
             }
+            self.normal_steps += (ends.iter())
+                .map(|e| changers.at_normal_step(self.ds, e.mrid()))
+                .sum::<usize>();
             // As `two_windings` has them, end 1 is `to`.
             let two = ends.len() == 2;
             for (k, (end, terminal)) in ends.iter().zip(&terminals).enumerate() {
