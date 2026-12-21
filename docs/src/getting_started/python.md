@@ -201,9 +201,6 @@ where nothing was solved).
 
 ### More of it
 
-- `grid.qv_curve(bus)` — the [Q-V curve](../powerflow/qv.md) of a bus.
-- `grid.machine_dispatch()` — the reactive power of each machine, where several hold one bus
-  ([Reactive Limits](../powerflow/q_limits.md)).
 - `grid.outer_loops()`, `q_limit_switches()`, `slack_shift()`, `tap_controllers()`, `tap_positions()` and
   `remote_voltage_control()` — what the controls of the last solve did.
 

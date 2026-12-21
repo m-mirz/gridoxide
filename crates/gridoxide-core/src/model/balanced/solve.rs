@@ -54,9 +54,9 @@ impl BalancedNetwork {
 
         let (rest, extra) = self.balancing(model, buses, ybus, outer)?;
         let (external_grids, by_grid) = self.external_grid_flows(model, &rest, flow)?;
-        let (generators, converters) =
-            self.outputs(model, buses, &supplied, &by_grid, &rest, &extra)?;
         let mut notes = self.notes.clone();
+        let (generators, converters) =
+            self.outputs(model, buses, &supplied, &by_grid, &rest, &extra, &mut notes)?;
         note_generators_past_limits(model, &generators, &extra, &mut notes);
         let areas = self.area_exports(model, buses, transformers, outer, &mut notes);
         for (id, _) in converters.iter().filter(|(_, c)| c.p != 0.0) {
@@ -289,8 +289,9 @@ impl BalancedNetwork {
 
     /// What each generator in service feeds in, and each converter draws. Those that hold a voltage
     /// share their bus's reactive power by their ranges, and the first generator at the reference
-    /// takes up the active power that balances the grid: MATPOWER's rules.
-    #[allow(clippy::type_complexity)]
+    /// takes up the active power that balances the grid: MATPOWER's rules. A note names each
+    /// generator that this leaves past a reactive limit.
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
     fn outputs(
         &self,
         model: &Model,
@@ -299,6 +300,7 @@ impl BalancedNetwork {
         by_grid: &[bool],
         rest: &[Complex<f64>],
         extra: &[f64],
+        notes: &mut Vec<String>,
     ) -> Result<(Table<Flow<f64>>, Table<ConverterFlow<f64>>), ModelError> {
         let base = model.base_mva;
         let mut output = Table::default();
@@ -363,12 +365,25 @@ impl BalancedNetwork {
             let lowest: f64 = group.iter().map(|g| g.low).sum();
             let range: f64 = group.iter().map(|g| g.high - g.low).sum();
             let by_range = range.is_finite() && range > 1e-9 * base;
+            // By range, each machine is as far into its own range as the bus is into theirs
+            // together, so one is past a limit only where all are.
             for g in group {
                 let q = if by_range {
                     g.low + (total - lowest) * (g.high - g.low) / range
                 } else {
                     total / group.len() as f64
                 };
+                // Beyond by more than the tolerance it was found to.
+                let past = [(g.high, q - g.high), (g.low, g.low - q)]
+                    .into_iter()
+                    .find(|(_, by)| *by > 1e-3);
+                if let (Some((limit, _)), false) = (past, g.converter) {
+                    notes.push(format!(
+                        "generator \"{}\" feeds in {q:.1} MVAr to hold its voltage, past its \
+                         limit of {limit} MVAr",
+                        g.id
+                    ));
+                }
                 if g.converter {
                     converters.get_mut(&g.id).expect("it is in service").q = -q;
                 } else {

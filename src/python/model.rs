@@ -660,6 +660,44 @@ impl PyModel {
         CompiledModel::new(&lock(&self.model), backend, &retain, dc_approximation)
     }
 
+    /// The reactive power it takes to hold `node` at each voltage from `v_max` down to `v_min`, by
+    /// `step`, all per unit of its nominal voltage: its Q-V curve, and the margin at the nose.
+    ///
+    /// What holds the node is a condenser without limits; everything else keeps its reactive limits
+    /// if `enforce_q_limits`. `refine` finds the nose from a parabola through the points around
+    /// the lowest. `tol` (per unit) and `max_iter` are each point's power flow's.
+    ///
+    /// Raises `ValueError` for a node that holds the angle reference, is out of service or has no
+    /// supply, and for an empty range.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (node, *, v_max=1.10, v_min=0.40, step=0.01, refine=true, enforce_q_limits=false, tol=None, max_iter=None))]
+    fn qv_curve(
+        &self,
+        py: Python<'_>,
+        node: &str,
+        v_max: f64,
+        v_min: f64,
+        step: f64,
+        refine: bool,
+        enforce_q_limits: bool,
+        tol: Option<f64>,
+        max_iter: Option<usize>,
+    ) -> PyResult<PyQvCurve> {
+        let mut options = crate::model::QvOptions {
+            v_max,
+            v_min,
+            step,
+            refine,
+            ..Default::default()
+        };
+        let pf = &mut options.power_flow;
+        pf.enforce_q_limits = enforce_q_limits;
+        pf.tol = tol.unwrap_or(pf.tol);
+        pf.max_iter = max_iter.unwrap_or(pf.max_iter);
+        let curve = py.detach(|| lock(&self.model).qv_curve(node, options));
+        PyQvCurve::new(py, curve.map_err(analysis_error)?)
+    }
+
     /// Finds the cheapest dispatch of the generators within the limits of the model. Every generator
     /// in service needs a cost and its limits.
     ///
@@ -1246,6 +1284,75 @@ impl PyPowerFlow {
             taps: r.taps.iter().map(|t| tap(py, t)).collect::<PyResult<_>>()?,
             notes: r.notes,
         })
+    }
+}
+
+/// The Q-V curve of a node: what `Model.qv_curve` found.
+#[pyclass(frozen, get_all, module = "gridoxide", name = "ModelQvCurve")]
+pub struct PyQvCurve {
+    node: String,
+    /// `"nose_found"`, `"nose_not_reached"` where the curve still falls at `v_min`, so that the
+    /// nose's margin is a lower bound, or `"failed"` where too few points converged.
+    status: &'static str,
+    /// The voltages held that converged, per unit of the node's nominal one, from the highest down.
+    voltage: Vec<f64>,
+    /// At each, the reactive power fed in at the node to hold it, MVAr. Negative is drawn.
+    q: Vec<f64>,
+    /// At each, Newton's iterations.
+    iterations: Vec<usize>,
+    /// The bottom of the curve as a dict: `voltage`, `q`, `margin` (`-q`, MVAr: larger is
+    /// stronger) and `refined`, whether it is from the parabola. `None` if the curve failed.
+    nose: Option<Py<PyDict>>,
+    /// The voltages held whose power flow did not converge.
+    failed: Vec<f64>,
+    /// The node's voltage without anything added, per unit; NaN if that power flow did not
+    /// converge.
+    base_voltage: f64,
+    /// Whether a generator holds the node's voltage already: then `q` includes what it fed in.
+    already_controlled: bool,
+}
+
+impl PyQvCurve {
+    fn new(py: Python<'_>, c: crate::model::QvCurve) -> PyResult<Self> {
+        use crate::model::QvStatus;
+        let nose = match c.nose {
+            Some(n) => {
+                let dict = PyDict::new(py);
+                dict.set_item("voltage", n.voltage)?;
+                dict.set_item("q", n.q)?;
+                dict.set_item("margin", n.margin)?;
+                dict.set_item("refined", n.refined)?;
+                Some(dict.unbind())
+            }
+            None => None,
+        };
+        Ok(Self {
+            node: c.node,
+            status: match c.status {
+                QvStatus::NoseFound => "nose_found",
+                QvStatus::NoseNotReached => "nose_not_reached",
+                QvStatus::Failed => "failed",
+            },
+            voltage: c.points.iter().map(|p| p.voltage).collect(),
+            q: c.points.iter().map(|p| p.q).collect(),
+            iterations: c.points.iter().map(|p| p.iterations).collect(),
+            nose,
+            failed: c.failed,
+            base_voltage: c.base_voltage,
+            already_controlled: c.already_controlled,
+        })
+    }
+}
+
+#[pymethods]
+impl PyQvCurve {
+    fn __repr__(&self) -> String {
+        format!(
+            "ModelQvCurve(node={:?}, status={:?}, points={})",
+            self.node,
+            self.status,
+            self.voltage.len()
+        )
     }
 }
 

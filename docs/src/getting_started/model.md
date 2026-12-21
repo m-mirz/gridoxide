@@ -228,7 +228,25 @@ with `(p, q)` into the branch at each end; `generators` and `external_grids` wit
 
 Generators and converters that hold one bus's voltage together share its reactive power in proportion to
 their ranges, and the first generator at the reference takes up the active power that balances the grid.
-These are MATPOWER's rules.
+These are MATPOWER's rules. Each one is then as far into its own reactive range as the bus is into theirs
+together, so one is past a limit only where all are; `notes` names each generator past one. See
+[Reactive Limits](../powerflow/q_limits.md#which-machine-not-just-which-bus).
+
+## Q-V curves
+
+`m.qv_curve(node)` finds how much reactive power it takes to hold a node at each voltage from
+`v_max` down to `v_min`, and the margin at the nose of that curve, in MVAr: larger is stronger.
+Voltages are per unit of the node's nominal one.
+
+```python
+curve = m.qv_curve("bus 14", v_min=0.2)
+curve.status            # "nose_found", or "nose_not_reached" where the margin is a lower bound
+curve.nose["margin"]    # MVAr
+curve.voltage, curve.q  # the curve, from the highest voltage down
+```
+
+What holds the node is a condenser without limits. A node that holds the angle reference has no
+curve. See [Q-V Curves](../powerflow/qv.md) for the method.
 
 ## Short circuits
 

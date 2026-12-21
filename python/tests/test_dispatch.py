@@ -1,10 +1,11 @@
-"""Per-machine reactive dispatch through the binding.
+"""How the generators that hold one node share its reactive power, on RealGrid.
 
-The physics is gated in `tests/cgmes_sv_test.rs`, against RealGrid's own
-published per-terminal solution. What is checked here is that the binding
-reaches it and that the shapes are what the docstring promises.
+`tests/cgmes_sv_test.rs` holds each generator's reactive power against
+RealGrid's published solution. What is checked here is that the shares are
+within each generator's own limits and in the proportion of their ranges.
 """
 
+import collections
 from pathlib import Path
 
 import pytest
@@ -21,62 +22,56 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture(scope="module")
-def solved():
+def realgrid():
     if not REALGRID.exists():
         pytest.skip(f"missing fixture: {REALGRID}")
-    model = gridoxide.Model.load(REALGRID, buses="reported").compile()
-    model.solve(enforce_q_limits=True, max_outer=60, max_iter=60)
-    return model
+    return gridoxide.Model.load(REALGRID, buses="reported")
 
 
-def test_it_attributes_each_bus_to_its_machines(solved):
-    split = solved.machine_dispatch()
-    assert split, "RealGrid has voltage-controlled buses"
-
-    shared = [b for b in split if len(b["machines"]) > 1]
-    assert len(shared) >= 62, "RealGrid's shared-control buses"
-
-    for bus in split:
-        assert bus["basis"] in ("explicit", "capability", "uniform")
-        summed = sum(m["q"] for m in bus["machines"])
-        assert summed == pytest.approx(bus["attributed"], abs=1e-12)
-        assert bus["attributed"] + bus["unattributed"] == pytest.approx(bus["required"], abs=1e-12)
-        for m in bus["machines"]:
-            assert m["q_min"] - 1e-9 <= m["q"] <= m["q_max"] + 1e-9
-            assert 0.0 <= m["share"] <= 1.0
-        assert sum(m["share"] for m in bus["machines"]) == pytest.approx(1.0)
+@pytest.fixture(scope="module")
+def solved(realgrid):
+    return realgrid.power_flow(enforce_q_limits=True, max_iter=60)
 
 
-def test_shares_are_proportional_to_capability(solved):
-    """RealGrid states a usable reactive range, so the split has a real basis."""
-    shared = [b for b in solved.machine_dispatch() if len(b["machines"]) > 1]
-    by_capability = [b for b in shared if b["basis"] == "capability"]
-    assert len(by_capability) >= 60
-
-    bus = by_capability[0]
-    ranges = [m["q_max"] - m["q_min"] for m in bus["machines"]]
-    total = sum(ranges)
-    for m, r in zip(bus["machines"], ranges):
-        assert m["share"] == pytest.approx(r / total)
+def holding(model, result):
+    """The generators that hold each node's voltage, by node."""
+    by_node = collections.defaultdict(list)
+    for id, g in model.generators.items():
+        if g.voltage is not None and id in result.generators:
+            by_node[g.node].append(id)
+    return by_node
 
 
-def test_no_reactive_power_is_left_unattributed(solved):
-    """Every regulated bus's machines account for what the solve put there.
-
-    RealGrid used to leave some unattributed where a load shared the bus: the
-    clamp bounded the *net* injection by the machines' own capability. The
-    importer now shifts the bound by the load.
-    """
-    split = solved.machine_dispatch()
-    short = [(b["bus"], b["unattributed"]) for b in split if abs(b["unattributed"]) > 1e-6]
-    assert short == []
+def test_each_generator_stays_within_its_own_limits(realgrid, solved):
+    shared = {n: ids for n, ids in holding(realgrid, solved).items() if len(ids) > 1}
+    assert len(shared) >= 62, "RealGrid's nodes that several generators hold"
+    for ids in shared.values():
+        for id in ids:
+            g = realgrid.generators[id]
+            assert g.q_min - 1e-6 <= solved.generators[id][1] <= g.q_max + 1e-6
+    assert not [n for n in solved.notes if "MVAr" in n]
 
 
-def test_a_model_without_machines_returns_nothing():
-    """No generator of this grid holds a voltage, so there is nothing to attribute."""
-    m = gridoxide.Model.load(ROOT / "tests/data/pgm/powerflow/symmetric/line/input.json").compile()
-    m.solve()
-    assert m.machine_dispatch() == []
+def test_shares_are_as_far_into_each_range(realgrid, solved):
+    """Each generator at a node is as far into its own reactive range as the
+    node is into theirs together."""
+    shared = [ids for ids in holding(realgrid, solved).values() if len(ids) > 1]
+    for ids in shared:
+        gens = [realgrid.generators[id] for id in ids]
+        into = [(solved.generators[id][1] - g.q_min) / (g.q_max - g.q_min) for id, g in zip(ids, gens)]
+        assert into == pytest.approx([into[0]] * len(into), abs=1e-9)
+
+
+def test_a_generator_past_its_limit_is_noted(realgrid):
+    """Without the limits held, the result says which generators are past
+    them."""
+    result = realgrid.power_flow(max_iter=60)
+    past = [n for n in result.notes if "MVAr to hold its voltage, past its limit" in n]
+    assert past
+    for note in past:
+        id = note.split('"')[1]
+        g = realgrid.generators[id]
+        assert not g.q_min <= result.generators[id][1] <= g.q_max
 
 
 REMOTE = ROOT / "tests/data/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged"

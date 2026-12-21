@@ -37,6 +37,7 @@ mod equipment;
 mod estimation;
 mod iec;
 mod measurement;
+mod qv;
 mod result;
 mod reuse;
 mod security;
@@ -58,6 +59,7 @@ pub use estimation::{
 };
 pub use iec::{Correction, Decision, IecNetwork};
 pub use measurement::{MeasuredAt, Measurement, Reading};
+pub use qv::{QvCurve, QvNose, QvOptions, QvPoint, QvStatus};
 pub use result::{ConverterFlow, Flow, PowerFlow, TapResult, Voltage};
 pub use security::{
     BranchEnd, Contingency, Curative, EndFlow, ImbalanceSharing, Limit, PastLimit,

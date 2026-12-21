@@ -627,6 +627,114 @@ fn nodes_joined_by_a_line_share_a_base() {
     );
 }
 
+/// A Q-V curve is per unit of the node's own voltage and in MVAr: at a node of 380 kV on a 400 kV
+/// base it is the curve of its bus, its voltages scaled by 400/380 and its reactive power by the
+/// base, and it crosses zero where the power flow puts the node.
+#[test]
+fn a_qv_curve_is_of_the_node() {
+    use gridoxide::analysis::qv;
+    use gridoxide::model::{QvOptions, QvStatus};
+
+    let mut model = Model::new(100.0);
+    for (id, kv) in [("a", 400.0), ("b", 400.0), ("c", 380.0)] {
+        model.nodes.insert(id, Node::new(kv));
+    }
+    model
+        .external_grids
+        .insert("grid", ExternalGrid::ideal("a", 400.0));
+    model.lines.insert("ab", Line::new("a", "b", 0.5, 5.0));
+    model.lines.insert("bc", Line::new("b", "c", 0.5, 5.0));
+    model.loads.insert("load", Load::new("c", 300.0, 100.0));
+    let options = QvOptions {
+        v_min: 0.2,
+        ..Default::default()
+    };
+    let curve = model.qv_curve("c", options.clone()).unwrap();
+    assert_eq!(curve.status, QvStatus::NoseFound);
+    let at = solved(&model).voltages.get("c").unwrap().pu;
+    assert!(
+        (curve.base_voltage - at).abs() < 1e-6,
+        "{} against {at}",
+        curve.base_voltage
+    );
+    for p in &curve.points {
+        let past = p.voltage - at;
+        assert!(
+            past.abs() < 0.01 || past.signum() == p.q.signum(),
+            "{p:?} with the node at {at}"
+        );
+    }
+
+    let network = model.balanced().unwrap();
+    let ratio = 400.0 / 380.0;
+    let bus = qv::qv_curve(
+        &network.buses,
+        &network.lines,
+        &network.transformers,
+        &network.shunts,
+        2,
+        qv::QvOptions {
+            v_max: options.v_max / ratio,
+            v_min: options.v_min / ratio,
+            step: options.step / ratio,
+            ..Default::default()
+        },
+    );
+    assert_eq!(bus.points.len(), curve.points.len());
+    for (b, n) in bus.points.iter().zip(&curve.points) {
+        assert!((b.voltage * ratio - n.voltage).abs() < 1e-12, "{b:?} {n:?}");
+        assert!((b.q * 100.0 - n.q).abs() < 1e-9, "{b:?} {n:?}");
+    }
+    let nose = curve.nose.unwrap();
+    assert!((bus.nose.unwrap().margin_pu * 100.0 - nose.margin).abs() < 1e-9);
+
+    assert!(
+        matches!(model.qv_curve("a", options.clone()), Err(ModelError::Invalid(why)) if why.contains("angle reference"))
+    );
+    assert!(
+        matches!(model.qv_curve("d", options), Err(ModelError::Invalid(why)) if why.contains("no node"))
+    );
+}
+
+/// A generator that holding its voltage takes past a reactive limit is named, unless the power flow
+/// holds the limits. At the angle reference nothing holds them: case14's draws 16.5 MVAr, where its
+/// lower limit is 0.
+#[test]
+fn a_generator_past_its_reactive_limit_is_noted() {
+    let mut model = matpower::to_model(&case("matpower/case14.m")).unwrap();
+    let result = solved(&model);
+    let past = |notes: &[String]| -> Vec<String> {
+        (notes.iter())
+            .filter(|n| n.contains("MVAr to hold its voltage"))
+            .cloned()
+            .collect()
+    };
+    let reference = past(&result.notes);
+    assert_eq!(reference.len(), 1, "{reference:?}");
+    assert!(
+        reference[0].contains("\"gen 1\" feeds in -16.5 MVAr"),
+        "{reference:?}"
+    );
+    let (id, q) = (model.generators.iter())
+        .filter(|(id, g)| g.voltage.is_some() && *id != "gen 1")
+        .map(|(id, _)| (id.to_string(), result.generators.get(id).unwrap().q))
+        .find(|(_, q)| *q > 5.0)
+        .expect("case14 has a generator that feeds in reactive power");
+    model.generators.get_mut(&id).unwrap().q_max = Some(q - 5.0);
+
+    let notes = past(&solved(&model).notes);
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[1].contains(&format!("\"{id}\"")), "{notes:?}");
+    let held = model
+        .power_flow(PowerFlowOptions {
+            enforce_q_limits: true,
+            ..options()
+        })
+        .unwrap();
+    let held = past(&held.notes);
+    assert!(held.len() == 1 && held[0].contains("\"gen 1\""), "{held:?}");
+}
+
 /// A tap changer that is a table of one equal step each is the one given by its step, and a table
 /// without a step per position is refused.
 #[test]

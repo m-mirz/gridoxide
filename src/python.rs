@@ -2421,6 +2421,7 @@ fn _gridoxide(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<model::PyPowerFlow>()?;
     m.add_class::<model::PyShortCircuit>()?;
     m.add_class::<model::PyFault>()?;
+    m.add_class::<model::PyQvCurve>()?;
     m.add_class::<security::PySecurityAnalysis>()?;
     m.add_class::<estimation::PyStateEstimation>()?;
     m.add_class::<estimation::PyResidual>()?;
