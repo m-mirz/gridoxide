@@ -52,12 +52,11 @@ def test_convert_then_solve_converges(tmp_path):
     out_path = tmp_path / "test_case.json"
     convert(m_path, out_path)
 
-    model = gridoxide.Model.load(out_path).compile()
-    model.solve()
-    vm = model.voltage_mag()
-    # The two nodes, and the voltage behind the source's impedance, which is held.
-    assert model.bus_ids()[:2] == ["1", "2"] and model.bus_ids()[2].endswith("source")
-    assert vm[2] == pytest.approx(1.0, abs=1e-6)
+    model = gridoxide.Model.load(out_path)
+    # The two nodes, and the voltage behind the source's impedance.
+    bus_ids = model.arrays().bus_ids
+    assert bus_ids[:2] == ["1", "2"] and bus_ids[2].endswith("source")
+    assert set(model.power_flow().v_pu) == {"1", "2"}
 
 
 def test_repeated_convert_calls_do_not_share_id_state(tmp_path):
@@ -88,12 +87,10 @@ needs_case14 = pytest.mark.skipif(not CASE14.exists(), reason="benchmark-grids s
 
 @needs_case14
 def test_the_case_setpoints_are_held():
-    model = gridoxide.Model.load(CASE14).compile()
-    model.solve(init="flat", tol=1e-8)
-    assert model.bus_ids() == [f"bus {n}" for n in range(1, 15)]
-    numbers = range(1, 15)
-    vm = dict(zip(numbers, model.voltage_mag()))
-    va = dict(zip(numbers, model.voltage_ang()))
+    found = gridoxide.Model.load(CASE14).power_flow(init="flat", tol=1e-8)
+    assert list(found.v_pu) == [f"bus {n}" for n in range(1, 15)]
+    vm = {int(node.split()[1]): v for node, v in found.v_pu.items()}
+    va = {int(node.split()[1]): a for node, a in found.angle.items()}
     # The generators' Vg, which case14's Vm column happens to round to.
     for bus, vg in {1: 1.06, 2: 1.045, 3: 1.01, 6: 1.07, 8: 1.09}.items():
         assert vm[bus] == pytest.approx(vg, abs=1e-12)
@@ -166,10 +163,9 @@ def test_refuses_a_case_that_edits_its_matrices():
 def test_reads_a_written_case(tmp_path):
     path = tmp_path / "test_case.m"
     path.write_text(CASE_M.replace("mpc.branch", "mpc.gen = [\n\t1\t0\t0\t0\t0\t1.0\t1\t1;\n];\nmpc.branch"))
-    model = gridoxide.Model.load(path).compile()
-    model.solve()
-    assert model.bus_ids() == ["bus 1", "bus 2"]
-    assert model.voltage_mag()[1] < 1.0
+    found = gridoxide.Model.load(path).power_flow()
+    assert list(found.v_pu) == ["bus 1", "bus 2"]
+    assert found.v_pu["bus 2"] < 1.0
 
 
 THREE_BUS_M = """
@@ -197,9 +193,10 @@ def test_state_estimation_reads_the_case_directly(tmp_path):
     MATPOWER's formulas determine that state; the estimate recovers it."""
     path = tmp_path / "three_bus.m"
     path.write_text(THREE_BUS_M)
-    pf = gridoxide.Model.load(path).compile()
-    pf.solve(tol=1e-12)
-    v = [cmath.rect(m, a) for m, a in zip(pf.voltage_mag(), pf.voltage_ang())]
+    pf = gridoxide.Model.load(path).power_flow(tol=1e-12)
+    vm = list(pf.v_pu.values())
+    va = [math.radians(a) for a in pf.angle.values()]
+    v = [cmath.rect(m, a) for m, a in zip(vm, va)]
 
     base = 100.0
     branches = [(0, 1, 0.01, 0.08, 0.02, 1.0, 0.0), (1, 2, 0.02, 0.10, 0.01, 0.98, 2.0)]
@@ -227,10 +224,10 @@ def test_state_estimation_reads_the_case_directly(tmp_path):
     assert se.objective == pytest.approx(0.0, abs=1e-12)
     assert se.unused == {}
     assert list(se.v_pu) == ["bus 1", "bus 2", "bus 3"]
-    assert list(se.v_pu.values()) == pytest.approx(pf.voltage_mag(), abs=1e-8)
+    assert list(se.v_pu.values()) == pytest.approx(vm, abs=1e-8)
     angles = [math.radians(a) for a in se.angle.values()]
-    shift = angles[0] - pf.voltage_ang()[0]
-    assert [a - shift for a in angles] == pytest.approx(pf.voltage_ang(), abs=1e-8)
+    shift = angles[0] - va[0]
+    assert [a - shift for a in angles] == pytest.approx(va, abs=1e-8)
 
 
 def test_state_estimation_refuses_what_the_case_does_not_have(tmp_path):

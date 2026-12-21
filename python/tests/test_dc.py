@@ -28,10 +28,6 @@ def dc(path=TRANSMISSION, **kwargs):
     return gridoxide.Model.load(path).dc_power_flow(**kwargs)
 
 
-def compiled(path=TRANSMISSION):
-    return gridoxide.Model.load(path).compile()
-
-
 def test_dc_solves_and_conserves_power():
     flow = dc()
     assert len(flow.flows) == len(flow.branches)
@@ -65,15 +61,14 @@ def test_the_two_dc_approximations_are_both_reachable():
 
 
 def test_method_selection_and_validation():
-    model = compiled()
-    for method in ("newton_raphson", "dc", "linear_impedance"):
-        model.solve(method)
-        assert len(model.voltage_mag()) == model.n_buses
+    model = gridoxide.Model.load(TRANSMISSION)
+    for method in ("newton_raphson", "linear_impedance"):
+        assert set(model.power_flow(method=method).v_pu) == set(model.dc_power_flow().nodes)
 
     with pytest.raises(ValueError, match="unknown method"):
-        model.solve("nonsense")
-    with pytest.raises(ValueError, match="newton_raphson"):
-        model.solve("dc", enforce_q_limits=True)
+        model.power_flow(method="nonsense")
+    with pytest.raises(ValueError, match="dc_power_flow"):
+        model.power_flow(method="dc")
 
 
 def test_dc_flows_are_the_ac_ones_but_for_the_losses():

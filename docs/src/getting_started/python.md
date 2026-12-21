@@ -24,112 +24,41 @@ package's own PyPI landing page and carries a full worked example of the PGM for
 ## One grid, several analyses
 
 `gridoxide.Model` loads a grid once, to be changed by the ids of its equipment and analysed again: see
-[The Model](./model.md). For many runs on one grid, `model.compile()` makes a `CompiledModel`, below.
-Continuation and AC sensitivities each still read a file of their own, as does `gridoxide.dynamics`, beside
+[The Model](./model.md). Many power flows at once (`power_flows`), the DC power flow and its sensitivity
+factors (`dc_power_flow`), Q-V curves and the network as arrays (`arrays`) are there too. Continuation and
+AC sensitivities each still read a file of their own, as does `gridoxide.dynamics`, beside
 `Model.simulate`.
 
-## `CompiledModel`: many runs on one grid
-
-A `CompiledModel` is the model as the solvers take it: buses and branches by index, values per unit on
-`base_mva` and on each bus's base voltage.
+### The power flow's options
 
 ```python
-model = gridoxide.Model.load("case14.m")
-grid = model.compile()
-grid.solve()
-voltage = dict(zip(grid.bus_ids(), grid.voltage_mag()))
+result = model.power_flow(
+    enforce_q_limits=True,     # a generator at a reactive limit stops holding its voltage
+    control_taps=True,         # tap changers with a `control` move to hold it
+    sharing="equal",           # who takes up the imbalance
+    init="flat",               # where Newton's method starts
+)
+result.taps, result.remote, result.notes, result.unsupplied
 ```
 
-It is a snapshot. A later change to the model does not reach it, and nothing done with it changes the
-model. To analyse a changed model, compile it again.
+- `sharing` is `"reference"` (the default: what is at the angle reference), `"capability"` (the
+  generators in service that participate, by their `p_max`) or `"equal"` (the nodes where a generator
+  holds a voltage, each alike).
+- `init` is `"linear_impedance"` (the default), `"flat"` (1 per unit and the set-points) or `"dc"` (the
+  angles of a DC power flow).
+- `method="linear_impedance"` is one linear solve with every load and generator a constant admittance
+  (power-grid-model's `CalculationMethod.linear`): a start, not a solution. See
+  [The Constant-Admittance Linearization](../powerflow/linear_impedance.md). The DC power flow, which is
+  another algorithm, is `model.dc_power_flow()`: see [DC (Bθ) Power Flow](../powerflow/dc.md).
+- The controls are [outer loops](../powerflow/outer_loops.md). The result's `taps` says where each tap
+  changer went, and `remote` what each generator or converter that holds the voltage of another node
+  reached. The model keeps its own positions and set-points.
 
-- `model.compile(backend="klu_native", retain=None, dc_approximation="ignore_r")` — `backend` is one of
-  those [below](#backends-available-from-python), `retain` is for [switches](#switches), and
-  `dc_approximation` for [linear methods](#linear-methods).
-- `grid.n_buses`, `grid.n_branches`, `grid.base_mva`. A bus is a node, or several joined by closed
-  switches. After those come the star points of three-winding transformers, and a bus behind the
-  impedance of each external grid that has one.
-- `grid.bus_ids()` and `grid.branch_ids()` name what each index is of, and `grid.bus_of(node)` is the
-  index of a node, `None` for one out of service.
-- `grid.solve(method="newton_raphson", tol=1e-6, max_iter=20, init="linear_impedance", ...)` raises
-  `RuntimeError` if it does not converge, or if the matrix of a direct method is singular. The controls
-  `enforce_q_limits`, `control_taps`, `distribute_slack` and `slack_weights` are
-  [outer loops](../powerflow/outer_loops.md).
-- `grid.voltage_mag()`, `grid.voltage_ang()` and `grid.voltage_kv()`: per unit, radians and kV, by bus.
-- `grid.branch_flow_p()`: active power into each branch at its `from` end, per unit, by branch.
+The model keeps the symbolic factorization of its last power flow, as described in
+[Backends and Factorization Reuse](../solvers/backends.md), so after a change of a value only the first
+solve pays for it.
 
-### Reusing the factorization
-
-Each solve starts afresh, but keeps the symbolic factorization of the one before, as described in
-[Backends and Factorization Reuse](../solvers/backends.md), so only the first pays for it. `reset()`
-drops what is kept, which is of use to time a first solve again.
-
-Many scenarios of injections are one call, in parallel:
-
-```python
-bus = grid.bus_of("bus 9")
-results = grid.solve_batch([[(bus, -0.1 * k, 0.0)] for k in range(10)])   # (bus, p, q), per unit
-print([r.converged for r in results], results[0].voltage_mag)
-```
-
-- `grid.solve_batch(scenarios, threads=None, start="linear", tol=1e-6, max_iter=20)`: what a scenario
-  does not name keeps its value. `start="last"` starts each from the last `solve()`.
-- `grid.solve_batch_scaled(scales)`: one scenario per factor on every injection.
-
-### Linear methods
-
-`method` selects between three solvers. `"newton_raphson"` is the default and the full nonlinear
-solve; `"dc"` is real Bθ; `"linear_impedance"` is the complex constant-admittance linearization
-(power-grid-model's `CalculationMethod.linear`). The two are different algorithms rather than two
-spellings of one — see [DC (Bθ) Power Flow](../powerflow/dc.md) and
-[The Constant-Admittance Linearization](../powerflow/linear_impedance.md).
-
-```python
-grid.solve("dc")
-flows = grid.branch_flow_p()          # per unit, at each branch's `from` end
-pickup = grid.dc_slack_pickup()       # [(buses, p)] per connected part
-```
-
-- `grid.dc_slack_pickup()` / `grid.dc_max_residual()` — per-island reference supply, and the
-  solve's residual (round-off on a healthy network; large means `B` was ill-conditioned).
-- `dc_approximation` is `"ignore_r"` (default, `b = 1/x`, what every other tool computes) or
-  `"ignore_g"` (`b = x/(r²+x²)`, the exact coefficient). They differ only where `r/x` varies across
-  the network — a uniform ratio makes the difference a pure rescaling of the angles. It is given to
-  `compile()`, as the sensitivity factors depend on it too.
-
-### DC sensitivity factors (PTDF and LODF)
-
-They are on the model's DC power flow, by id: see
-[The Model](./model.md#dc-power-flow-and-sensitivity-factors).
-
-### AC contingency screening
-
-`Model.power_flows` does the same by id: see
-[Many power flows](./model.md#many-power-flows). For the full nonlinear answer rather than the DC
-approximation:
-
-```python
-results = grid.solve_contingencies([[b] for b in range(grid.n_branches)])
-for id, (status, vm, va) in zip(grid.branch_ids(), results):
-    if status != "converged" or min(vm) < 0.9:
-        print(f"outage of {id}: {status}, min |V| = {min(vm):.3f}")
-```
-
-- `grid.solve_contingencies(contingencies, threads=None, start="linear", tol=1e-6, max_iter=20)` — one
-  entry per scenario, each a list of branches to take out. Returns a `ContingencyResult` per
-  scenario, in order, which unpacks as `(status, voltage_mag, voltage_ang)` and also has
-  `iterations`. `status` is `"converged"`, `"max_iterations"` or `"singular"`; a contingency that
-  leaves an unsolvable network is a screening *result*, so it does not raise. `start="last"` starts
-  every outage from the last `solve()`, the solved base case.
-
-An outage that keeps the network connected is applied in place: each worker takes the outaged
-branches off its copy of the intact Y-bus, updates only the Jacobian entries they touch, solves,
-and restores both, so the symbolic factorization and the Jacobian's pattern are shared across the
-whole sweep, and kept between calls. Contingencies that sever the network fall back to a full
-rebuild, and their orphaned buses come back pinned to zero rather than as a spurious singular
-solve.
-
-A contingency may also lose a shunt, a generator, a load or a converter. That is a change of the model:
+A contingency that loses a shunt, a generator, a load or a converter is a change of the model:
 
 ```python
 outage = model.copy()
@@ -137,43 +66,9 @@ outage.generators["gen 2"].in_service = False
 outage.power_flow(enforce_q_limits=True)
 ```
 
-### Switches
-
-Closed switches make the nodes they join one bus. Those named in `retain` stay branches instead, of a
-very small reactance, so each has a flow and can be opened and closed:
-
-```python
-model = gridoxide.Model.load("cgmes_folder")
-grid = model.compile(retain=model.switches)      # or a list of ids
-grid.solve()
-flows = grid.branch_flow_p()
-for id, branch, is_open in grid.switches():
-    print(id, "open" if is_open else "closed", flows[branch])
-
-grid.set_switch(id, open=True)                   # in this compiled model only
-grid.solve()
-```
-
-Each one retained adds up to one bus. On SmallGrid, retaining none gives 167 buses and retaining all
-gives 1,369, so keep only those you intend to operate. A switch whose two ends are one bus all the same,
-by way of others that are merged, is no branch, as its position has no influence.
-
-**A switch is an ordinary branch to everything else.** Its `branch` index works with `lodf_column`,
-`outage_flows` and `solve_contingencies`, so a bus split is just a branch outage. See
-[Node-Breaker Topology](../cgmes/node_breaker.md) for what that costs in accuracy.
-
-### Whether every component solved
-
-`solve()` raises only for a component that did not converge. One with no angle reference, or
-several, is not a failure of Newton's and raises nothing; `grid.islands()` reports each component
-of the last solve as a dict of `status` (`"converged"`, `"max_iterations"`, `"singular"`,
-`"no_reference"`, `"ambiguous_reference"`), `buses`, `references` and `max_mismatch` (per-unit, `None`
-where nothing was solved).
-
-### More of it
-
-- `grid.outer_loops()`, `q_limit_switches()`, `slack_shift()`, `tap_controllers()`, `tap_positions()` and
-  `remote_voltage_control()` — what the controls of the last solve did.
+Closed switches make the nodes they join one bus. To open one, set its `open` and solve again: the
+buses are made anew. [Node-Breaker Topology](../cgmes/node_breaker.md) says how Rust keeps switches as
+branches instead.
 
 ## Analyses that read a file
 
@@ -255,7 +150,7 @@ for b in result.binding:
   cross-checked against each other, so this picks a dependency rather than an answer — see
   [Optimal Power Flow](../opf/index.md#why-keep-both).
 - `dc_approximation` defaults to `"ignore_g"` (`b = x/(r²+x²)`), the *opposite* of
-  `Model.compile`'s default and deliberately so — each matches what its own
+  `Model.dc_power_flow`'s default and deliberately so — each matches what its own
   field's reference tools compute. The choice moves which branch binds, so it is not cosmetic;
   see [Optimal Power Flow](../opf/index.md#which-susceptance--and-why-it-is-not-a-detail).
 - `result.objective` — total cost, $/h.
@@ -317,6 +212,8 @@ against the limits. `gridoxide.read_contingencies` reads the contingencies from 
 `to_sar` writes a SAR: see [Security Analysis and the SAR](../cgmes/security_analysis.md).
 
 ## Backends available from Python
+
+`model.power_flows(..., backend=...)` takes one of these; `model.power_flow()` uses the default.
 
 | Backend | Notes |
 |---|---|

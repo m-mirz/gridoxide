@@ -16,7 +16,6 @@ use serde_json::Value;
 
 use super::arrays::PyArrays;
 use super::batch::{self, PyPowerFlows};
-use super::compiled::CompiledModel;
 use super::dc_power_flow::PyDcPowerFlow;
 use super::estimation::{self, PyObservability, PyStateEstimation};
 use super::security::{self, PySecurityAnalysis};
@@ -24,8 +23,10 @@ use crate::model::{
     Fault, Flow, IecNetwork, Model, ModelError, PowerFlow, ShortCircuit, ShortCircuitMethod,
     ShortCircuitOptions, StateEstimation, Table, TapResult, Voltage,
 };
+use crate::model::{ImbalanceSharing, RemoteVoltage};
 use crate::powerflow::PowerFlowOptions;
-use crate::powerflow::outerloop::ControllerOutcome;
+use crate::powerflow::outerloop::{ControllerOutcome, RemoteOutcome};
+use crate::powerflow::{PowerFlowInit, PowerFlowMethod};
 use crate::shortcircuit::{FaultType, VoltageScaling};
 
 type Shared = Arc<Mutex<Model>>;
@@ -593,8 +594,20 @@ impl PyModel {
     ///
     /// `control_areas=True` moves the generators until each area has the `export` it is to, but for
     /// the one with the angle reference. The result's `generators` have what that took.
+    ///
+    /// `sharing` is who takes up what the schedule lacks: `"reference"`, what is at the angle
+    /// reference; `"capability"`, the generators in service that participate, by their `p_max`; or
+    /// `"equal"`, the nodes where a generator holds a voltage, each alike.
+    ///
+    /// `method` is `"newton_raphson"`, or `"linear_impedance"`, with every load and generator a
+    /// constant admittance: one linear solve, a start rather than a solution. `init` is where
+    /// Newton's method starts: `"linear_impedance"` from that solve, `"flat"` from 1 per unit and
+    /// the set-points, or `"dc"` from the angles of a DC power flow.
+    ///
+    /// A generator or converter that holds the voltage of another node always does; the result's
+    /// `remote` says what each reached.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (three_phase=false, *, enforce_q_limits=None, control_taps=false, control_areas=false, tol=None, max_iter=None))]
+    #[pyo3(signature = (three_phase=false, *, enforce_q_limits=None, control_taps=false, control_areas=false, sharing="reference", method="newton_raphson", init="linear_impedance", tol=None, max_iter=None))]
     fn power_flow(
         &self,
         py: Python<'_>,
@@ -602,6 +615,9 @@ impl PyModel {
         enforce_q_limits: Option<bool>,
         control_taps: bool,
         control_areas: bool,
+        sharing: &str,
+        method: &str,
+        init: &str,
         tol: Option<f64>,
         max_iter: Option<usize>,
     ) -> PyResult<PyPowerFlow> {
@@ -609,18 +625,52 @@ impl PyModel {
             if enforce_q_limits.is_some()
                 || control_taps
                 || control_areas
+                || sharing != "reference"
+                || method != "newton_raphson"
+                || init != "linear_impedance"
                 || tol.is_some()
                 || max_iter.is_some()
             {
                 return Err(PyValueError::new_err(
-                    "enforce_q_limits, control_taps, control_areas, tol and max_iter are for a \
-                     balanced power flow",
+                    "enforce_q_limits, control_taps, control_areas, sharing, method, init, tol \
+                     and max_iter are for a balanced power flow",
                 ));
             }
             let result = py.detach(|| lock(&self.model).power_flow_3ph());
             return PyPowerFlow::new(py, &self.model, result.map_err(analysis_error)?);
         }
-        let mut options = PowerFlowOptions::default();
+        let method = match method {
+            "newton_raphson" => PowerFlowMethod::NewtonRaphson,
+            "linear_impedance" => PowerFlowMethod::LinearImpedance,
+            "dc" => {
+                return Err(PyValueError::new_err(
+                    "the DC power flow is Model.dc_power_flow()",
+                ));
+            }
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown method '{other}', expected 'newton_raphson' or 'linear_impedance'"
+                )));
+            }
+        };
+        let init = match init {
+            "flat" => PowerFlowInit::Flat,
+            "linear_impedance" => PowerFlowInit::LinearImpedance,
+            "dc" => PowerFlowInit::Dc,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown init '{other}', expected 'flat', 'linear_impedance' or 'dc'"
+                )));
+            }
+        };
+        let sharing: ImbalanceSharing = sharing.parse().map_err(PyValueError::new_err)?;
+        let mut options = PowerFlowOptions {
+            method,
+            init,
+            distribute_slack: (lock(&self.model).slack_distribution(sharing))
+                .map_err(analysis_error)?,
+            ..Default::default()
+        };
         options.enforce_q_limits = enforce_q_limits.unwrap_or(options.enforce_q_limits);
         options.control_taps = control_taps;
         if control_areas {
@@ -694,39 +744,6 @@ impl PyModel {
     /// The network as the solvers take it, as plain arrays by bus: see `ModelArrays`.
     fn arrays(&self) -> PyResult<PyArrays> {
         self.with_model(PyArrays::new)
-    }
-
-    /// The model as the solvers take it, for many runs on one grid: see `CompiledModel`.
-    ///
-    /// `backend` factorizes Newton's matrix: `"klu_native"`, `"scalar"`, `"block"`, or `"klu"` where
-    /// the build has it.
-    ///
-    /// `retain` is the ids of switches that stay branches instead of making their two nodes one bus,
-    /// so that each has a flow and can be opened and closed: `retain=m.switches` for all. Each adds
-    /// up to one bus.
-    ///
-    /// `dc_approximation` is the susceptance DC solves and sensitivity factors take for a branch:
-    /// `"ignore_r"` for 1/x, or `"ignore_g"` for x/(r²+x²).
-    #[pyo3(signature = (*, backend="klu_native", retain=None, dc_approximation="ignore_r"))]
-    fn compile(
-        &self,
-        backend: &str,
-        retain: Option<&Bound<'_, PyAny>>,
-        dc_approximation: &str,
-    ) -> PyResult<CompiledModel> {
-        let retain: Vec<String> = match retain {
-            None => Vec::new(),
-            Some(ids) if ids.is_instance_of::<PyString>() => {
-                return Err(PyValueError::new_err(
-                    "retain takes several ids: retain=[\"...\"] for one",
-                ));
-            }
-            Some(ids) => ids
-                .try_iter()?
-                .map(|id| id?.extract())
-                .collect::<PyResult<_>>()?,
-        };
-        CompiledModel::new(&lock(&self.model), backend, &retain, dc_approximation)
     }
 
     /// Solves the DC power flow: the angles alone, every voltage at 1 per unit and no losses, and a
@@ -1156,6 +1173,24 @@ fn tap(py: Python<'_>, t: &TapResult) -> PyResult<Py<PyDict>> {
     Ok(dict.unbind())
 }
 
+fn remote(py: Python<'_>, r: &RemoteVoltage) -> PyResult<Py<PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("machine", &r.machine)?;
+    dict.set_item("node", &r.node)?;
+    dict.set_item("target", r.target)?;
+    dict.set_item("reached", r.reached)?;
+    dict.set_item("setpoint", r.setpoint)?;
+    dict.set_item("moves", r.moves)?;
+    let outcome = match r.outcome {
+        RemoteOutcome::Held => "held",
+        RemoteOutcome::Insensitive => "insensitive",
+        RemoteOutcome::Unfinished => "unfinished",
+        RemoteOutcome::AtReactiveLimit => "at_reactive_limit",
+    };
+    dict.set_item("outcome", outcome)?;
+    Ok(dict.unbind())
+}
+
 fn voltage_scaling(name: &str) -> PyResult<VoltageScaling> {
     match name {
         "max" => Ok(VoltageScaling::Maximum),
@@ -1327,6 +1362,12 @@ pub struct PyPowerFlow {
     /// `"closest"` where no position comes closer, `"insensitive"` where it has no influence on
     /// what it is to hold, `"hunting"` or `"unfinished"`.
     taps: Vec<Py<PyDict>>,
+    /// A dict for each generator or converter that holds the voltage of another node: its
+    /// `machine`, the `node` it holds, the `target` and what it `reached` there, kV, the
+    /// `setpoint` it holds at its own node for it, kV, how often it `moves`, and the `outcome`:
+    /// `"held"`, `"insensitive"` where it barely moves that voltage, `"unfinished"`, or
+    /// `"at_reactive_limit"`.
+    remote: Vec<Py<PyDict>>,
     /// What was decided for the model where it left something open.
     notes: Vec<String>,
 }
@@ -1369,6 +1410,9 @@ impl PyPowerFlow {
             dc_lines: by_id(py, &r.dc_lines, |py, v| v.to_py(py))?,
             areas: by_id(py, &r.areas, |py, v| v.to_py(py))?,
             taps: r.taps.iter().map(|t| tap(py, t)).collect::<PyResult<_>>()?,
+            remote: (r.remote.iter())
+                .map(|r| remote(py, r))
+                .collect::<PyResult<_>>()?,
             notes: r.notes,
         })
     }

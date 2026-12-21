@@ -2,9 +2,9 @@
 //!
 //! `cargo run --release --example pf_profile --features matpower,klu -- case.m [repeats]`
 //!
-//! Times `PersistentSolver::solve` from a flat start the way
-//! `CompiledModel.solve(init="flat")` drives it — clone the buses, solve on a
-//! cached factorization — and then the same Newton loop re-run by hand with a
+//! Times `PersistentSolver::solve` from a flat start the way a model's
+//! `power_flow(init="flat")` drives it — clone the buses, solve on a cached
+//! factorization — and then the same Newton loop re-run by hand with a
 //! clock on each phase, per backend. The two totals should agree; the phases
 //! say which one to work on.
 

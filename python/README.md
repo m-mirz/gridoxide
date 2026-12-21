@@ -60,23 +60,17 @@ print(model.power_flow().v_pu)
 
 ## Many runs on one grid
 
-`Model.compile()` makes a `CompiledModel`: the grid as the solvers take it, by index and in per unit. It
-is a snapshot, so a later change to the model does not reach it. Only its first solve pays for the
-symbolic factorization.
-
 ```python
-grid = model.compile()
-grid.solve()
-print(dict(zip(grid.bus_ids(), grid.voltage_mag())))
+model = gridoxide.Model.load("case14.m")
 
-# One list of (bus, p, q) per scenario, per unit of grid.base_mva. The rest keeps its values.
-bus = grid.bus_of("2")
-for result in grid.solve_batch([[(bus, -0.01 * k, 0.0)] for k in range(100)]):
-    print(result.converged, result.voltage_mag[bus])
+# Many power flows at once, each a change of the model by id, in parallel.
+found = model.power_flows([{"loads": {"load 3": (30 * f, 10 * f)}} for f in (0.8, 0.9, 1.1)])
+outages = model.power_flows([{"out": [b]} for b in model.dc_power_flow().branches])
+print(found.status, found.nodes, memoryview(found.v_pu).tolist())
 
-# Every outage of one branch.
-for id, result in zip(grid.branch_ids(), grid.solve_contingencies([[b] for b in range(grid.n_branches)])):
-    print(id, result.status)
+# The DC power flow, which keeps its factorization for the sensitivity factors.
+dc = model.dc_power_flow()
+print(dc.ptdf_column("bus 9"), dc.outage_flows("branch 3"))
 ```
 
 ## Building input grids
@@ -119,15 +113,17 @@ in the main repo for a standalone (not part of this package) converter.
 
 - `Model.load(path)` reads a grid, and `model.power_flow()` and `model.optimal_power_flow()` analyse it.
   Elements are in tables by their ids (`model.lines`, `model.loads`, ...), in MW, kV and ohm.
-- `model.compile(backend="klu_native")` makes a `CompiledModel` with `solve()`, batches, contingencies, DC
-  sensitivity factors and Q-V curves.
+- `model.power_flows(scenarios)` solves many changes at once, `model.dc_power_flow()` gives the DC
+  power flow with its sensitivity factors, `model.qv_curve(node)` a Q-V curve and `model.arrays()` the
+  network as the solvers take it.
 
 The [Python guide](https://github.com/m-mirz/gridoxide/blob/main/docs/src/getting_started/python.md) has
 all of it.
 
 ### Backends
 
-`backend` selects the linear solver used inside the Newton-Raphson Jacobian:
+`model.power_flows(..., backend=...)` selects the linear solver used inside the Newton-Raphson
+Jacobian; `model.power_flow()` uses the default:
 
 | Backend | Notes |
 |---|---|

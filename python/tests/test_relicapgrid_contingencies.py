@@ -47,7 +47,7 @@ def decoded(area):
 
 
 def ybus(model):
-    rows, columns, g, b = model.ybus_triplets()
+    rows, columns, g, b = model.ybus()
     return {(r, c): complex(x, y) for r, c, x, y in zip(rows, columns, g, b)}
 
 
@@ -88,8 +88,8 @@ def test_an_outage_removes_its_equipment_and_nothing_else(contingency, equipment
     shunt from its bus's, an injection from the scheduled power, and an HVDC link's
     power from both its ends."""
     area = home(contingency)
-    objects, intact = decoded(area), base(area).compile()
-    out = take_out(base(area).copy(), [equipment]).compile()
+    objects, intact = decoded(area), base(area).arrays()
+    out = take_out(base(area).copy(), [equipment]).arrays()
     (_, p, _), (_, p_out, _) = intact.bus_spec(), out.bus_spec()
     moved = {bus: after - before for bus, (before, after) in enumerate(zip(p, p_out)) if abs(after - before) > 1e-9}
     admittances = changed(ybus(intact), ybus(out))
@@ -128,13 +128,12 @@ def test_the_outage_equals_one_written_into_the_ssh(contingency, equipment, cls,
             path = str(path)
         paths.append(path)
     limits = {"enforce_q_limits": area != "Espheim"}
-    derived = take_out(base(area).copy(), named).compile()
-    derived.solve(**limits)
-    edited = gridoxide.Model.load(paths, buses="reported").compile()
-    edited.solve(**limits)
-    assert edited.n_buses == derived.n_buses
-    assert edited.voltage_mag() == pytest.approx(derived.voltage_mag(), abs=1e-9)
-    assert edited.voltage_ang() == pytest.approx(derived.voltage_ang(), abs=1e-9)
+    derived = take_out(base(area).copy(), named)
+    edited = gridoxide.Model.load(paths, buses="reported")
+    assert edited.arrays().n_buses == derived.arrays().n_buses
+    derived, edited = derived.power_flow(**limits), edited.power_flow(**limits)
+    assert edited.v_pu == pytest.approx(derived.v_pu, abs=1e-9)
+    assert edited.angle == pytest.approx(derived.angle, abs=1e-7)
 
 
 def run(files, names, **limits):
@@ -148,9 +147,9 @@ def run(files, names, **limits):
         if any(e not in held for e in equipment):
             absent.append(name)
             continue
-        outage = take_out(model.copy(), equipment).compile()
+        outage = take_out(model.copy(), equipment)
         try:
-            outage.solve(**limits)
+            outage.power_flow(**limits)
             solved += 1
         except RuntimeError:
             stalled.append(name)

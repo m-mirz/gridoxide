@@ -83,14 +83,13 @@ def test_remote_voltage_control_moves_the_control_onto_the_machine():
     if not REMOTE.exists():
         pytest.skip(f"missing fixture: {REMOTE}")
     m = gridoxide.Model.load(REMOTE, buses="reported")
-    model = m.compile()
-    model.solve(enforce_q_limits=True, max_outer=60, max_iter=60)
+    found = m.power_flow(enforce_q_limits=True, max_iter=60)
 
-    reports = model.remote_voltage_control()
-    assert len(reports) == 1
-    r = reports[0]
+    assert len(found.remote) == 1
+    r = found.remote[0]
     assert r["outcome"] == "held"
-    assert r["controller_bus"] != r["controlled_bus"]
-    assert r["reached"] == pytest.approx(r["target"], abs=2e-4)
+    assert r["reached"] == pytest.approx(r["target"], rel=2e-4)
     assert r["moves"] >= 1
-    assert m.generators[r["machine"]].voltage_node == model.bus_ids()[r["controlled_bus"]]
+    machine = m.generators[r["machine"]]
+    assert r["node"] == machine.voltage_node != machine.node
+    assert r["reached"] == pytest.approx(found.v_kv[r["node"]], rel=1e-9)

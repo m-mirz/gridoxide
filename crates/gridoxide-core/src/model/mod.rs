@@ -64,7 +64,7 @@ pub use estimation::{
 pub use iec::{Correction, Decision, IecNetwork};
 pub use measurement::{MeasuredAt, Measurement, Reading};
 pub use qv::{QvCurve, QvNose, QvOptions, QvPoint, QvStatus};
-pub use result::{ConverterFlow, Flow, PowerFlow, TapResult, Voltage};
+pub use result::{ConverterFlow, Flow, PowerFlow, RemoteVoltage, TapResult, Voltage};
 pub use security::{
     BranchEnd, Contingency, Curative, EndFlow, ImbalanceSharing, Limit, PastLimit,
     SecurityAnalysis, SecurityOptions, Violation, Worst,

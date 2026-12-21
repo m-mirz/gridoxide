@@ -23,13 +23,11 @@ use pyo3::prelude::*;
 
 use crate::network::build_ybus;
 use crate::pgm::PgmInput;
-use crate::powerflow::batch::{BusOverride, Scenario};
 use crate::powerflow::linear::DcApproximation;
 use crate::powerflow::solver::{JacobianBackend, SolveStatus};
 
 mod arrays;
 mod batch;
-mod compiled;
 mod dc_power_flow;
 mod estimation;
 #[cfg(feature = "gpu")]
@@ -64,83 +62,6 @@ fn parse_dc_approximation(name: &str, parameter: &str) -> PyResult<DcApproximati
             "unknown {parameter} '{other}', expected 'ignore_r' (b = 1/x) or \
              'ignore_g' (b = x/(r²+x²))"
         ))),
-    }
-}
-
-/// `solve_batch`'s `(bus_index, p_spec, q_spec)` lists as scenarios.
-fn overrides_to_scenarios(scenarios: Vec<Vec<(usize, f64, f64)>>) -> Vec<Scenario> {
-    scenarios
-        .into_iter()
-        .map(|overrides| {
-            Scenario::new(
-                overrides
-                    .into_iter()
-                    .map(|(bus, p, q)| BusOverride::new(bus).p(p).q(q))
-                    .collect(),
-            )
-        })
-        .collect()
-}
-
-/// One scenario's outcome from [`CompiledModel::solve_batch`]. Carries
-/// voltages plus the convergence detail `solver::SolveStats` now returns
-/// instead of printing.
-#[pyclass]
-struct BatchResult {
-    /// Per-bus voltage magnitude in per-unit, in node order.
-    #[pyo3(get)]
-    voltage_mag: Vec<f64>,
-    /// Per-bus voltage angle in radians, in node order.
-    #[pyo3(get)]
-    voltage_ang: Vec<f64>,
-    /// Newton iterations this scenario used.
-    #[pyo3(get)]
-    iterations: usize,
-    #[pyo3(get)]
-    converged: bool,
-    /// Max |mismatch| at the final iteration.
-    #[pyo3(get)]
-    max_mismatch: f64,
-}
-
-/// One contingency's outcome from [`CompiledModel::solve_contingencies`].
-///
-/// It used to be a `(status, voltage_mag, voltage_ang)` tuple, and still
-/// unpacks and indexes as one. An object keeps the voltages in Rust until a
-/// caller reads them: building every scenario's Python lists inside the call
-/// held the interpreter lock for a sixth of an eight-thread N-1 sweep.
-#[pyclass]
-struct ContingencyResult {
-    #[pyo3(get)]
-    status: &'static str,
-    /// Newton iterations this contingency used.
-    #[pyo3(get)]
-    iterations: usize,
-    /// Per-bus voltage magnitude in per-unit, in node order.
-    #[pyo3(get)]
-    voltage_mag: Vec<f64>,
-    /// Per-bus voltage angle in radians, in node order.
-    #[pyo3(get)]
-    voltage_ang: Vec<f64>,
-}
-
-#[pymethods]
-impl ContingencyResult {
-    fn __len__(&self) -> usize {
-        3
-    }
-
-    /// `(status, voltage_mag, voltage_ang)`, as the tuple it replaced.
-    fn __getitem__(&self, py: Python<'_>, index: isize) -> PyResult<Py<PyAny>> {
-        use pyo3::IntoPyObjectExt;
-        match if index < 0 { index + 3 } else { index } {
-            0 => self.status.into_py_any(py),
-            1 => self.voltage_mag.clone().into_py_any(py),
-            2 => self.voltage_ang.clone().into_py_any(py),
-            _ => Err(pyo3::exceptions::PyIndexError::new_err(
-                "a contingency result has three items",
-            )),
-        }
     }
 }
 
@@ -1970,13 +1891,10 @@ fn _gridoxide(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<estimation::PyObservability>()?;
     #[cfg(feature = "opf")]
     m.add_class::<model::PyOptimalPowerFlow>()?;
-    m.add_class::<compiled::CompiledModel>()?;
     #[cfg(feature = "cgmes")]
     {
         m.add_function(wrap_pyfunction!(security::read_contingencies, m)?)?;
     }
-    m.add_class::<BatchResult>()?;
-    m.add_class::<ContingencyResult>()?;
     m.add_class::<Float64Buffer>()?;
     #[cfg(feature = "gpu")]
     m.add_class::<gpu::GpuBatchSolver>()?;

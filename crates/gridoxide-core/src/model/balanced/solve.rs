@@ -2,7 +2,9 @@
 
 use num_complex::Complex;
 
-use super::super::{ConverterFlow, Flow, Model, ModelError, PowerFlow, Table, TapResult, Voltage};
+use super::super::{
+    ConverterFlow, Flow, Model, ModelError, PowerFlow, RemoteVoltage, Table, TapResult, Voltage,
+};
 use super::{BalancedNetwork, Solved, capability, dispatched, ends_of};
 use crate::network::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
 use crate::network::{
@@ -40,6 +42,7 @@ impl BalancedNetwork {
         });
         let ybus = restamped.as_ref().unwrap_or(ybus);
         let taps = self.tap_results(model, outer);
+        let remote = self.remote_results(model, outer);
 
         let base = model.base_mva;
         let params = branch_params(&self.lines, transformers);
@@ -84,6 +87,7 @@ impl BalancedNetwork {
             dc_lines: self.dc.currents(model),
             areas,
             taps,
+            remote,
             notes,
         };
         Ok(Solved {
@@ -157,6 +161,34 @@ impl BalancedNetwork {
                     before: c.initial_position,
                     position: c.final_position,
                     outcome: c.outcome,
+                }
+            })
+            .collect()
+    }
+
+    /// What the machines that hold the voltage of another node reached, by id.
+    fn remote_results(
+        &self,
+        model: &Model,
+        outer: Option<&OuterLoopOutcome>,
+    ) -> Vec<RemoteVoltage> {
+        let kv = &self.topology.kv;
+        (outer.into_iter().flat_map(|o| &o.remote))
+            .map(|r| {
+                let held = (model.generators.get(&r.machine))
+                    .map(|g| g.voltage_node.as_ref().unwrap_or(&g.node))
+                    .or_else(|| {
+                        (model.converters.get(&r.machine))
+                            .map(|c| c.voltage_node.as_ref().unwrap_or(&c.node))
+                    });
+                RemoteVoltage {
+                    machine: r.machine.clone(),
+                    node: held.cloned().unwrap_or_default(),
+                    target: r.target * kv[r.controlled_bus],
+                    reached: r.reached * kv[r.controlled_bus],
+                    setpoint: r.setpoint * kv[r.controller_bus],
+                    moves: r.moves,
+                    outcome: r.outcome,
                 }
             })
             .collect()
