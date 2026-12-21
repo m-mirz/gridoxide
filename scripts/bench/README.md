@@ -30,13 +30,13 @@ binaries fail to link. That's an expected PyO3 constraint, not a gridoxide issue
 ```python
 import gridoxide
 
-model = gridoxide.Model.load("grid.json").compile(backend="klu")
-model.solve()
-print(model.voltage_mag(), model.voltage_ang())
+model = gridoxide.Model.load("grid.json")
+found = model.power_flows([{}], threads=1, backend="klu")   # a batch of one, no change
+print(found.nodes, memoryview(found.v_pu).tolist())
 ```
 
-`CompiledModel` wraps `solver::PersistentSolver`, so repeated `.solve()` calls reuse the cached symbolic
-factorization — matching how every other tool here is driven (construct once, time repeated solve calls with
+The model keeps the batch's worker and the symbolic factorization it worked out, so repeated calls reuse
+it — matching how every other tool here is driven (construct once, time repeated solve calls with
 `time.perf_counter()`). All comparisons below are warm-vs-warm.
 
 ## 1. Generate a synthetic benchmark grid
@@ -399,18 +399,23 @@ VIRTUAL_ENV=$PWD/.venv-jax .venv-jax/bin/maturin develop --release --features py
 .venv-jax/bin/python scripts/bench/jax_oracle.py .case-cache/case118.json 8
 ```
 
-It consumes gridoxide's *own* Y-bus and bus arrays (`ybus_triplets`, `bus_spec`, `initial_guess`,
+It consumes gridoxide's *own* Y-bus and bus arrays (`Model.arrays()`: `ybus`, `bus_spec`, `initial_guess`,
 `zip_term_counts`) rather than re-deriving the model. That is the point: if the oracle built its own model, a
 disagreement could equally be a converter difference as a solver bug. Max |dVm| against `klu`:
 
-| case | buses | 1. oracle vs klu | 2. **BDE vs independent** | 3. oracle vs BatchSolver |
+| case | buses | 1. oracle vs klu | 2. **BDE vs independent** | 3. oracle vs the batch by id |
 |---|---|---|---|---|
-| case14 | 15 | 4.4e-16 | 4.4e-16 | 6.7e-16 |
-| case118 | 119 | 1.1e-15 | 1.3e-15 | 1.2e-15 |
-| case_illinois200 | 201 | 6.4e-15 | 2.7e-14 | 6.5e-11 |
-| case300 | 301 | 1.5e-14 | 3.5e-14 | 6.5e-14 |
-| case1354pegase | 1,355 | 3.9e-14 | 1.2e-13 | 7.5e-14 |
-| case1888rte | 1,889 | 1.4e-13 | 4.6e-13 | 3.1e-12 |
+| case14 | 15 | 2.2e-16 | 2.2e-16 | 6.7e-16 |
+| case118 | 119 | 1.4e-15 | 6.7e-16 | 1.9e-15 |
+| case_illinois200 | 201 | 8.2e-15 | 2.0e-14 | 6.5e-11 |
+| case300 | 301 | 2.1e-14 | 1.9e-14 | 1.0e-13 |
+| case1354pegase | 1,355 | 3.2e-14 | 7.3e-14 | 8.9e-14 |
+| case1888rte | 1,889 | 1.4e-13 | 2.6e-13 | 3.1e-12 |
+
+Check 3 scales every load and every generator's output by id in `Model.power_flows`, and the oracle works
+out the same change per bus from those ids on its own, so it also checks how a change by id reaches the
+buses. Eight scenarios each, fewer where the dense solve caps them (four on case1354pegase, three on
+case1888rte).
 
 **Column 2 is the one that matters.** Stacking B scenarios into one block-diagonal matrix and taking a single
 LU should be equivalent to B independent solves — what lets an AMD GPU path work without a batched

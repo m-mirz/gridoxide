@@ -21,14 +21,17 @@ Build the bindings first:
     maturin develop --release --features python        # scalar + block
     maturin develop --release --features python,klu     # + klu
 
-`CompiledModel.solve()` reuses cached symbolic factorization across calls
-on the same model (it wraps `solver::PersistentSolver` directly) — this
-script's repeated-call timing is a *warm* number by construction, the same
-way every other tool's `bench_*.py` script is warm (one persistent model
-object, reused across the 5 timed calls). There is no separate cold/warm
-mode here the way `bench_network.rs` has one, since a fresh
-`CompiledModel` per call would just be reimplementing that binary's `cold`
-mode in slower Python for no benefit.
+Each solve is `Model.power_flows([{}], threads=1, backend=...)`: a batch of
+one scenario that changes nothing, Newton's method on the chosen backend from
+the linear initial guess, with voltages per node as buffers.
+`Model.power_flow()` has no backend choice, and takes longer for its result
+by id, flows included: on case1354pegase 2.9 ms against 1.8 ms per solve. The model keeps the batch's worker and the symbolic
+factorization it worked out, so this script's repeated-call timing is a
+*warm* number by construction, the same way every other tool's `bench_*.py`
+script is warm (one persistent model object, reused across the 5 timed
+calls). There is no separate cold/warm mode here the way `bench_network.rs`
+has one, since a fresh model per call would just be reimplementing that
+binary's `cold` mode in slower Python for no benefit.
 """
 import sys
 import time
@@ -39,20 +42,24 @@ path = sys.argv[1] if len(sys.argv) > 1 else "grid_bench_input.json"
 backend = sys.argv[2] if len(sys.argv) > 2 else "scalar"
 
 t0 = time.perf_counter()
-model = gridoxide.Model.load(path).compile(backend=backend)
+model = gridoxide.Model.load(path)
 t1 = time.perf_counter()
 print(f"model construction: {(t1 - t0) * 1e3:.3f} ms", file=sys.stderr)
 
-n_node = model.n_buses
+
+def solve(model):
+    return model.power_flows([{}], threads=1, backend=backend)
+
 
 # Warm-up (first-call overhead — including the first, uncached symbolic
 # factorization), then timed runs.
-model.solve()
+found = solve(model)
+n_node = len(found.nodes)
 
 times = []
 for _ in range(5):
     t0 = time.perf_counter()
-    model.solve()
+    found = solve(model)
     t1 = time.perf_counter()
     times.append(t1 - t0)
 
@@ -60,13 +67,12 @@ print(f"nodes={n_node}")
 print(f"solve (warm, 5 runs, ms): {[f'{t * 1e3:.3f}' for t in times]}")
 print(f"min={min(times) * 1e3:.3f}ms mean={sum(times) / len(times) * 1e3:.3f}ms")
 
-vm = model.voltage_mag()
+vm = memoryview(found.v_pu).tolist()
 print(f"voltage_mag min/max = {min(vm):.6f} / {max(vm):.6f}")
 
 # Also time full cold construction+calc, comparable to the other tools'
 # "cold (construct+calc)" figure.
 t0 = time.perf_counter()
-model2 = gridoxide.Model.load(path).compile(backend=backend)
-model2.solve()
+solve(gridoxide.Model.load(path))
 t1 = time.perf_counter()
 print(f"cold (construct+calc): {(t1 - t0) * 1e3:.3f} ms")

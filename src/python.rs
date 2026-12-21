@@ -22,23 +22,18 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
 use crate::network::build_ybus;
-#[cfg(feature = "gpu")]
-use crate::network::{Bus, Line, Transformer};
-#[cfg(feature = "gpu")]
-use crate::network::{ShuntAdm, linear_initial_guess};
 use crate::pgm::PgmInput;
-#[cfg(feature = "gpu")]
-use crate::powerflow::batch::{BatchSolver, BatchStart};
 use crate::powerflow::batch::{BusOverride, Scenario};
 use crate::powerflow::linear::DcApproximation;
-#[cfg(feature = "gpu")]
-use crate::powerflow::linear::DcIslandStatus;
 use crate::powerflow::solver::{JacobianBackend, SolveStatus};
 
+mod arrays;
 mod batch;
 mod compiled;
 mod dc_power_flow;
 mod estimation;
+#[cfg(feature = "gpu")]
+mod gpu;
 mod model;
 mod security;
 
@@ -1872,50 +1867,10 @@ impl OptimalPowerFlowModel {
     }
 }
 
-/// Batched power flows on an NVIDIA GPU: a session for one
-/// `CompiledModel`'s network. See `gridoxide::gpu::GpuBatchSolver`.
-///
-/// `GpuBatchSolver(model, capacity=1024, reuse_below=None, cpu_handoff=None,
-/// chord_steps=0, chord_below=0.5, tol=1e-6, max_iter=20)`
-/// takes what it needs from `model` once: its network,
-/// and the voltages of its last `solve()`, which every scenario starts from
-/// (`solve_batch`'s `start="last"`; the CPU's `"linear"`, a linear solve per
-/// scenario, has no device counterpart). Later changes to the model do not
-/// reach it; make a new session for them. The session keeps cuDSS's analysis
-/// and the device buffers for `capacity` scenarios, so every solve after the
-/// first costs no analysis; more scenarios than that are solved in chunks of
-/// it.
-///
-/// Every scenario stops at its own convergence. `reuse_below` (for example
-/// 0.1) keeps a scenario on its last factors while its mismatch falls more
-/// than that factor per step: fewer factorizations, an end point anywhere
-/// within the tolerance rather than the CPU's. `cpu_handoff` finishes the
-/// last few active scenarios of each chunk on the CPU. Both are off by
-/// default.
-#[cfg(feature = "gpu")]
-#[pyclass(unsendable)]
-struct GpuBatchSolver {
-    session: crate::gpu::GpuBatchSolver,
-    opts: crate::gpu::BatchOptions,
-    /// For the outages that split the network, which the device does not
-    /// solve: the same start, on the CPU.
-    template: Vec<Bus>,
-    lines: Vec<Line>,
-    transformers: Vec<Transformer>,
-    shunts: Vec<ShuntAdm>,
-    cpu: BatchSolver,
-    /// What `set_scenarios` stored, for a `solve_batch()` called without
-    /// scenarios.
-    stored_scenarios: Vec<Scenario>,
-    /// The last call's voltages, scenario after scenario, for `voltages()`.
-    last_vm: Vec<f64>,
-    last_va: Vec<f64>,
-}
-
 /// A read-only float64 array handed to Python without a copy: it owns the
 /// Rust vector and exposes it through the buffer protocol, so
 /// `numpy.frombuffer(buffer)` (or `memoryview(buffer)`) reads it in place.
-/// What `dc_contingencies` and `GpuBatchSolver.voltages` return: a DC N-1 of
+/// What `ModelDcPowerFlow.contingencies` and the GPU sessions return: a DC N-1 of
 /// case9241pegase is 2.9 GB, which copying into `bytes` (zeroed, then filled)
 /// took longer than computing.
 #[pyclass(frozen, module = "gridoxide")]
@@ -1997,425 +1952,6 @@ impl Float64Buffer {
     unsafe fn __releasebuffer__(&self, _view: *mut pyo3::ffi::Py_buffer) {}
 }
 
-#[cfg(feature = "gpu")]
-impl GpuBatchSolver {
-    fn keep_voltages<'a>(&mut self, rows: impl Iterator<Item = (&'a [f64], &'a [f64])>) {
-        self.last_vm.clear();
-        self.last_va.clear();
-        for (vm, va) in rows {
-            self.last_vm.extend_from_slice(vm);
-            self.last_va.extend_from_slice(va);
-        }
-    }
-}
-
-#[cfg(feature = "gpu")]
-#[pymethods]
-impl GpuBatchSolver {
-    #[new]
-    #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (model, capacity=1024, reuse_below=None, cpu_handoff=None, chord_steps=0, chord_below=0.5, tol=1e-6, max_iter=20))]
-    fn new(
-        model: PyRef<'_, compiled::CompiledModel>,
-        capacity: usize,
-        reuse_below: Option<f64>,
-        cpu_handoff: Option<usize>,
-        chord_steps: usize,
-        chord_below: f64,
-        tol: f64,
-        max_iter: usize,
-    ) -> PyResult<Self> {
-        let (template, _) = model.batch_start("last")?;
-        let session = crate::gpu::GpuBatchSolver::with_branches(
-            &template,
-            &model.network.lines,
-            &model.network.transformers,
-            &model.network.shunts,
-            capacity,
-        )
-        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        let opts = crate::gpu::BatchOptions {
-            tol,
-            max_iter,
-            reuse_below,
-            cpu_handoff,
-            chord_steps,
-            chord_below,
-            ..crate::gpu::BatchOptions::default()
-        };
-        let mut cpu = BatchSolver::new(model.backend);
-        cpu.set_start(BatchStart::Template);
-        Ok(Self {
-            session,
-            opts,
-            template,
-            lines: model.network.lines.clone(),
-            transformers: model.network.transformers.clone(),
-            shunts: model.network.shunts.clone(),
-            cpu,
-            stored_scenarios: Vec::new(),
-            last_vm: Vec::new(),
-            last_va: Vec::new(),
-        })
-    }
-
-    /// Scenarios per chunk.
-    #[getter]
-    fn capacity(&self) -> usize {
-        self.session.capacity()
-    }
-
-    /// As `CompiledModel.solve_batch`, on the device: `scenarios` in its
-    /// format, one `BatchResult` per scenario in order. `None` solves the
-    /// scenarios `set_scenarios` stored, which keeps their conversion out of
-    /// the call. A scenario that does not converge is reported, not raised.
-    #[pyo3(signature = (scenarios=None))]
-    fn solve_sweep(
-        &mut self,
-        scenarios: Option<Vec<Vec<(usize, f64, f64)>>>,
-    ) -> PyResult<Vec<BatchResult>> {
-        let given = scenarios.map(overrides_to_scenarios);
-        let scenarios = given.as_deref().unwrap_or(&self.stored_scenarios);
-        let report = self
-            .session
-            .solve_sweep(scenarios, &self.opts)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let results: Vec<BatchResult> = report
-            .scenarios
-            .into_iter()
-            .map(|r| BatchResult {
-                converged: r.outcome == crate::gpu::Outcome::Converged,
-                // Mismatch evaluations, as the CPU counts them: one per step
-                // and the one that ended the scenario.
-                iterations: r.newton_steps + 1,
-                max_mismatch: r.final_mismatch,
-                voltage_mag: r.voltage_mag,
-                voltage_ang: r.voltage_ang,
-            })
-            .collect();
-        self.keep_voltages(
-            results
-                .iter()
-                .map(|r| (r.voltage_mag.as_slice(), r.voltage_ang.as_slice())),
-        );
-        Ok(results)
-    }
-
-    /// The last `solve_sweep` or `solve_contingencies` call's voltages,
-    /// `(voltage_mag, voltage_ang)`, every scenario's buses after the
-    /// previous scenario's, as read-only float64 buffers (`Float64Buffer`;
-    /// p.u. and radians): `numpy.frombuffer(vm).reshape(len(results), -1)` reads them
-    /// without a copy. Reading a whole batch through each result's lists
-    /// makes a Python float per bus and scenario, which on a large batch
-    /// takes as long as the solve.
-    fn voltages(&self) -> (Float64Buffer, Float64Buffer) {
-        (
-            Float64Buffer::new(self.last_vm.clone()),
-            Float64Buffer::new(self.last_va.clone()),
-        )
-    }
-
-    /// Stores scenarios, in `solve_batch`'s format, for later
-    /// `solve_batch()` calls without them.
-    fn set_scenarios(&mut self, scenarios: Vec<Vec<(usize, f64, f64)>>) {
-        self.stored_scenarios = overrides_to_scenarios(scenarios);
-    }
-
-    /// A single power flow of `model` as it is now, on the device: its
-    /// injections and setpoints, from the voltages of its last `solve()`
-    /// (`start="last"`), the linear initial guess (`"linear"`, as `solve()`
-    /// starts) or the flat start (`"flat"`, as `solve(init="flat")`). One
-    /// `BatchResult`; the model is left unchanged.
-    /// `model` must be the session's network with the same bus types, or
-    /// `ValueError` is raised. Worth it only on large grids: one system is
-    /// cuDSS's worst case. Make the session with `capacity=1` for it.
-    #[pyo3(signature = (model, start="last"))]
-    fn solve_single(
-        &mut self,
-        model: PyRef<'_, compiled::CompiledModel>,
-        start: &str,
-    ) -> PyResult<BatchResult> {
-        let (mut buses, how) = if start == "flat" {
-            (model.start.clone(), BatchStart::Template)
-        } else {
-            model.batch_start(start)?
-        };
-        if how == BatchStart::Linear {
-            linear_initial_guess(&mut buses, &model.ybus);
-        }
-        let r = self
-            .session
-            .solve_single(&mut buses, &self.opts)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(BatchResult {
-            converged: r.outcome == crate::gpu::Outcome::Converged,
-            iterations: r.newton_steps + 1,
-            max_mismatch: r.final_mismatch,
-            voltage_mag: r.voltage_mag,
-            voltage_ang: r.voltage_ang,
-        })
-    }
-
-    /// As `CompiledModel.solve_contingencies`, on the device: one list of
-    /// flat branch indices per contingency, one `ContingencyResult` per
-    /// contingency in order. `status` is `"converged"`, `"max_iterations"` or
-    /// `"diverged"` (a non-finite or exploding mismatch). A contingency that
-    /// splits the network has another sparsity pattern than the batch's and
-    /// is solved on the CPU, as `CompiledModel.solve_contingencies` solves
-    /// it, with the CPU's statuses.
-    fn solve_contingencies(
-        &mut self,
-        contingencies: Vec<Vec<usize>>,
-    ) -> PyResult<Vec<ContingencyResult>> {
-        use crate::gpu::Outcome;
-        let scenarios: Vec<Scenario> = contingencies
-            .into_iter()
-            .map(|branch_outages| Scenario {
-                bus_overrides: Vec::new(),
-                branch_outages,
-            })
-            .collect();
-        let report = self
-            .session
-            .solve_contingencies(&scenarios, &self.opts)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let splits: Vec<usize> = (0..scenarios.len())
-            .filter(|&s| report.scenarios[s].outcome == Outcome::Splits)
-            .collect();
-        let split_scenarios: Vec<Scenario> = splits.iter().map(|&s| scenarios[s].clone()).collect();
-        let mut on_cpu = self
-            .cpu
-            .solve_contingency_voltages(
-                &self.template,
-                &self.lines,
-                &self.transformers,
-                &self.shunts,
-                &split_scenarios,
-                self.opts.tol,
-                self.opts.max_iter,
-            )
-            .map_err(|e| PyValueError::new_err(e.to_string()))?
-            .into_iter();
-        let results: Vec<ContingencyResult> = report
-            .scenarios
-            .into_iter()
-            .map(|r| match r.outcome {
-                Outcome::Splits => {
-                    let r = on_cpu.next().expect("one CPU result per split");
-                    ContingencyResult {
-                        status: match r.stats.status {
-                            SolveStatus::Converged => "converged",
-                            SolveStatus::MaxIterationsReached => "max_iterations",
-                            SolveStatus::Singular => "singular",
-                        },
-                        iterations: r.stats.iterations(),
-                        voltage_mag: r.voltage_mag,
-                        voltage_ang: r.voltage_ang,
-                    }
-                }
-                outcome => ContingencyResult {
-                    status: match outcome {
-                        Outcome::Converged => "converged",
-                        Outcome::NotConverged => "max_iterations",
-                        _ => "diverged",
-                    },
-                    iterations: r.newton_steps + 1,
-                    voltage_mag: r.voltage_mag,
-                    voltage_ang: r.voltage_ang,
-                },
-            })
-            .collect();
-        self.keep_voltages(
-            results
-                .iter()
-                .map(|r| (r.voltage_mag.as_slice(), r.voltage_ang.as_slice())),
-        );
-        Ok(results)
-    }
-}
-
-/// DC N-1 and DC sweeps on an NVIDIA GPU: a session for one
-/// `CompiledModel`'s DC network. See `gridoxide::gpu::GpuDcSolver`.
-///
-/// `GpuDcSolver(model, capacity=1024)` takes the model's DC network once:
-/// its branches, DC options, reference buses and injections (shunt
-/// conductance as load, as in the model's DC solve). Later
-/// changes to the model do not reach it. The session keeps cuDSS's
-/// factorization of the reduced susceptance matrix and the device buffers
-/// for `capacity` outages at a time.
-#[cfg(feature = "gpu")]
-#[pyclass(unsendable)]
-struct GpuDcSolver {
-    session: crate::gpu::GpuDcSolver,
-    buses: Vec<Bus>,
-    /// Per bus, the shunt conductance `buses` takes as load , which a sweep's overrides keep.
-    shunt_load: Vec<f64>,
-    n_branches: usize,
-    /// What `set_scenarios` stored, for `solve_sweep()`.
-    stored_scenarios: Vec<crate::powerflow::scenario::Scenario>,
-}
-
-/// The buses of `model`'s DC solve, and per bus the shunt conductance they
-/// take as load.
-#[cfg(feature = "gpu")]
-fn dc_buses(model: &compiled::CompiledModel) -> (Vec<Bus>, Vec<f64>) {
-    let mut buses = model.network.buses.clone();
-    let mut shunt_load = vec![0.0; buses.len()];
-    for s in &model.network.shunts {
-        shunt_load[s.at] += s.y.re;
-    }
-    crate::powerflow::linear::shunts_as_load(&mut buses, &model.network.shunts);
-    (buses, shunt_load)
-}
-
-#[cfg(feature = "gpu")]
-#[pymethods]
-impl GpuDcSolver {
-    #[new]
-    #[pyo3(signature = (model, capacity=1024))]
-    fn new(model: PyRef<'_, compiled::CompiledModel>, capacity: usize) -> PyResult<Self> {
-        let (buses, shunt_load) = dc_buses(&model);
-        let session = crate::gpu::GpuDcSolver::new(
-            &model.network.buses,
-            &model.network.lines,
-            &model.network.transformers,
-            model.dc_opts,
-            capacity,
-        )
-        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        Ok(Self {
-            session,
-            buses,
-            shunt_load,
-            n_branches: model.network.lines.len() + model.network.transformers.len(),
-            stored_scenarios: Vec::new(),
-        })
-    }
-
-    /// Outages per chunk.
-    #[getter]
-    fn capacity(&self) -> usize {
-        self.session.capacity()
-    }
-
-    /// The base case's DC power flow (on the CPU), then every single-branch
-    /// outage of `branches` on the device: `(angles, flows, solved)` as
-    /// `CompiledModel.dc_contingencies` returns them, read-only float64
-    /// buffers of every outage's bus angles (radians) and from-end branch
-    /// flows (per unit), one outage after another, and per outage whether it
-    /// has a post-outage state (a radial branch has none; its rows are NaN).
-    fn solve_contingencies(
-        &mut self,
-        branches: Vec<usize>,
-    ) -> PyResult<(Float64Buffer, Float64Buffer, Vec<bool>)> {
-        if let Some(&b) = branches.iter().find(|&&b| b >= self.n_branches) {
-            return Err(PyValueError::new_err(format!(
-                "branch {b} is out of range (0..{})",
-                self.n_branches
-            )));
-        }
-        let out = self
-            .session
-            .solve_contingencies(&self.buses, &branches)
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        Ok((
-            Float64Buffer::new(out.angles),
-            Float64Buffer::new(out.flows),
-            out.solved,
-        ))
-    }
-
-    /// A single DC power flow of `model` as it is now, which must be the
-    /// session's network, its reduced solve on the device:
-    /// `(voltage_ang, branch_flow_p, slack_pickup)`,
-    /// as `solve(method="dc")` then `voltage_ang()`, `branch_flow_p()` and
-    /// `dc_slack_pickup()` give them (pickups without their bus lists).
-    /// Raises `RuntimeError` if an island's matrix is singular, as
-    /// `solve(method="dc")` does.
-    fn solve_single(
-        &mut self,
-        model: PyRef<'_, compiled::CompiledModel>,
-    ) -> PyResult<(Vec<f64>, Vec<f64>, Vec<f64>)> {
-        let (mut buses, _) = dc_buses(&model);
-        if buses.len() != self.buses.len() {
-            return Err(PyValueError::new_err(format!(
-                "the model has {} buses, the session {}",
-                buses.len(),
-                self.buses.len()
-            )));
-        }
-        let solution = self
-            .session
-            .solve_single(&mut buses)
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        let singular: Vec<&[usize]> = solution
-            .islands
-            .iter()
-            .filter(|i| i.status == DcIslandStatus::Singular)
-            .map(|i| i.bus_indices.as_slice())
-            .collect();
-        if !singular.is_empty() {
-            return Err(PyRuntimeError::new_err(format!(
-                "DC susceptance matrix is singular (component(s) with buses {singular:?})"
-            )));
-        }
-        Ok((
-            buses.iter().map(|b| b.voltage_ang).collect(),
-            solution.branch_p,
-            solution.islands.iter().map(|i| i.slack_pickup).collect(),
-        ))
-    }
-
-    /// The base case's DC power flow (on the CPU), then every scenario of
-    /// `scenarios` on the device, in `solve_batch`'s format: per scenario,
-    /// `(bus, p, q)` overrides of the model's injections; `q` is ignored.
-    /// Returns `(angles, flows, slack_pickup)`, read-only float64 buffers of
-    /// every scenario's bus angles (radians), from-end branch flows and
-    /// per-island reference pickups (per unit, islands in `dc_slack_pickup`'s
-    /// order), one scenario after another.
-    ///
-    /// The session factored its matrix once, so a sweep is one multi-column
-    /// solve per `capacity` scenarios. A DC solve cannot fail per scenario;
-    /// a bus out of range raises `ValueError`.
-    #[pyo3(signature = (scenarios=None))]
-    fn solve_sweep(
-        &mut self,
-        scenarios: Option<Vec<Vec<(usize, f64, f64)>>>,
-    ) -> PyResult<(Float64Buffer, Float64Buffer, Float64Buffer)> {
-        let mut scenarios = match scenarios {
-            Some(given) => overrides_to_scenarios(given),
-            None => self.stored_scenarios.clone(),
-        };
-        for (s, sc) in scenarios.iter_mut().enumerate() {
-            for ov in &mut sc.bus_overrides {
-                let Some(load) = self.shunt_load.get(ov.bus) else {
-                    return Err(PyValueError::new_err(format!(
-                        "scenario {s} overrides bus {}, but there are {} buses",
-                        ov.bus,
-                        self.buses.len()
-                    )));
-                };
-                ov.p_spec = ov.p_spec.map(|p| p - load);
-            }
-        }
-        let out = self
-            .session
-            .solve_sweep(&self.buses, &scenarios)
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        Ok((
-            Float64Buffer::new(out.angles),
-            Float64Buffer::new(out.flows),
-            Float64Buffer::new(out.slack_pickup),
-        ))
-    }
-
-    /// Stores `scenarios`, `solve_sweep`'s format, for `solve_sweep()`,
-    /// which keeps their conversion out of what a benchmark times.
-    fn set_scenarios(&mut self, scenarios: Vec<Vec<(usize, f64, f64)>>) {
-        self.stored_scenarios = overrides_to_scenarios(scenarios);
-    }
-}
-
 #[pymodule]
 fn _gridoxide(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<model::PyModel>()?;
@@ -2427,6 +1963,7 @@ fn _gridoxide(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<model::PyQvCurve>()?;
     m.add_class::<dc_power_flow::PyDcPowerFlow>()?;
     m.add_class::<batch::PyPowerFlows>()?;
+    m.add_class::<arrays::PyArrays>()?;
     m.add_class::<security::PySecurityAnalysis>()?;
     m.add_class::<estimation::PyStateEstimation>()?;
     m.add_class::<estimation::PyResidual>()?;
@@ -2442,9 +1979,9 @@ fn _gridoxide(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ContingencyResult>()?;
     m.add_class::<Float64Buffer>()?;
     #[cfg(feature = "gpu")]
-    m.add_class::<GpuBatchSolver>()?;
+    m.add_class::<gpu::GpuBatchSolver>()?;
     #[cfg(feature = "gpu")]
-    m.add_class::<GpuDcSolver>()?;
+    m.add_class::<gpu::GpuDcSolver>()?;
     m.add_class::<ContinuationCurve>()?;
     m.add_class::<ContinuationEvent>()?;
     m.add_function(wrap_pyfunction!(continuation, m)?)?;

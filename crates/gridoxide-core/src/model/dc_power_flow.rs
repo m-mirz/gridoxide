@@ -29,6 +29,9 @@ pub struct DcPowerFlow {
     angles: Vec<f64>,
     flows: Vec<f64>,
     slack_pickup: Vec<f64>,
+    /// The places, among the solver's islands, of those `slack_pickup` is of: those with a
+    /// reference.
+    referenced: Vec<usize>,
     max_residual: f64,
     sensitivity: DcSensitivity,
 }
@@ -62,10 +65,12 @@ impl Model {
         let bus_ids = network.bus_ids(self);
         let mut supplied = vec![true; buses.len()];
         let mut slack_pickup = Vec::new();
-        for island in &solution.islands {
+        let mut referenced = Vec::new();
+        for (k, island) in solution.islands.iter().enumerate() {
             match island.status {
                 DcIslandStatus::Solved | DcIslandStatus::SolvedMultipleReferences => {
                     slack_pickup.push(island.slack_pickup * self.base_mva);
+                    referenced.push(k);
                 }
                 DcIslandStatus::NoReferenceBus => {
                     for &i in &island.bus_indices {
@@ -117,6 +122,7 @@ impl Model {
                 .collect(),
             max_residual: solution.max_residual * self.base_mva,
             slack_pickup,
+            referenced,
             branches,
             branch_at,
             nodes,
@@ -145,9 +151,7 @@ impl DcPowerFlow {
 
     /// Each node's voltage angle, degrees.
     pub fn angles(&self) -> Vec<f64> {
-        (self.node_bus.iter())
-            .map(|&at| self.angles[at].to_degrees())
-            .collect()
+        self.node_angles(&self.angles).collect()
     }
 
     /// What the angle reference takes up in each part of the grid that has one, MW: the rest of
@@ -180,8 +184,26 @@ impl DcPowerFlow {
         })
     }
 
-    fn branches_of(&self, ids: &[&str]) -> Result<Vec<usize>, ModelError> {
+    /// The place of each of these branches among the solvers' branches: lines, then
+    /// transformers, as [`BalancedNetwork`](super::BalancedNetwork) has them.
+    pub fn branch_places(&self, ids: &[&str]) -> Result<Vec<usize>, ModelError> {
         ids.iter().map(|id| self.branch(id)).collect()
+    }
+
+    /// What power is per unit of, MVA.
+    pub fn base_mva(&self) -> f64 {
+        self.base_mva
+    }
+
+    /// Of an angle per bus, radians, as the solvers give them: each node's, degrees.
+    pub fn node_angles<'a>(&'a self, per_bus: &'a [f64]) -> impl Iterator<Item = f64> + 'a {
+        (self.node_bus.iter()).map(|&at| per_bus[at].to_degrees())
+    }
+
+    /// Of what each island's reference takes up, per unit, in the order of the solver's islands:
+    /// those [`slack_pickup`](Self::slack_pickup) has, MW.
+    pub fn pickups<'a>(&'a self, per_island: &'a [f64]) -> impl Iterator<Item = f64> + 'a {
+        (self.referenced.iter()).map(|&k| per_island[k] * self.base_mva)
     }
 
     fn base(&self, flows: Option<&[f64]>) -> Result<Vec<f64>, ModelError> {
@@ -217,7 +239,7 @@ impl DcPowerFlow {
 
     /// Whether taking these branches out together cuts the grid apart.
     pub fn separates(&self, out: &[&str]) -> Result<bool, ModelError> {
-        let out = self.branches_of(out)?;
+        let out = self.branch_places(out)?;
         Ok(match out.as_slice() {
             [one] => self.sensitivity.is_radial(*one),
             out => self.sensitivity.is_breaking_set(out),
@@ -234,7 +256,7 @@ impl DcPowerFlow {
         out: &[&str],
         before: Option<&[f64]>,
     ) -> Result<Option<Vec<f64>>, ModelError> {
-        let out = self.branches_of(out)?;
+        let out = self.branch_places(out)?;
         let before = self.base(before)?;
         Ok(match out.as_slice() {
             [one] => self.sensitivity.outage_flows(&before, *one),
@@ -256,14 +278,13 @@ impl DcPowerFlow {
     /// Each of these branches out on its own: the angles and flows after it. They run in parallel
     /// on the current rayon pool, one solve each.
     pub fn contingencies(&self, out: &[&str]) -> Result<DcContingencies, ModelError> {
-        let out = self.branches_of(out)?;
+        let out = self.branch_places(out)?;
         let base: Vec<f64> = self.flows.iter().map(|f| f / self.base_mva).collect();
         let found = (self.sensitivity.contingencies(&self.angles, &base, &out))
             .expect("the base is of this network");
         let mut angles = Vec::with_capacity(out.len() * self.node_bus.len());
         for k in 0..out.len() {
-            let row = found.angles(k);
-            angles.extend(self.node_bus.iter().map(|&at| row[at].to_degrees()));
+            angles.extend(self.node_angles(found.angles(k)));
         }
         Ok(DcContingencies {
             angles,

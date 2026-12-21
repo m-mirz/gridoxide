@@ -45,6 +45,11 @@ pub(super) fn change(scenario: &Bound<'_, PyAny>) -> PyResult<Change> {
     Ok(change)
 }
 
+/// The scenarios as `Model.power_flows` takes them: any iterable of dicts.
+pub(super) fn changes(scenarios: &Bound<'_, PyAny>) -> PyResult<Vec<Change>> {
+    (scenarios.try_iter()?).map(|s| change(&s?)).collect()
+}
+
 /// What `Model.power_flows` found: per scenario, a row per node with supply.
 #[pyclass(frozen, get_all, module = "gridoxide", name = "ModelPowerFlows")]
 pub struct PyPowerFlows {
@@ -59,25 +64,51 @@ pub struct PyPowerFlows {
     /// Per scenario: `"converged"`, `"max_iterations"` or `"singular"`. One that does not converge
     /// is a result, not an error.
     status: Vec<&'static str>,
-    /// Per scenario, Newton's iterations.
+    /// Per scenario, Newton's iterations: mismatch evaluations, one per step and the one that
+    /// ended it.
     iterations: Vec<usize>,
+    /// Per scenario, the largest mismatch where it ended, per unit.
+    max_mismatch: Vec<f64>,
 }
 
 impl PyPowerFlows {
     pub(super) fn new(py: Python<'_>, found: PowerFlows) -> PyResult<Self> {
+        let status = found.status.iter().map(|&s| status(s)).collect();
+        Self::from_parts(
+            py,
+            found.nodes,
+            (found.v_pu, found.angles),
+            status,
+            found.iterations,
+            found.max_mismatch,
+        )
+    }
+
+    pub(super) fn from_parts(
+        py: Python<'_>,
+        nodes: Vec<String>,
+        (v_pu, angle): (Vec<f64>, Vec<f64>),
+        status: Vec<&'static str>,
+        iterations: Vec<usize>,
+        max_mismatch: Vec<f64>,
+    ) -> PyResult<Self> {
         Ok(Self {
-            nodes: found.nodes,
-            v_pu: Py::new(py, Float64Buffer::new(found.v_pu))?,
-            angle: Py::new(py, Float64Buffer::new(found.angles))?,
-            status: (found.status.iter())
-                .map(|s| match s {
-                    SolveStatus::Converged => "converged",
-                    SolveStatus::MaxIterationsReached => "max_iterations",
-                    SolveStatus::Singular => "singular",
-                })
-                .collect(),
-            iterations: found.iterations,
+            nodes,
+            v_pu: Py::new(py, Float64Buffer::new(v_pu))?,
+            angle: Py::new(py, Float64Buffer::new(angle))?,
+            status,
+            iterations,
+            max_mismatch,
         })
+    }
+}
+
+/// How Python names a solve's end.
+pub(super) fn status(status: SolveStatus) -> &'static str {
+    match status {
+        SolveStatus::Converged => "converged",
+        SolveStatus::MaxIterationsReached => "max_iterations",
+        SolveStatus::Singular => "singular",
     }
 }
 

@@ -245,3 +245,36 @@ def test_state_estimation_refuses_what_the_case_does_not_have(tmp_path):
         meters.write_text(json.dumps({"measurements": [{**place, "value": 1.0, "sigma": 0.01}]}))
         with pytest.raises(ValueError, match=why):
             gridoxide.Model.load(path, measurements=meters)
+
+
+@needs_case14
+def test_the_arrays_are_the_equations_the_power_flow_solves():
+    """The admittance matrix and injections of `Model.arrays()`, at the
+    voltages `power_flow` finds, balance at every bus where they are given:
+    P where a bus holds its voltage, P and Q where it does not."""
+    np = pytest.importorskip("numpy")
+    model = gridoxide.Model.load(CASE14)
+    arrays = model.arrays()
+    n = arrays.n_buses
+    assert len(arrays.bus_ids) == len(arrays.kv) == n
+    assert arrays.branch_ids == model.dc_power_flow().branches
+    assert arrays.zip_term_counts() == [0] * n
+
+    rows, cols, g, b = arrays.ybus()
+    y = np.zeros((n, n), dtype=complex)
+    y[rows, cols] = np.array(g) + 1j * np.array(b)
+    kind, p, q = (np.array(x) for x in arrays.bus_spec())
+
+    found = model.power_flow(tol=1e-10)
+    v = np.zeros(n, dtype=complex)
+    for node, pu in found.v_pu.items():
+        bus = arrays.bus_of(node)
+        v[bus] = pu * model.nodes[node].kv / arrays.kv[bus] * np.exp(1j * np.deg2rad(found.angle[node]))
+    s = v * np.conj(y @ v)
+    assert np.abs(s.real - p)[kind != 0].max() < 1e-8
+    assert np.abs(s.imag - q)[kind == 2].max() < 1e-8
+
+    vm, va = arrays.initial_guess()
+    assert len(vm) == len(va) == n
+    with pytest.raises(KeyError):
+        arrays.bus_of("nothing")

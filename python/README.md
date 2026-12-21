@@ -143,21 +143,21 @@ feature to use them:
 
 ### Batched power flow on an NVIDIA GPU
 
-Not in the published wheel either: `GpuBatchSolver` needs a build with `--features python,gpu`, with
-cuDSS 1.0 or later (`CUDSS_DIR`) and the CUDA 12 toolkit, or the image `docker/gpu/Dockerfile` builds. It
-solves `solve_batch`'s scenarios (`solve_sweep`) and `solve_contingencies`' outage lists on the GPU, every scenario to
-its own convergence, from the model's last `solve()`:
+Not in the published wheel either: `GpuBatchSolver` and `GpuDcSolver` need a build with
+`--features python,gpu`, with cuDSS 1.0 or later (`CUDSS_DIR`) and the CUDA 12 toolkit, or the image
+`docker/gpu/Dockerfile` builds. `GpuBatchSolver` solves the scenarios of `Model.power_flows` on the GPU,
+every scenario to its own convergence, from the model's power flow:
 
 ```python
-model = gridoxide.Model.load("case9241pegase.m").compile()
-model.solve()
+model = gridoxide.Model.load("case9241pegase.m")
 gpu = gridoxide.GpuBatchSolver(model, capacity=1024)  # keeps its analysis for every later call
-results = gpu.solve_sweep(scenarios)                 # one BatchResult per scenario, as on the CPU
-outages = gpu.solve_contingencies([[b] for b in range(model.n_branches)])
+found = gpu.solve_sweep(scenarios)                   # a ModelPowerFlows, as model.power_flows gives
+outages = gpu.solve_contingencies([[b] for b in model.dc_power_flow().branches])
 ```
 
-Outages that split the network are solved on the CPU. On an A100 the GPU pays only on large networks and
-large batches; the CPU's `solve_batch` on all cores is faster on most cases.
+Outages that cut the grid apart are solved on the CPU. On an A100 the GPU pays only on large networks and
+large batches; `model.power_flows` on all cores is faster on most cases. `GpuDcSolver(model)` does the DC
+N-1 (`solve_contingencies`) and DC sweeps (`solve_sweep`) of `ModelDcPowerFlow` on the GPU.
 
 ## State estimation
 

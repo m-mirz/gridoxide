@@ -1897,3 +1897,40 @@ fn a_machine_holds_the_reference_from_afar() {
     assert!(flow.notes.iter().any(|n| n.contains("a source of its own")));
     assert!((flow.generators.get("g").unwrap().q - 5.0).abs() < 1e-6);
 }
+
+/// What a batch takes of the network the model keeps until the model changes, and a copy keeps it
+/// until the copy changes: neither sees the other's changes.
+#[test]
+fn a_batch_follows_the_model_and_its_copies() {
+    use gridoxide::model::{BatchOptions, Change};
+
+    let alone = |model: &Model| {
+        let found = (model.power_flows(&[Change::default()], BatchOptions::default())).unwrap();
+        let expected = model.power_flow(options()).unwrap();
+        for (j, node) in found.nodes.iter().enumerate() {
+            let v = expected.voltages.get(node).unwrap();
+            assert!((found.v_pu[j] - v.pu).abs() < 1e-6, "{node}");
+        }
+        found.v_pu
+    };
+    let mut model = matpower::to_model(&case("matpower/case14.m")).unwrap();
+    let before = alone(&model);
+
+    let mut copy = model.clone();
+    let load = copy.loads.ids()[3].clone();
+    copy.loads.get_mut(&load).unwrap().p = Power::Balanced(80.0);
+    let of_copy = alone(&copy);
+    assert!(
+        of_copy
+            .iter()
+            .zip(&before)
+            .any(|(a, b)| (a - b).abs() > 1e-4)
+    );
+    assert_eq!(alone(&model), before);
+
+    let line = model.lines.ids()[2].clone();
+    model.lines.get_mut(&line).unwrap().in_service = false.into();
+    let after = alone(&model);
+    assert!(after.iter().zip(&before).any(|(a, b)| (a - b).abs() > 1e-4));
+    assert_eq!(alone(&copy), of_copy);
+}

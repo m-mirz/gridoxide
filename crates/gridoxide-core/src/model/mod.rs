@@ -49,7 +49,7 @@ mod topology;
 pub mod unbalanced;
 
 pub use balanced::{BalancedNetwork, Solved};
-pub use batch::{BatchOptions, Change, PowerFlows, Start};
+pub use batch::{BatchInput, BatchOptions, Change, PowerFlows, Start};
 pub use dc::{DcGrid, DcPoint};
 pub use dc_power_flow::{DcContingencies, DcPowerFlow};
 pub use equipment::{
@@ -177,6 +177,8 @@ struct Kept {
     reuse: Mutex<Reuse>,
     /// The workers of [`Model::power_flows`], each with the factorization's pattern it worked out.
     batch: Mutex<batch::KeptBatch>,
+    /// What a batch takes of the network, for the next batch of the network as it is.
+    input: Mutex<batch::KeptInput>,
 }
 
 /// What is kept is replaced as a whole, so a panic elsewhere leaves it usable.
@@ -197,6 +199,8 @@ impl Clone for Kept {
             network: Mutex::new(lock(&self.network).clone()),
             reuse: Mutex::default(),
             batch: Mutex::default(),
+            // Of the network, which the copy keeps too.
+            input: Mutex::new(lock(&self.input).clone()),
         }
     }
 }

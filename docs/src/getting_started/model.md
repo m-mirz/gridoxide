@@ -420,10 +420,26 @@ result, not an error. A node that a scenario cuts off from every source has a vo
 
 The model keeps the workers, `threads` of them, one per core by default, each with the factorization's
 pattern it worked out, for the next call with as many. An outage that leaves the grid in one piece is
-taken off each worker's copy of the matrix in place, so the whole sweep shares one pattern. On
-case1354pegase 200 single outages take 712 ms on one thread and 132 ms on 16.
+taken off each worker's copy of the matrix in place, so the whole sweep shares one pattern. The model
+keeps the matrix too, until it changes. On case1354pegase 200 single outages take 720 ms on one thread
+and 133 ms on 16. Reading the changes from their dicts takes Python's lock, so it does not run in
+parallel: on case9241pegase 64 scalings of every load and generator take 299 ms on 16 threads, 26 ms of
+it reading.
+
+Built with the `gpu` feature, `GpuBatchSolver(m)` solves such scenarios on an NVIDIA GPU, and
+`GpuDcSolver(m)` the DC outages and sweeps of `dc_power_flow()`: see the GPU section of
+`python/README.md` in the repository.
 
 `security_analysis` gives more for each contingency, and takes longer: it makes the model after it,
 with its angle reference moved where the outage took it, shares the imbalance among the generators,
 and holds the flows against the limits. Its contingencies run in parallel too: the same 200 take
 2.4 s on one thread and 0.6 s on 16.
+
+## The network as arrays
+
+`m.arrays()` is the network as the solvers take it, by bus: the admittance matrix (`ybus()`, as
+row, column, conductance and susceptance), what each bus feeds in at constant power and which it holds
+(`bus_spec()`), where Newton's method starts (`initial_guess()`), each bus's nominal voltage (`kv`), and
+`bus_of(node)`. Values are per unit of `base_mva` and each bus's nominal voltage. It is for an
+implementation outside gridoxide to start from exactly what gridoxide solves:
+`scripts/bench/jax_oracle.py` solves it again in JAX.

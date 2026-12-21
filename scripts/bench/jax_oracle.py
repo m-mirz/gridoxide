@@ -19,7 +19,7 @@ this repository. Its only job is to answer two questions with independent code:
    language, on a different linear-algebra stack, so agreement with the `klu`
    backend is meaningful evidence that neither has a formulation bug.
 
-It consumes gridoxide's *own* Y-bus and bus arrays (`ybus_triplets`,
+It consumes gridoxide's *own* Y-bus and bus arrays (`Model.arrays()`: `ybus`,
 `bus_spec`, `initial_guess`) rather than re-deriving them from the input file.
 That is deliberate: if the oracle rebuilt the model itself, a disagreement
 could equally be a tap-ratio or shunt-stamping difference in the converter as
@@ -59,21 +59,22 @@ SLACK, PV, PQ = 0, 1, 2
 
 def load_case(path):
     """Pulls the Y-bus and bus arrays straight out of gridoxide."""
-    model = gridoxide.Model.load(path).compile(backend="klu")
+    model = gridoxide.Model.load(path)
+    arrays = model.arrays()
 
-    zips = model.zip_term_counts()
+    zips = arrays.zip_term_counts()
     if any(z != 0 for z in zips):
         raise SystemExit(
             f"{sum(1 for z in zips if z)} bus(es) carry ZIP terms; this oracle models "
             "constant-power injections only and would silently give a wrong answer"
         )
 
-    rows, cols, g, b = model.ybus_triplets()
-    n = model.n_buses
+    rows, cols, g, b = arrays.ybus()
+    n = arrays.n_buses
     ybus = np.zeros((n, n), dtype=np.complex128)
     ybus[np.asarray(rows), np.asarray(cols)] = np.asarray(g) + 1j * np.asarray(b)
 
-    kinds, p_spec, q_spec = model.bus_spec()
+    kinds, p_spec, q_spec = arrays.bus_spec()
     kinds = np.asarray(kinds, dtype=np.int64)
     # Guard against the binding handing back something that collapses to a
     # scalar (PyO3 maps Vec<u8> to `bytes`, which np.asarray turns into a 0-d
@@ -84,8 +85,8 @@ def load_case(path):
     if not set(np.unique(kinds)) <= {SLACK, PV, PQ}:
         raise SystemExit(f"unexpected bus-type codes: {np.unique(kinds)}")
 
-    vm0, va0 = model.initial_guess()
-    return model, {
+    vm0, va0 = arrays.initial_guess()
+    return model, arrays, {
         "ybus": jnp.asarray(ybus),
         "kind": kinds,
         "p_spec": jnp.asarray(p_spec),
@@ -242,30 +243,62 @@ def cap_scenarios(case, n_scen, budget_gb=1.0):
     return min(n_scen, max_b), blk
 
 
-def make_scenarios(case, n, seed=20260726):
-    """+/-20% uniform load scalings — the same shape bench_batch.py drives."""
+def make_scenarios(model, arrays, case, n, seed=20260726):
+    """+/-20% uniform scalings of every load and every generator's output —
+    the same shape bench_batch.py drives: per scenario, the change by id that
+    `Model.power_flows` takes, and the injections per bus the oracle takes,
+    worked out here from the same ids."""
+    base = arrays.base_mva
+    dp, dq = np.zeros(arrays.n_buses), np.zeros(arrays.n_buses)
+    loads, generators = {}, {}
+    for id, load in model.loads.items():
+        bus = arrays.bus_of(load.node)
+        if load.in_service and bus is not None:
+            loads[id] = (load.p, load.q)
+            dp[bus] -= load.p / base
+            dq[bus] -= load.q / base
+    for id, g in model.generators.items():
+        bus = arrays.bus_of(g.node)
+        if g.in_service and bus is not None:
+            generators[id] = g.p
+            dp[bus] += g.p / base
+    # At the angle reference the solve finds P itself, and where a voltage is
+    # held, Q: a change there changes nothing, on either side.
     rng = np.random.default_rng(seed)
-    return [
-        (case["p_spec"] * f, case["q_spec"] * f)
-        for f in rng.uniform(0.8, 1.2, size=n)
-    ]
+    scenarios = []
+    for f in rng.uniform(0.8, 1.2, size=n):
+        change = {
+            "loads": {id: (p * f, q * f) for id, (p, q) in loads.items()},
+            "generators": {id: p * f for id, p in generators.items()},
+        }
+        scenarios.append((change, case["p_spec"] + (f - 1) * dp, case["q_spec"] + (f - 1) * dq))
+    return scenarios
+
+
+def by_node(model, arrays, vm):
+    """The oracle's voltages per bus, per unit of each node's nominal voltage,
+    in the order of `nodes`."""
+    return lambda nodes: np.array([
+        vm[arrays.bus_of(node)] * arrays.kv[arrays.bus_of(node)] / model.nodes[node].kv
+        for node in nodes
+    ])
 
 
 def main():
     path = sys.argv[1]
     n_scen = int(sys.argv[2]) if len(sys.argv) > 2 else 8
 
-    model, case = load_case(path)
-    n = model.n_buses
+    model, arrays, case = load_case(path)
+    n = arrays.n_buses
     print(f"case: {path}")
     print(f"buses: {n}  scenarios: {n_scen}  dtype: {case['ybus'].dtype}")
     assert case["ybus"].dtype == jnp.complex128, "x64 not enabled — results would be meaningless"
     print()
 
     # --- 1. base case vs gridoxide's klu backend -------------------------
-    model.solve()
-    ref_vm = np.asarray(model.voltage_mag())
-    ref_va = np.asarray(model.voltage_ang())
+    found = model.power_flows([{}], threads=1, backend="klu")
+    ref_vm = np.frombuffer(found.v_pu)
+    ref_va = np.deg2rad(np.frombuffer(found.angle))
 
     t0 = time.perf_counter()
     vm, va, iters, ok = newton(case, case["p_spec"], case["q_spec"])
@@ -273,9 +306,10 @@ def main():
     if not ok:
         raise SystemExit("oracle did not converge on the base case")
 
-    d_vm = float(np.max(np.abs(np.asarray(vm) - ref_vm)))
+    d_vm = float(np.max(np.abs(by_node(model, arrays, np.asarray(vm))(found.nodes) - ref_vm)))
     # Compare angles modulo 2*pi to avoid a spurious 2*pi wrap difference.
-    dva = np.asarray(va) - ref_va
+    va_nodes = np.array([np.asarray(va)[arrays.bus_of(node)] for node in found.nodes])
+    dva = va_nodes - ref_va
     d_va = float(np.max(np.abs(np.arctan2(np.sin(dva), np.cos(dva)))))
     print("1. oracle vs gridoxide klu, base case")
     print(f"   oracle converged in {iters} iters ({(t1 - t0) * 1e3:.1f} ms)")
@@ -290,11 +324,12 @@ def main():
     if capped < n_scen:
         print(f"   (block size {blk}; capping {n_scen} -> {capped} scenarios to bound the dense solve)")
     n_scen = capped
-    scenarios = make_scenarios(case, n_scen)
+    scenarios = make_scenarios(model, arrays, case, n_scen)
+    injections = [(p, q) for _, p, q in scenarios]
     t0 = time.perf_counter()
-    indep = solve_batch_vmap(case, scenarios)
+    indep = solve_batch_vmap(case, injections)
     t1 = time.perf_counter()
-    bde = solve_batch_bde(case, scenarios)
+    bde = solve_batch_bde(case, injections)
     t2 = time.perf_counter()
 
     worst_vm = worst_va = 0.0
@@ -318,12 +353,13 @@ def main():
     print()
 
     # --- 3. batch vs gridoxide's own batch path --------------------------
-    scales = list(np.random.default_rng(20260726).uniform(0.8, 1.2, size=n_scen))
-    got = model.solve_batch_scaled(scales)
+    got = model.power_flows([change for change, _, _ in scenarios], backend="klu")
+    rows = np.frombuffer(got.v_pu).reshape(len(got), -1)
     worst = 0.0
-    for r, (o_vm, _, _, _) in zip(got, bde):
-        worst = max(worst, float(np.max(np.abs(np.asarray(r.voltage_mag) - np.asarray(o_vm)))))
-    print("3. oracle batch vs gridoxide BatchSolver")
+    for row, (o_vm, _, _, _) in zip(rows, bde):
+        oracle = by_node(model, arrays, np.asarray(o_vm))(got.nodes)
+        worst = max(worst, float(np.max(np.abs(row - oracle))))
+    print("3. oracle batch vs gridoxide's batch by id")
     print(f"   max |dVm| = {worst:.3e}")
     batch_ok = worst < 1e-8
     print(f"   {'PASS' if batch_ok else 'FAIL'} (tolerance 1e-8)")

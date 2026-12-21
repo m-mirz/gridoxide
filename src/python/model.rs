@@ -14,6 +14,7 @@ use pyo3::types::{
 };
 use serde_json::Value;
 
+use super::arrays::PyArrays;
 use super::batch::{self, PyPowerFlows};
 use super::compiled::CompiledModel;
 use super::dc_power_flow::PyDcPowerFlow;
@@ -410,6 +411,16 @@ impl From<Model> for PyModel {
     }
 }
 
+impl PyModel {
+    /// Runs `f` on the model under its lock, its error as Python's.
+    pub(super) fn with_model<R>(
+        &self,
+        f: impl FnOnce(&Model) -> Result<R, ModelError>,
+    ) -> PyResult<R> {
+        f(&lock(&self.model)).map_err(analysis_error)
+    }
+}
+
 #[pymethods]
 impl PyModel {
     /// A model without equipment. `base_mva` is the base of its per-unit values.
@@ -640,11 +651,13 @@ impl PyModel {
     /// `start` is where each starts: `"linear"`, a linear solve of its own, or `"base"`, the model's
     /// power flow, solved first, for changes around one operating point. `threads` is by default one
     /// per core; the model keeps the workers, with the factorization's pattern each worked out, for
-    /// the next call with as many.
+    /// the next call with as many. `backend` is how the Newton step is solved: `"klu_native"`,
+    /// `"scalar"`, `"block"` or, built with the `klu` feature, `"klu"`.
     ///
     /// Raises `ValueError` for an id the model does not have, and for a load or generator whose
     /// power follows the voltage.
-    #[pyo3(signature = (scenarios, *, threads=None, start="linear", tol=None, max_iter=None))]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (scenarios, *, threads=None, start="linear", tol=None, max_iter=None, backend=None))]
     fn power_flows(
         &self,
         py: Python<'_>,
@@ -653,10 +666,9 @@ impl PyModel {
         start: &str,
         tol: Option<f64>,
         max_iter: Option<usize>,
+        backend: Option<&str>,
     ) -> PyResult<PyPowerFlows> {
-        let changes = (scenarios.try_iter()?)
-            .map(|s| batch::change(&s?))
-            .collect::<PyResult<Vec<_>>>()?;
+        let changes = batch::changes(scenarios)?;
         let mut options = crate::model::BatchOptions {
             threads,
             ..Default::default()
@@ -672,8 +684,16 @@ impl PyModel {
         };
         options.tol = tol.unwrap_or(options.tol);
         options.max_iter = max_iter.unwrap_or(options.max_iter);
+        if let Some(backend) = backend {
+            options.backend = super::parse_backend(backend)?;
+        }
         let found = py.detach(|| lock(&self.model).power_flows(&changes, options));
         PyPowerFlows::new(py, found.map_err(analysis_error)?)
+    }
+
+    /// The network as the solvers take it, as plain arrays by bus: see `ModelArrays`.
+    fn arrays(&self) -> PyResult<PyArrays> {
+        self.with_model(PyArrays::new)
     }
 
     /// The model as the solvers take it, for many runs on one grid: see `CompiledModel`.
