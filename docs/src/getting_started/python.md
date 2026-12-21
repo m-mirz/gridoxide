@@ -99,39 +99,8 @@ pickup = grid.dc_slack_pickup()       # [(buses, p)] per connected part
 
 ### DC sensitivity factors (PTDF and LODF)
 
-PTDF and LODF are properties of the topology, not of an operating point, so these need no `solve()`
-first. The factorization behind them is built on first use and kept.
-
-```python
-to_every_bus = grid.ptdf_row(branch=12)       # one solve
-if not grid.is_radial(7):
-    redistribution = grid.lodf_column(7)      # who picks up branch 7's flow if it trips
-```
-
-- `grid.ptdf_column(bus)` — `∂P_branch/∂P_bus` over every branch. `None` if the bus is in an
-  island with no reference.
-- `grid.ptdf_row(branch)` — the same factors over every bus, in **one** solve rather than one per
-  bus (the reduced susceptance matrix is symmetric).
-- `grid.lodf_column(branch)` — the fraction of that branch's flow each other branch picks up when
-  it trips. `None` if the branch is radial.
-- `grid.is_radial(branch)` — whether removing it would disconnect the network, in which case no
-  redistribution factors exist.
-- `grid.transfer_factors(injections)` — branch-flow response to an arbitrary per-bus injection
-  pattern; the primitive the others are special cases of.
-- `grid.outage_flows(branch, base_flows=None)` — the N-1 primitive: flows *after* that branch
-  trips, one solve and no re-solve of the network. Defaults to the last solve's own flows, which then
-  has to be a DC one: `grid.solve("dc"); grid.outage_flows(7)`.
-- `grid.dc_contingencies(branches)` — the flows and angles of many such outages at once, in parallel.
-- `grid.multi_outage_flows(branches, base_flows=None)` — N-2 and N-k, for a whole set tripping at
-  once. **Not** the same as calling `outage_flows` repeatedly: each single-branch factor was
-  computed on the intact network, so chaining them ignores how the outages interact.
-- `grid.is_breaking_set(branches)` — whether removing the whole set would disconnect the network.
-  Two individually non-radial lines can be jointly breaking, which is exactly what single-branch
-  screening misses.
-
-There is deliberately no dense-matrix accessor here: a full PTDF on `case9241pegase` is 1.19 GB and
-a full LODF 2.06 GB. The Rust API offers them (`ptdf_dense`/`lodf_dense`) with those numbers in
-their doc comments.
+They are on the model's DC power flow, by id: see
+[The Model](./model.md#dc-power-flow-and-sensitivity-factors).
 
 ### AC contingency screening
 

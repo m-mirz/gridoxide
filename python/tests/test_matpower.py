@@ -156,11 +156,9 @@ def test_dc_counts_shunt_conductance_as_load(tmp_path):
     path.write_text(text.replace(row, "\t" + "\t".join(cols)))
 
     def pickup(p):
-        model = gridoxide.Model.load(p).compile()
-        model.solve("dc")
-        return sum(pick for _, pick in model.dc_slack_pickup())
+        return sum(gridoxide.Model.load(p).dc_power_flow().slack_pickup)
 
-    assert pickup(path) - pickup(CASE14) == pytest.approx(0.05, abs=1e-12)
+    assert pickup(path) - pickup(CASE14) == pytest.approx(5.0, abs=1e-9)
 
 
 @needs_case14

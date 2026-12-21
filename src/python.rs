@@ -36,6 +36,7 @@ use crate::powerflow::linear::DcIslandStatus;
 use crate::powerflow::solver::{JacobianBackend, SolveStatus};
 
 mod compiled;
+mod dc_power_flow;
 mod estimation;
 mod model;
 mod security;
@@ -58,12 +59,13 @@ fn parse_backend(name: &str) -> PyResult<JacobianBackend> {
     }
 }
 
-fn parse_dc_approximation(name: &str) -> PyResult<DcApproximation> {
+/// `parameter` is the name the caller has for it, which the error names.
+fn parse_dc_approximation(name: &str, parameter: &str) -> PyResult<DcApproximation> {
     match name {
         "ignore_r" => Ok(DcApproximation::IgnoreR),
         "ignore_g" => Ok(DcApproximation::IgnoreG),
         other => Err(PyValueError::new_err(format!(
-            "unknown dc_approximation '{other}', expected 'ignore_r' (b = 1/x) or \
+            "unknown {parameter} '{other}', expected 'ignore_r' (b = 1/x) or \
              'ignore_g' (b = x/(r²+x²))"
         ))),
     }
@@ -1405,7 +1407,7 @@ fn dc_opf(
         shed_price,
         allow_shedding,
     };
-    let approximation = parse_dc_approximation(dc_approximation)?;
+    let approximation = parse_dc_approximation(dc_approximation, "dc_approximation")?;
     let refused = |e: String| PyValueError::new_err(e);
     let model =
         crate::pgm::opf::to_model(&input, &data, freq_hz).map_err(|e| refused(e.to_string()))?;
@@ -2422,6 +2424,7 @@ fn _gridoxide(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<model::PyShortCircuit>()?;
     m.add_class::<model::PyFault>()?;
     m.add_class::<model::PyQvCurve>()?;
+    m.add_class::<dc_power_flow::PyDcPowerFlow>()?;
     m.add_class::<security::PySecurityAnalysis>()?;
     m.add_class::<estimation::PyStateEstimation>()?;
     m.add_class::<estimation::PyResidual>()?;

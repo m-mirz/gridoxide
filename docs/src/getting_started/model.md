@@ -248,6 +248,34 @@ curve.voltage, curve.q  # the curve, from the highest voltage down
 What holds the node is a condenser without limits. A node that holds the angle reference has no
 curve. See [Q-V Curves](../powerflow/qv.md) for the method.
 
+## DC power flow and sensitivity factors
+
+`m.dc_power_flow()` solves for the angles alone, every voltage at 1 per unit and no losses, as
+MATPOWER's `rundcpf` does. The result keeps the factorization of the susceptance matrix, so each
+sensitivity factor and each outage after it is one solve against it.
+
+```python
+dc = m.dc_power_flow()                 # approximation="ignore_g" for b = x/(r²+x²)
+dc.branches, dc.flows                  # MW into each branch at its `from` end
+dc.nodes, dc.angles                    # degrees, for the nodes with supply
+dc.ptdf_column("bus 7")                # per branch, what one MW more at the node adds
+dc.ptdf_row("line 3")                  # per node, the same for one branch, in one solve
+dc.lodf_column("line 3")               # per branch, its share of line 3's flow if that goes out
+dc.outage_flows(["line 3", "line 5"])  # the flows after both go out together
+dc.separates("line 3")                 # whether its outage cuts the grid apart
+dc.flow_changes({"bus 7": 10, "bus 9": -10})
+angles, flows, solved = dc.contingencies(dc.branches)  # each out on its own, in parallel
+```
+
+What is per branch is a list in the order of `branches`, and what is per node one in the order of
+`nodes`. A leg of a three-winding transformer is the branch `"{id} winding {w}"`. An outage that cuts
+the grid apart has no flows after it: `outage_flows` and `lodf_column` give `None`, and
+`contingencies` a row of NaN. `contingencies` gives read-only buffers, which
+`numpy.frombuffer(flows).reshape(len(branches), -1)` reads without a copy.
+
+The result is of the model as it was: after a change, call `dc_power_flow()` again. See
+[DC Power Flow](../powerflow/dc.md) for the method.
+
 ## Short circuits
 
 `m.short_circuit(fault)` finds the currents of a short circuit and what feeds it, by the method of

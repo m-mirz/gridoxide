@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub mod balanced;
 pub mod cost;
 mod dc;
+mod dc_power_flow;
 pub mod dynamics;
 mod equipment;
 mod estimation;
@@ -48,6 +49,7 @@ pub mod unbalanced;
 
 pub use balanced::{BalancedNetwork, Solved};
 pub use dc::{DcGrid, DcPoint};
+pub use dc_power_flow::{DcContingencies, DcPowerFlow};
 pub use equipment::{
     Area, Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Infeed,
     InfeedLevel, Line, Load, Node, Power, Shunt, Switch, TapChanger, TapControl, TapStep,

@@ -735,6 +735,99 @@ fn a_generator_past_its_reactive_limit_is_noted() {
     assert!(held.len() == 1 && held[0].contains("\"gen 1\""), "{held:?}");
 }
 
+/// The model's DC power flow is MATPOWER's case solved without the model, branch by branch, and
+/// an outage's predicted flows are those of the model without the branch.
+#[test]
+fn a_dc_power_flow_is_the_cases_and_knows_its_outages() {
+    use gridoxide::powerflow::linear::{DcOptions, DcSolver, shunts_as_load};
+
+    for name in [
+        "matpower/case14.m",
+        "matpower/case118.m",
+        "matpower/case1354pegase.m",
+    ] {
+        let case = case(name);
+        let direct = matpower::to_network(&case).unwrap();
+        let mut buses = direct.buses.clone();
+        shunts_as_load(&mut buses, &direct.shunts);
+        let solver = DcSolver::new(
+            &buses,
+            &direct.lines,
+            &direct.transformers,
+            DcOptions::default(),
+        );
+        let solution = solver.solve(&mut buses);
+        let mut model = matpower::to_model(&case).unwrap();
+        let dc = model.dc_power_flow(DcOptions::default()).unwrap();
+        let by_id: std::collections::HashMap<&str, f64> = (dc.branches().iter())
+            .map(String::as_str)
+            .zip(dc.flows().iter().copied())
+            .collect();
+        for (row, p) in direct.branch_rows.iter().zip(&solution.branch_p) {
+            let id = format!("branch {}", row + 1);
+            let found = by_id[id.as_str()];
+            assert!(
+                (found - p * 100.0).abs() < 1e-8,
+                "{name}: {id} {found} MW, not {p}"
+            );
+        }
+        let pickup: f64 = solution.islands.iter().map(|i| i.slack_pickup).sum();
+        let found: f64 = dc.slack_pickup().iter().sum();
+        assert!((found - pickup * 100.0).abs() < 1e-8, "{name}: {found} MW");
+
+        let lines: Vec<(usize, &String)> = (dc.branches().iter().enumerate())
+            .filter(|(_, id)| model.lines.get(id).is_some())
+            .step_by(dc.branches().len() / 10)
+            .take(10)
+            .collect();
+        let mut outages = 0;
+        for (k, id) in lines {
+            let Some(after) = dc.outage_flows(&[id], None).unwrap() else {
+                assert!(dc.separates(&[id]).unwrap());
+                continue;
+            };
+            assert_eq!(after[k], 0.0);
+            model.lines.get_mut(id).unwrap().in_service = false.into();
+            let again = model.dc_power_flow(DcOptions::default()).unwrap();
+            let solved: std::collections::HashMap<&str, f64> = (again.branches().iter())
+                .map(String::as_str)
+                .zip(again.flows().iter().copied())
+                .collect();
+            for (other, p) in dc.branches().iter().zip(&after) {
+                if other != id {
+                    let q = solved[other.as_str()];
+                    assert!(
+                        (p - q).abs() < 1e-7,
+                        "{name}: {id} out, {other} {p} MW, not {q}"
+                    );
+                }
+            }
+            model.lines.get_mut(id).unwrap().in_service = true.into();
+            outages += 1;
+        }
+        assert!(outages >= 5, "{name}: {outages} outages checked");
+    }
+}
+
+/// The legs of a three-winding transformer are branches of their own, and a node's sensitivity
+/// covers them.
+#[test]
+fn a_dc_power_flow_names_the_legs_of_a_three_winding_transformer() {
+    use gridoxide::powerflow::linear::DcOptions;
+
+    let dc = three_windings(0)
+        .dc_power_flow(DcOptions::default())
+        .unwrap();
+    let legs: Vec<&String> = (dc.branches().iter())
+        .filter(|b| b.contains(" winding "))
+        .collect();
+    assert_eq!(legs.len(), 3, "{:?}", dc.branches());
+    for leg in legs {
+        assert!(dc.ptdf_row(leg).unwrap().is_some(), "{leg}");
+    }
+    assert!(dc.ptdf_column("nowhere").is_err());
+}
+
 /// A tap changer that is a table of one equal step each is the one given by its step, and a table
 /// without a step per position is refused.
 #[test]

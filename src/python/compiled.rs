@@ -105,7 +105,7 @@ impl CompiledModel {
     ) -> PyResult<Self> {
         let backend = parse_backend(backend)?;
         let dc_opts = DcOptions {
-            approximation: parse_dc_approximation(dc_approximation)?,
+            approximation: parse_dc_approximation(dc_approximation, "dc_approximation")?,
             ..DcOptions::default()
         };
         let network = match retain {

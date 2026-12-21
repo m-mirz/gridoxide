@@ -15,6 +15,7 @@ use pyo3::types::{
 use serde_json::Value;
 
 use super::compiled::CompiledModel;
+use super::dc_power_flow::PyDcPowerFlow;
 use super::estimation::{self, PyObservability, PyStateEstimation};
 use super::security::{self, PySecurityAnalysis};
 use crate::model::{
@@ -658,6 +659,24 @@ impl PyModel {
                 .collect::<PyResult<_>>()?,
         };
         CompiledModel::new(&lock(&self.model), backend, &retain, dc_approximation)
+    }
+
+    /// Solves the DC power flow: the angles alone, every voltage at 1 per unit and no losses, and a
+    /// shunt's conductance a load at nominal voltage, as MATPOWER's `rundcpf` has it. The result
+    /// keeps the factorization, for the sensitivity factors and outages: see `ModelDcPowerFlow`.
+    ///
+    /// `approximation` is the susceptance of a branch: `"ignore_r"` for 1/x, or `"ignore_g"` for
+    /// x/(r²+x²).
+    ///
+    /// Raises `ValueError` where the susceptance matrix is singular.
+    #[pyo3(signature = (*, approximation="ignore_r"))]
+    fn dc_power_flow(&self, py: Python<'_>, approximation: &str) -> PyResult<PyDcPowerFlow> {
+        let options = crate::powerflow::linear::DcOptions {
+            approximation: super::parse_dc_approximation(approximation, "approximation")?,
+            ..Default::default()
+        };
+        let found = py.detach(|| lock(&self.model).dc_power_flow(options));
+        Ok(PyDcPowerFlow::new(found.map_err(analysis_error)?))
     }
 
     /// The reactive power it takes to hold `node` at each voltage from `v_max` down to `v_min`, by

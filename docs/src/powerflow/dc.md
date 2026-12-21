@@ -101,10 +101,14 @@ The solver is `linear::btheta::dc_power_flow`, reached through
 
 Steps 1 to 4 depend only on the topology and the reference buses, step 5 on the injections.
 `linear::btheta::DcSolver` keeps that split: `DcSolver::new` does the first four once,
-`DcSolver::solve` the last for any injections, and `dc_power_flow` is the two in one call. The
-Python `CompiledModel` keeps its `DcSolver` between solves and drops it with the rest of its
-topology caches (`reset()`, a switch). On case9241pegase a repeated DC solve takes 0.32 ms where
-building everything again took 10 ms, nearly all of it COLAMD ordering and LU factorization.
+`DcSolver::solve` the last for any injections, and `dc_power_flow` is the two in one call. On
+case9241pegase a solve against a kept `DcSolver` takes 0.32 ms where building everything again took
+10 ms, nearly all of it COLAMD ordering and LU factorization.
+
+`Model::dc_power_flow` (`Model.dc_power_flow()` in Python) solves a model once and keeps the
+factorization of the sensitivity factors below with its result, by the model's ids: each factor and
+each outage after it is one solve against that. The result is of the model as it was; a change
+needs a new one.
 
 Two details of gridoxide's own data model needed explicit handling.
 
