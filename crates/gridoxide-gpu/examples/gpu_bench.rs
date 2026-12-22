@@ -14,7 +14,7 @@
 //! `capacity` (default min(B, 1024)). The session's analysis is timed apart:
 //! a session keeps it for every later solve. Each solve is timed as the
 //! median of three, after one untimed run. `handoff=N` finishes the last N
-//! active scenarios of each chunk on the CPU, `reuse=R` keeps a scenario on
+//! active scenarios on the CPU, `reuse=R` keeps a scenario on
 //! its factors while its mismatch falls more than R-fold
 //! (`BatchOptions::cpu_handoff`, `reuse_below`). `chord=K` takes up to K more
 //! steps on a sweep's shared first-step factors, leaving them when the mismatch
