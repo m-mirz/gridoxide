@@ -235,6 +235,146 @@ fn what_is_kept_of_the_last_power_flow_does_not_show() {
     check(&model, "a generator that holds a voltage");
 }
 
+/// The model without anything it keeps.
+fn anew(model: &Model) -> Model {
+    let mut fresh = Model::new(model.base_mva);
+    fresh.nodes = model.nodes.clone();
+    fresh.switches = model.switches.clone();
+    fresh.lines = model.lines.clone();
+    fresh.transformers = model.transformers.clone();
+    fresh.transformers3 = model.transformers3.clone();
+    fresh.loads = model.loads.clone();
+    fresh.generators = model.generators.clone();
+    fresh.external_grids = model.external_grids.clone();
+    fresh.shunts = model.shunts.clone();
+    fresh.measurements = model.measurements.clone();
+    fresh
+}
+
+/// The factorizations a DC power flow leaves for the next one must not show in it, nor in its
+/// outages, whatever changed since: to the bit, as both solve the same system.
+#[test]
+fn what_is_kept_of_the_last_dc_power_flow_does_not_show() {
+    use gridoxide::powerflow::linear::DcOptions;
+
+    fn check(model: &Model, options: DcOptions, what: &str) -> Vec<f64> {
+        let kept = model.dc_power_flow(options).unwrap();
+        let first = anew(model).dc_power_flow(options).unwrap();
+        assert_eq!(kept.nodes(), first.nodes(), "{what}");
+        assert_eq!(kept.branches(), first.branches(), "{what}");
+        assert_eq!(kept.angles(), first.angles(), "{what}");
+        assert_eq!(kept.flows(), first.flows(), "{what}");
+        assert_eq!(kept.slack_pickup(), first.slack_pickup(), "{what}");
+        let out: Vec<&str> = (kept.branches().iter().take(20))
+            .map(String::as_str)
+            .collect();
+        let [a, b] = [&kept, &first].map(|dc| dc.contingencies(&out).unwrap());
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(a.solved, b.solved, "{what}");
+        assert_eq!(bits(&a.angles), bits(&b.angles), "{what}");
+        assert_eq!(bits(&a.flows), bits(&b.flows), "{what}");
+        kept.flows().to_vec()
+    }
+    let mut model = matpower::to_model(&case("matpower/case118.m")).unwrap();
+    let of = DcOptions::default();
+    let mut last = check(&model, of, "nothing kept");
+    let mut changes = |model: &Model, options, what: &str| {
+        check(model, options, what);
+        let now = check(model, options, what);
+        assert_ne!(now, last, "{what}: nothing changed");
+        last = now;
+    };
+    let other = DcOptions {
+        approximation: DcApproximation::IgnoreG,
+        ..of
+    };
+    changes(&model, other, "the other approximation");
+    changes(&model, of, "and back");
+    model.loads.get_mut("load 59").unwrap().p = 50.0.into();
+    changes(&model, of, "a load");
+    model.shunts.get_mut("shunt 5").unwrap().g = 1e-3;
+    changes(&model, of, "a shunt");
+    model.lines.get_mut("branch 3").unwrap().x *= 1.5;
+    changes(&model, of, "an impedance");
+    model.lines.get_mut("branch 3").unwrap().in_service = false.into();
+    changes(&model, of, "a line out of service");
+    let line = model.lines.remove("branch 3").unwrap();
+    model.lines.insert("another name", line);
+    check(&model, of, "a line with another name, at another place");
+    // The reference goes to another bus.
+    let slack = (model.generators.iter())
+        .find(|(_, g)| g.node == "bus 69")
+        .map(|(id, _)| id.to_string());
+    model
+        .generators
+        .get_mut(&slack.unwrap())
+        .unwrap()
+        .in_service = false;
+    changes(&model, of, "a generator at the reference");
+    // A part without a source.
+    let at_117 = |ends: [&String; 2]| ends.iter().any(|n| *n == "bus 117");
+    let cut: Vec<String> = (model.lines.iter())
+        .filter(|(_, l)| at_117([&l.from, &l.to]))
+        .map(|(id, _)| id.to_string())
+        .collect();
+    assert!(!cut.is_empty());
+    for id in cut {
+        model.lines.get_mut(&id).unwrap().in_service = false.into();
+    }
+    check(&model, of, "a node cut off");
+    let dc = model.dc_power_flow(of).unwrap();
+    assert!(!dc.nodes().contains(&"bus 117".to_string()));
+}
+
+/// A result that is read after the model changed is that of the model it was solved for.
+#[test]
+fn a_lazy_power_flow_is_of_the_model_as_it_was() {
+    let mut model = matpower::to_model(&case("matpower/case118.m")).unwrap();
+    model.lines.get_mut("branch 3").unwrap().in_service = false.into();
+    let limits = PowerFlowOptions {
+        enforce_q_limits: true,
+        max_outer_iter: 30,
+        ..options()
+    };
+    for options in [options(), limits] {
+        let mut model = model.clone();
+        let expected = model.power_flow(options.clone()).unwrap();
+        let lazy = model.power_flow_lazy(options).unwrap();
+        assert!(lazy.converged);
+        assert_eq!(lazy.iterations, expected.iterations);
+        model
+            .nodes
+            .insert("new", model.nodes.get("bus 1").unwrap().clone());
+        model.lines.remove("branch 4");
+        model.lines.get_mut("branch 7").unwrap().x *= 3.0;
+        model.generators.remove("gen 5");
+        model.generators.get_mut("gen 6").unwrap().p = 1.0.into();
+        model.loads.get_mut("load 59").unwrap().p = 1.0.into();
+        model.base_mva = 50.0;
+        assert_eq!(lazy.voltages().ids(), expected.voltages.ids());
+        assert!(lazy.unsupplied().is_empty());
+        // Debug prints every value to the bit.
+        let all = |flow: &PowerFlow<f64>| {
+            let tables = [&flow.lines, &flow.transformers].map(|t| t.iter().collect::<Vec<_>>());
+            let generators: Vec<_> = flow.generators.iter().collect();
+            let voltages: Vec<_> = flow.voltages.iter().collect();
+            let rest = (&flow.islands, &flow.q_limited, &flow.notes);
+            format!("{tables:?} {generators:?} {voltages:?} {rest:?}")
+        };
+        let last = model.power_flow(PowerFlowOptions::default()).unwrap();
+        assert_ne!(all(&last), all(&expected));
+        assert!(difference(lazy.flow().unwrap(), &expected) < 1e-9);
+        let [a, b] = [lazy.flow().unwrap(), &expected].map(|f| (f.lines.len(), f.generators.len()));
+        assert_eq!(a, b);
+        assert!(lazy.flow().unwrap().lines.contains("branch 4"));
+        let of = |f: &PowerFlow<f64>, id: &str| f.lines.get(id).unwrap()[0].p;
+        assert!((of(lazy.flow().unwrap(), "branch 7") - of(&expected, "branch 7")).abs() < 1e-6);
+        assert!((of(&last, "branch 7") - of(&expected, "branch 7")).abs() > 1e-2);
+        let of = |f: &PowerFlow<f64>, id: &str| f.generators.get(id).unwrap().q;
+        assert!((of(lazy.flow().unwrap(), "gen 5") - of(&expected, "gen 5")).abs() < 1e-6);
+    }
+}
+
 #[test]
 fn a_transformer_opened_after_a_power_flow_cuts_off_what_is_behind_it() {
     let mut model = small();
@@ -874,7 +1014,7 @@ fn a_batch_is_the_power_flows_of_its_changes() {
             loads: (loads.iter())
                 .map(|id| {
                     let l = model.loads.get(id).unwrap();
-                    (id.clone(), l.p.total() * f, l.q.total() * f)
+                    (id.as_str().into(), l.p.total() * f, l.q.total() * f)
                 })
                 .collect(),
             ..Default::default()
@@ -885,7 +1025,7 @@ fn a_batch_is_the_power_flows_of_its_changes() {
                 ..Default::default()
             },
             Change {
-                generators: vec![(generator.clone(), 20.0)],
+                generators: vec![(generator.as_str().into(), 20.0)],
                 out: vec![line.clone()],
                 ..Default::default()
             },
@@ -928,6 +1068,26 @@ fn a_batch_is_the_power_flows_of_its_changes() {
             );
         }
     }
+
+    // Ids that are clones of one another, in the first scenario's order and in others.
+    let shared: Vec<std::sync::Arc<str>> = loads.iter().map(|id| id.as_str().into()).collect();
+    let mut again = scenarios.clone();
+    for change in &mut again {
+        for (at, id) in change.loads.iter_mut().zip(&shared) {
+            at.0 = id.clone();
+        }
+    }
+    let last = again[1].loads.len() - 1;
+    again[1].loads.swap(0, last);
+    again[2].loads.remove(0);
+    let mut own = again.clone();
+    for (id, ..) in own.iter_mut().flat_map(|c| &mut c.loads) {
+        *id = id.to_string().into();
+    }
+    let [a, b] = [&again, &own].map(|s| model.power_flows(s, batch).unwrap());
+    assert_eq!(a, b);
+    assert!((0..2 * n).all(|k| (a.v_pu[k] - found.v_pu[k]).abs() < 1e-9));
+    assert!((2 * n..3 * n).any(|k| (a.v_pu[k] - found.v_pu[k]).abs() > 1e-6));
 
     let one = BatchOptions {
         threads: Some(1),

@@ -209,6 +209,74 @@ fn scarce(c: &Solved) -> Vec<FileMeasurement> {
     out
 }
 
+/// The network, start and estimator an estimate leaves for the next one must not show in it,
+/// whatever changed since: the readings, the meters, the options or the grid.
+#[test]
+fn what_is_kept_of_the_last_estimate_does_not_show() {
+    use gridoxide::model::Reading;
+
+    let Some(mut c) = solved("case118") else {
+        return;
+    };
+    let meters = measurements_at(&c);
+    add_measurements(&mut c.model, &meters).unwrap();
+    let mut model = c.model;
+    // A copy makes its own.
+    let check = |model: &Model, options: &EstimationOptions, what: &str| {
+        for _ in 0..2 {
+            let kept = model.state_estimation(options).unwrap();
+            let first = model.clone().state_estimation(options).unwrap();
+            assert_eq!(kept.status, SeStatus::Converged, "{what}");
+            assert_eq!(first.status, SeStatus::Converged, "{what}");
+            assert_eq!(kept.iterations, first.iterations, "{what}");
+            assert_eq!(kept.voltages.ids(), first.voltages.ids(), "{what}");
+            for ((id, a), (_, b)) in kept.voltages.iter().zip(first.voltages.iter()) {
+                assert!((a.pu - b.pu).abs() < 1e-9, "{what} {id}: {a:?}, {b:?}");
+                assert!((a.angle - b.angle).abs() < 1e-7, "{what} {id}");
+            }
+            assert_eq!(kept.residuals.len(), first.residuals.len(), "{what}");
+            let [a, b] = [&kept, &first].map(|e| e.chi_squared.unwrap());
+            assert_eq!(a.degrees_of_freedom, b.degrees_of_freedom, "{what}");
+            let suspects = |e: &StateEstimation<f64>| {
+                (e.residuals.iter().filter(|r| r.normalized.is_some())).count()
+            };
+            assert_eq!(suspects(&kept), suspects(&first), "{what}");
+        }
+    };
+    let of = EstimationOptions::default();
+    check(&model, &of, "nothing");
+    let of_power: Vec<String> = (model.measurements.iter())
+        .filter(|(_, m)| m.p.is_some())
+        .map(|(id, _)| id.to_string())
+        .collect();
+    for (k, id) in of_power.iter().enumerate() {
+        let m = model.measurements.get_mut(id).unwrap();
+        if let Some(Reading::One(p)) = &mut m.p {
+            *p += if k % 2 == 0 { 0.5 } else { -0.5 };
+        }
+    }
+    check(&model, &of, "the readings");
+    for id in of_power.iter().step_by(7) {
+        model.measurements.remove(id);
+    }
+    check(&model, &of, "fewer meters");
+    let without = EstimationOptions {
+        zero_injection: false,
+        suspects: 0,
+        ..of
+    };
+    check(&model, &without, "no zero injections, no suspects");
+    check(&model, &of, "and back");
+    let mut iterative = of;
+    iterative.solver.method = gridoxide::se::nr::SeMethod::IterativeLinear;
+    iterative.solver.max_iter = 100;
+    check(&model, &iterative, "the other method");
+    model.lines.get_mut("branch 3").unwrap().x *= 1.01;
+    check(&model, &of, "an impedance");
+    model.loads.get_mut("load 59").unwrap().p = 50.0.into();
+    check(&model, &of, "a load, which only moves the start");
+}
+
 /// With too few meters to determine the whole state, what they do determine is estimated alone and
 /// comes out exact; with every meter, nothing is set aside.
 #[test]

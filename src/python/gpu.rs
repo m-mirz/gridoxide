@@ -66,11 +66,13 @@ impl GpuBatchSolver {
     }
 
     fn found(&self, py: Python<'_>, input: &BatchInput, rows: Vec<Row>) -> PyResult<PyPowerFlows> {
-        let voltages = rows.iter().map(|r| (r.3.as_slice(), r.4.as_slice()));
+        let voltages: Vec<_> = (rows.iter())
+            .map(|r| (r.3.as_slice(), r.4.as_slice()))
+            .collect();
         PyPowerFlows::from_parts(
             py,
             input.nodes().to_vec(),
-            input.by_node(voltages),
+            py.detach(|| input.by_node(&voltages)),
             rows.iter().map(|r| r.0).collect(),
             rows.iter().map(|r| r.1).collect(),
             rows.iter().map(|r| r.2).collect(),
@@ -377,15 +379,16 @@ impl GpuDcSolver {
     ) -> PyResult<(Float64Buffer, Float64Buffer, Vec<bool>)> {
         let ids: Vec<&str> = branches.iter().map(String::as_str).collect();
         let places = self.dc.branch_places(&ids).map_err(analysis_error)?;
-        let out = (self.session.solve_contingencies(&self.buses, &places)).map_err(gpu_error)?;
-        let mut angles = Vec::with_capacity(places.len() * self.dc.nodes().len());
-        for k in 0..places.len() {
-            angles.extend(self.dc.node_angles(out.angles(k)));
-        }
-        let base = self.dc.base_mva();
+        let units = crate::gpu::Units {
+            angle: 1f64.to_degrees(),
+            flow: self.dc.base_mva(),
+        };
+        let out = (self.session)
+            .solve_contingencies_in(&self.buses, &places, units)
+            .map_err(gpu_error)?;
         Ok((
-            Float64Buffer::new(angles),
-            Float64Buffer::new(out.flows.iter().map(|f| f * base).collect()),
+            Float64Buffer::new(self.dc.nodes_of_outages(out.angles)),
+            Float64Buffer::new(out.flows),
             out.solved,
         ))
     }

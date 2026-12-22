@@ -13,7 +13,7 @@ use crate::network::{
     power_injections, without_supply,
 };
 use crate::powerflow::outerloop::AreaInterchange;
-use crate::powerflow::solver::{IslandStatus, PersistentSolver, SolveStatus};
+use crate::powerflow::solver::{IslandStatus, PersistentSolver};
 use crate::powerflow::{
     OuterLoopOutcome, PowerFlowMethod, PowerFlowOptions, PowerFlowReport, initialize_newton,
     newton_with_loops, run_power_flow,
@@ -30,13 +30,28 @@ impl BalancedNetwork {
         options: PowerFlowOptions,
     ) -> Result<Solved, ModelError> {
         let report = self.run(ybus, solver, options);
+        Ok(Solved {
+            flow: self.read(model, ybus, &report)?,
+            transformers: (left_by_changers(&report).unwrap_or(&self.transformers)).to_vec(),
+            buses: report.buses,
+        })
+    }
+
+    /// What a [`run`](Self::run) of the network with this admittance matrix found, by the ids of the
+    /// model.
+    pub(in crate::model) fn read(
+        &self,
+        model: &Model,
+        ybus: &YBusSparse,
+        report: &PowerFlowReport,
+    ) -> Result<PowerFlow<f64>, ModelError> {
         let buses = &report.buses;
-        let supplied = supplied(&report);
-        let voltages = self.voltages(model, buses, &supplied);
+        let supplied = supplied(report);
+        let voltages = self.voltages(model, report);
 
         let outer = report.outer.as_ref();
         // Where tap changers moved, the flows are those of the network as they left it.
-        let moved = outer.map(|o| &o.transformers).filter(|t| !t.is_empty());
+        let moved = left_by_changers(report);
         let transformers = moved.unwrap_or(&self.transformers);
         let restamped = moved.map(|transformers| {
             admittance_matrix(self.buses.len(), &self.lines, transformers, &self.shunts)
@@ -84,11 +99,9 @@ impl BalancedNetwork {
         let islands = Island::read(model, &self.topology, &report.islands, base, shift, behind);
         let q_limited = self.q_limited(model, outer);
 
-        let transformers = transformers.to_vec();
-        let flow = PowerFlow {
-            converged: report.stats.status == SolveStatus::Converged,
-            iterations: (outer.and_then(|o| o.report.as_ref()))
-                .map_or(report.stats.iterations(), |r| r.newton_iterations),
+        Ok(PowerFlow {
+            converged: report.converged(),
+            iterations: report.iterations(),
             voltages,
             lines: ends_of(&model.lines, &self.line_ends, flow),
             transformers: ends_of(&model.transformers, &self.transformer_ends, flow),
@@ -104,16 +117,11 @@ impl BalancedNetwork {
             islands,
             q_limited,
             notes,
-        };
-        Ok(Solved {
-            flow,
-            buses: report.buses,
-            transformers,
         })
     }
 
     /// Runs the power flow from the network's buses, with those without supply left out.
-    fn run(
+    pub(in crate::model) fn run(
         &self,
         ybus: &YBusSparse,
         solver: &mut PersistentSolver,
@@ -146,21 +154,20 @@ impl BalancedNetwork {
     }
 
     /// The voltage of each node at a bus with supply.
-    fn voltages(&self, model: &Model, buses: &[Bus], supplied: &[bool]) -> Table<Voltage<f64>> {
-        let mut voltages = Table::default();
-        for ((id, node), at) in model.nodes.iter().zip(&self.topology.bus_of_node) {
-            if let Some(at) = at.filter(|&at| supplied[at]) {
-                voltages.insert(
-                    id,
-                    Voltage {
-                        pu: buses[at].voltage_mag * (self.topology.kv[at] / node.kv),
-                        kv: buses[at].voltage_mag * self.topology.kv[at],
-                        angle: buses[at].voltage_ang.to_degrees(),
-                    },
-                );
-            }
-        }
-        voltages
+    pub(in crate::model) fn voltages(
+        &self,
+        model: &Model,
+        report: &PowerFlowReport,
+    ) -> Table<Voltage<f64>> {
+        let (buses, supplied) = (&report.buses, supplied(report));
+        Table::per(&model.nodes, |(node_at, node)| {
+            let at = self.topology.bus_of_node[node_at].filter(|&at| supplied[at])?;
+            Some(Voltage {
+                pu: buses[at].voltage_mag * (self.topology.kv[at] / node.kv),
+                kv: buses[at].voltage_mag * self.topology.kv[at],
+                angle: buses[at].voltage_ang.to_degrees(),
+            })
+        })
     }
 
     /// Where the tap changers that the outer loops moved went, by transformer.
@@ -472,6 +479,13 @@ impl BalancedNetwork {
         }
         Ok((output, converters))
     }
+}
+
+/// The transformers where tap changers moved.
+fn left_by_changers(report: &PowerFlowReport) -> Option<&Vec<Transformer>> {
+    (report.outer.as_ref())
+        .map(|o| &o.transformers)
+        .filter(|t| !t.is_empty())
 }
 
 /// By bus, whether it is in an island with supply.

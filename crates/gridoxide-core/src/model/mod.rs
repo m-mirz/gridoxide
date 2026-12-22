@@ -38,6 +38,7 @@ pub mod dynamics;
 mod equipment;
 mod estimation;
 mod iec;
+mod lazy;
 mod measurement;
 pub mod note;
 mod qv;
@@ -63,6 +64,7 @@ pub use estimation::{
     Residual, StateEstimation, Undetermined,
 };
 pub use iec::{Correction, Decision, IecNetwork};
+pub use lazy::{LazyEstimation, LazyPowerFlow, unsupplied};
 pub use measurement::{MeasuredAt, Measurement, Reading};
 pub use note::{Group, Kind, Note};
 pub use qv::{QvCurve, QvNose, QvOptions, QvPoint, QvStatus};
@@ -78,8 +80,9 @@ pub use table::Table;
 pub use topology::Topology;
 pub use unbalanced::UnbalancedNetwork;
 
-use crate::powerflow::PowerFlowOptions;
+use crate::network::YBusSparse;
 use crate::powerflow::outerloop::AreaDefinition;
+use crate::powerflow::{PowerFlowOptions, PowerFlowReport};
 use reuse::Reuse;
 
 /// Why a model cannot be analysed.
@@ -181,6 +184,10 @@ struct Kept {
     batch: Mutex<batch::KeptBatch>,
     /// What a batch takes of the network, for the next batch of the network as it is.
     input: Mutex<batch::KeptInput>,
+    /// The factorizations of the last DC power flow, for the next with the same susceptances.
+    dc: Mutex<dc_power_flow::KeptDc>,
+    /// The network of the last state estimation and its estimator, taken out while one uses them.
+    estimation: Mutex<estimation::KeptEstimation>,
 }
 
 /// What is kept is replaced as a whole, so a panic elsewhere leaves it usable.
@@ -194,7 +201,7 @@ impl std::fmt::Debug for Kept {
     }
 }
 
-/// A copy of the model has the network, but makes its own factorizations.
+/// A copy of the model has the network and what only reads are made of, but makes its own solvers.
 impl Clone for Kept {
     fn clone(&self) -> Self {
         Kept {
@@ -203,6 +210,8 @@ impl Clone for Kept {
             batch: Mutex::default(),
             // Of the network, which the copy keeps too.
             input: Mutex::new(lock(&self.input).clone()),
+            dc: Mutex::new(lock(&self.dc).clone()),
+            estimation: Mutex::default(),
         }
     }
 }
@@ -264,12 +273,28 @@ impl Model {
     ///
     /// A solve that does not converge is not an error: [`PowerFlow::converged`] says so.
     pub fn power_flow(&self, options: PowerFlowOptions) -> Result<PowerFlow<f64>, ModelError> {
+        let (network, ybus, report) = self.run_power_flow(options)?;
+        network.read(self, &ybus, &report)
+    }
+
+    /// As [`power_flow`](Self::power_flow), with the result worked out when it is read.
+    pub fn power_flow_lazy(&self, options: PowerFlowOptions) -> Result<LazyPowerFlow, ModelError> {
+        let (network, ybus, report) = self.run_power_flow(options)?;
+        Ok(LazyPowerFlow::new(self, network, ybus, report))
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn run_power_flow(
+        &self,
+        options: PowerFlowOptions,
+    ) -> Result<(Arc<BalancedNetwork>, Arc<YBusSparse>, PowerFlowReport), ModelError> {
         let network = self.balanced()?;
         let mut reuse = std::mem::take(&mut *lock(&self.kept.reuse));
         let (ybus, solver) = reuse.prepare(&network, options.backend);
-        let solved = network.solve_on(self, ybus, solver, options);
+        let report = network.run(ybus, solver, options);
+        let ybus = ybus.clone();
         *lock(&self.kept.reuse) = reuse;
-        Ok(solved?.flow)
+        Ok((network, ybus, report))
     }
 
     /// The [`Area`]s' scheduled exports as [`PowerFlowOptions::area_interchange`] takes them, for a

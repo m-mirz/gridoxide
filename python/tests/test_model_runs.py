@@ -115,3 +115,78 @@ def test_what_it_cannot_do_is_said():
     m.lines["a-b"].to = "nowhere"
     with pytest.raises(ValueError, match="nowhere"):
         m.arrays()
+
+
+def test_scenarios_name_what_they_change_in_any_order():
+    """Whether the ids of two scenarios are the same objects or only equal, and in what order."""
+    m = model()
+    m.loads.add("other", node="c", p=5, q=1)
+    ids = ["load", "other"]
+    values = {"load": (60.0, 15.0), "other": (9.0, 2.0)}
+
+    def scenarios():
+        yield {"loads": {i: (1.0, 1.0) for i in ids}, "generators": {"gen": 5.0}}
+        yield {"loads": {i: values[i] for i in ids}}
+        yield {"loads": {i: values[i] for i in reversed(ids)}}
+        yield {"loads": {"".join(list(i)): values[i] for i in ids}}
+        yield {"loads": {"other": values["other"]}, "generators": {"gen": 5.0}}
+
+    found = m.power_flows(scenarios(), tol=1e-10)
+    v = memoryview(found.v_pu)
+    n = len(found.nodes)
+    for k in (2, 3):
+        assert v[k * n:(k + 1) * n].tolist() == v[n:2 * n].tolist()
+    for k, scenario in enumerate(scenarios()):
+        alone = m.copy()
+        for i, (p, q) in scenario["loads"].items():
+            alone.loads[i].p, alone.loads[i].q = p, q
+        for i, p in scenario.get("generators", {}).items():
+            alone.generators[i].p = p
+        expected = alone.power_flow(tol=1e-10).v_pu
+        assert dict(zip(found.nodes, v[k * n:(k + 1) * n])) == pytest.approx(expected, abs=1e-9)
+
+
+def test_a_result_read_late_is_of_the_model_as_it_was_solved():
+    """What a result has is worked out when it is read, also after the model changed."""
+    fields = ["v_pu", "v_kv", "angle", "unsupplied", "lines", "transformers", "generators",
+              "external_grids", "areas", "taps", "remote", "islands", "q_limited", "notes"]
+
+    def solved():
+        m = model()
+        m.lines["b-c 2"].in_service = False
+        return m, m.power_flow(tol=1e-10)
+
+    _, now = solved()
+    expected = {f: getattr(now, f) for f in fields}
+    m, late = solved()
+    del m.lines["b-c 1"]
+    del m.generators["gen"]
+    m.nodes.add("more", kv=110)
+    m.loads["load"].p = 1
+    m.power_flow()
+    assert {f: getattr(late, f) for f in fields} == expected
+    assert late.lines is late.lines and late.islands is late.islands
+    assert "b-c 1" in late.lines and "gen" in late.generators and late.unsupplied == ["d", "e"]
+
+
+def test_an_estimate_read_late_is_of_the_model_as_it_was():
+    fields = ["v_pu", "angle", "injections", "lines", "chi_squared", "undetermined", "unused", "notes"]
+
+    def estimated():
+        m = model()
+        m.measurements.add("u", at={"node": "a"}, voltage=111, sigma=0.1)
+        m.measurements.add("u 2", at={"node": "b"}, voltage=110.5, sigma=0.1)
+        for node, p, q in (("b", -40, -10), ("c", 20, 0)):
+            m.measurements.add(f"s {node}", at={"node": node}, p=p, q=q, sigma=0.1)
+        return m, m.state_estimation()
+
+    _, now = estimated()
+    expected = {f: getattr(now, f) for f in fields}
+    worst = [(r.measurements, r.value) for r in now.residuals]
+    m, late = estimated()
+    del m.measurements["u 2"]
+    m.measurements["u"].voltage = 100
+    del m.lines["b-c 1"]
+    assert {f: getattr(late, f) for f in fields} == expected
+    assert [(r.measurements, r.value) for r in late.residuals] == worst
+    assert expected["chi_squared"] is not None and "b-c 1" in late.lines

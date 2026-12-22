@@ -1,7 +1,7 @@
 //! `Model.dc_power_flow`: the DC power flow of a model and its sensitivity factors, by id.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
@@ -23,6 +23,24 @@ fn refs(ids: &[String]) -> Vec<&str> {
     ids.iter().map(String::as_str).collect()
 }
 
+/// The workers of `contingencies`, with their number: a model and its DC power flows share them, as
+/// starting them takes longer than the outages of a small grid.
+pub(super) type Workers = Arc<Mutex<Option<(usize, Arc<rayon::ThreadPool>)>>>;
+
+fn workers(kept: &Workers, threads: usize) -> PyResult<Arc<rayon::ThreadPool>> {
+    let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, pool)) = kept.as_ref().filter(|(n, _)| *n == threads) {
+        return Ok(pool.clone());
+    }
+    let built = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+    let pool = Arc::new(built);
+    *kept = Some((threads, pool.clone()));
+    Ok(pool)
+}
+
 /// A model's DC power flow, with the factorization of its susceptance matrix kept: each
 /// sensitivity factor and outage is one solve against it. `Model.dc_power_flow()` makes one.
 ///
@@ -35,16 +53,12 @@ fn refs(ids: &[String]) -> Vec<&str> {
 #[pyclass(frozen, module = "gridoxide", name = "ModelDcPowerFlow")]
 pub struct PyDcPowerFlow {
     inner: DcPowerFlow,
-    /// The pool of `contingencies`, with its thread count, kept for the next call.
-    pool: Mutex<Option<(usize, rayon::ThreadPool)>>,
+    workers: Workers,
 }
 
 impl PyDcPowerFlow {
-    pub(super) fn new(inner: DcPowerFlow) -> Self {
-        Self {
-            inner,
-            pool: Mutex::new(None),
-        }
+    pub(super) fn new(inner: DcPowerFlow, workers: Workers) -> Self {
+        Self { inner, workers }
     }
 }
 
@@ -155,18 +169,10 @@ impl PyDcPowerFlow {
         let ids = refs(&branches);
         let found = py.detach(|| -> PyResult<_> {
             let run = || self.inner.contingencies(&ids);
-            let Some(threads) = threads.map(|t| t.max(1)) else {
-                return Ok(run());
-            };
-            let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
-            if pool.as_ref().map(|(n, _)| *n) != Some(threads) {
-                let built = rayon::ThreadPoolBuilder::new()
-                    .num_threads(threads)
-                    .build()
-                    .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-                *pool = Some((threads, built));
-            }
-            Ok(pool.as_ref().expect("just built").1.install(run))
+            Ok(match threads {
+                Some(threads) => workers(&self.workers, threads.max(1))?.install(run),
+                None => run(),
+            })
         })?;
         let found = found.map_err(analysis_error)?;
         Ok((

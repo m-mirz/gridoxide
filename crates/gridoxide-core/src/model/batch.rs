@@ -17,14 +17,17 @@ use crate::powerflow::solver::{JacobianBackend, SolveStatus};
 
 /// What one power flow of a batch changes of the model. Each scenario starts from the model as it
 /// is, not from the one before.
+///
+/// The changes of a sweep mostly name the same loads and generators in the same order. An id they
+/// share, as a clone of one `Arc`, is looked up once for all of them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Change {
     /// Load id, and its `p` (MW) and `q` (MVAr) in place of the model's. A load whose power
     /// follows the voltage cannot change here.
-    pub loads: Vec<(String, f64, f64)>,
+    pub loads: Vec<(Arc<str>, f64, f64)>,
     /// Generator id, and its `p` (MW) in place of the model's. That of a generator at the angle
     /// reference changes nothing, as it balances the grid.
-    pub generators: Vec<(String, f64)>,
+    pub generators: Vec<(Arc<str>, f64)>,
     /// The branches out of service, named as [`DcPowerFlow::branches`](super::DcPowerFlow::branches)
     /// names them.
     pub out: Vec<String>,
@@ -164,8 +167,7 @@ impl Model {
                 let network = &prepared.network;
                 let mut reuse = std::mem::take(&mut *lock(&self.kept.reuse));
                 let (ybus, solver) = reuse.prepare(network, options.backend);
-                let found = network.solve_on(
-                    self,
+                let found = network.run(
                     ybus,
                     solver,
                     PowerFlowOptions {
@@ -176,11 +178,10 @@ impl Model {
                     },
                 );
                 *lock(&self.kept.reuse) = reuse;
-                let found = found?;
-                if !found.flow.converged {
+                if !found.converged() {
                     return Err(ModelError::Invalid(format!(
                         "the power flow to start from does not converge in {} iterations",
-                        found.flow.iterations
+                        found.iterations()
                     )));
                 }
                 let mut buses = prepared.buses.clone();
@@ -210,7 +211,6 @@ impl Model {
         options: BatchOptions,
     ) -> Result<PowerFlows, ModelError> {
         let input = self.batch_input(&options)?;
-        let solved = input.scenarios(self, scenarios)?;
         let threads = options
             .threads
             .unwrap_or_else(rayon::current_num_threads)
@@ -223,6 +223,7 @@ impl Model {
         }
         let (_, _, batch) = kept.as_mut().expect("just made");
         batch.set_start(input.start);
+        let solved = batch.install(|| input.scenarios(self, scenarios))?;
         let network = input.network();
         let outages = solved.iter().any(|s| !s.branch_outages.is_empty());
         let found = match outages {
@@ -244,10 +245,12 @@ impl Model {
             ),
         }
         .map_err(|e| ModelError::Invalid(e.to_string()))?;
+        let voltages: Vec<(&[f64], &[f64])> = (found.iter())
+            .map(|f| (f.voltage_mag.as_slice(), f.voltage_ang.as_slice()))
+            .collect();
+        let (v_pu, angles) = batch.install(|| input.by_node(&voltages));
         drop(kept);
 
-        let (v_pu, angles) = input
-            .by_node((found.iter()).map(|f| (f.voltage_mag.as_slice(), f.voltage_ang.as_slice())));
         Ok(PowerFlows {
             nodes: input.nodes().to_vec(),
             v_pu,
@@ -257,6 +260,25 @@ impl Model {
             max_mismatch: found.iter().map(|f| f.stats.final_mismatch()).collect(),
         })
     }
+}
+
+/// The bus of a load or generator, and the power the model has it at, MW and MVAr.
+type Place = (usize, f64, f64);
+
+/// Per load or generator a change names, its id and where it is.
+type Places = Vec<(Arc<str>, Option<Place>)>;
+
+/// The places of what a batch's first change names, which the others mostly name too.
+struct Resolved {
+    loads: Places,
+    generators: Places,
+}
+
+/// Where the `k`-th id of a change is, if it is the very one the first change has there.
+fn known(first: &Places, k: usize, id: &Arc<str>) -> Option<Option<Place>> {
+    (first.get(k))
+        .filter(|(known, _)| Arc::ptr_eq(known, id))
+        .map(|(_, place)| *place)
 }
 
 impl BatchInput {
@@ -281,52 +303,86 @@ impl BatchInput {
 
     /// Each change as the solvers take it: overrides of the buses' injections, which replace
     /// those of [`buses`](Self::buses), and outages by place. `model` is the one this was made
-    /// of, as it was. The changes are worked out in parallel, on the current rayon pool: by id, a
-    /// large one takes a tenth of its solve.
+    /// of, as it was. The changes are worked out in parallel, on the current rayon pool.
     pub fn scenarios(
         &self,
         model: &Model,
         changes: &[Change],
     ) -> Result<Vec<Scenario>, ModelError> {
+        let Some(first) = changes.first() else {
+            return Ok(Vec::new());
+        };
+        let first = Resolved {
+            loads: (first.loads.iter())
+                .map(|(id, ..)| Ok((id.clone(), self.load(model, id)?)))
+                .collect::<Result<_, ModelError>>()?,
+            generators: (first.generators.iter())
+                .map(|(id, _)| Ok((id.clone(), self.generator(model, id)?)))
+                .collect::<Result<_, ModelError>>()?,
+        };
         (changes.par_iter())
-            .map(|change| self.scenario(model, change))
+            .map(|change| self.scenario(model, change, &first))
             .collect()
     }
 
-    fn scenario(&self, model: &Model, change: &Change) -> Result<Scenario, ModelError> {
-        let (network, base) = (self.network(), model.base_mva);
-        let mut by_bus: HashMap<usize, (f64, f64)> = HashMap::new();
-        for (id, p, q) in &change.loads {
-            let load = (model.loads.get(id))
-                .ok_or_else(|| ModelError::Invalid(format!("there is no load \"{id}\"")))?;
-            if load.kind != ZipKind::ConstPower || load.exponents.is_some() {
-                return Err(invalid("load", id, "its power follows the voltage"));
-            }
-            let at = network.topology.bus(model, "load", id, &load.node)?;
-            if let Some(at) = at.filter(|_| load.in_service) {
-                let d = by_bus.entry(at).or_default();
-                d.0 -= (p - load.p.total()) / base;
-                d.1 -= (q - load.q.total()) / base;
+    /// The bus of a load, and the power the model has it at, MW and MVAr. `None` where it is not
+    /// part of the solve.
+    fn load(&self, model: &Model, id: &str) -> Result<Option<Place>, ModelError> {
+        let load = (model.loads.get(id))
+            .ok_or_else(|| ModelError::Invalid(format!("there is no load \"{id}\"")))?;
+        if load.kind != ZipKind::ConstPower || load.exponents.is_some() {
+            return Err(invalid("load", id, "its power follows the voltage"));
+        }
+        let at = (self.network().topology).bus(model, "load", id, &load.node)?;
+        Ok(at
+            .filter(|_| load.in_service)
+            .map(|bus| (bus, load.p.total(), load.q.total())))
+    }
+
+    /// As [`load`](Self::load), of a generator.
+    fn generator(&self, model: &Model, id: &str) -> Result<Option<Place>, ModelError> {
+        let g = (model.generators.get(id))
+            .ok_or_else(|| ModelError::Invalid(format!("there is no generator \"{id}\"")))?;
+        if g.kind != ZipKind::ConstPower {
+            return Err(invalid("generator", id, "its power follows the voltage"));
+        }
+        let at = (self.network().topology).bus(model, "generator", id, &g.node)?;
+        Ok(at
+            .filter(|_| g.in_service)
+            .map(|bus| (bus, g.p.total(), g.q.total())))
+    }
+
+    fn scenario(
+        &self,
+        model: &Model,
+        change: &Change,
+        first: &Resolved,
+    ) -> Result<Scenario, ModelError> {
+        let base = model.base_mva;
+        let mut moved: Vec<(usize, f64, f64)> =
+            Vec::with_capacity(change.loads.len() + change.generators.len());
+        for (k, (id, p, q)) in change.loads.iter().enumerate() {
+            let place = known(&first.loads, k, id).map_or_else(|| self.load(model, id), Ok)?;
+            if let Some((at, p0, q0)) = place {
+                moved.push((at, -(p - p0) / base, -(q - q0) / base));
             }
         }
-        for (id, p) in &change.generators {
-            let g = (model.generators.get(id))
-                .ok_or_else(|| ModelError::Invalid(format!("there is no generator \"{id}\"")))?;
-            if g.kind != ZipKind::ConstPower {
-                return Err(invalid("generator", id, "its power follows the voltage"));
-            }
-            let at = network.topology.bus(model, "generator", id, &g.node)?;
-            if let Some(at) = at.filter(|_| g.in_service) {
-                by_bus.entry(at).or_default().0 += (p - g.p.total()) / base;
+        for (k, (id, p)) in change.generators.iter().enumerate() {
+            let place =
+                known(&first.generators, k, id).map_or_else(|| self.generator(model, id), Ok)?;
+            if let Some((at, p0, _)) = place {
+                moved.push((at, (p - p0) / base, 0.0));
             }
         }
-        let mut overrides: Vec<BusOverride> = (by_bus.into_iter())
-            .map(|(at, (dp, dq))| {
+        moved.sort_by_key(|&(at, ..)| at);
+        let overrides = (moved.chunk_by(|a, b| a.0 == b.0))
+            .map(|of_bus| {
+                let (dp, dq) = (of_bus.iter()).fold((0.0, 0.0), |d, m| (d.0 + m.1, d.1 + m.2));
+                let at = of_bus[0].0;
                 let bus = &self.buses()[at];
                 BusOverride::new(at).p(bus.p_spec + dp).q(bus.q_spec + dq)
             })
             .collect();
-        overrides.sort_by_key(|o| o.bus);
         let branch_outages = (change.out.iter())
             .map(|id| match self.prepared.branch_at.get(id.as_str()) {
                 Some(Some(k)) => Ok(*k),
@@ -342,18 +398,33 @@ impl BatchInput {
 
     /// Of each scenario's voltages per bus, per unit of the bus's nominal voltage and radians, as
     /// the solvers give them: each node's, per unit of its own nominal voltage, and degrees, a row
-    /// per scenario.
-    pub fn by_node<'a>(
-        &self,
-        voltages: impl IntoIterator<Item = (&'a [f64], &'a [f64])>,
-    ) -> (Vec<f64>, Vec<f64>) {
-        let (mut v_pu, mut angles) = (Vec::new(), Vec::new());
-        for (mag, ang) in voltages {
-            for &(at, ratio) in &self.prepared.columns {
-                v_pu.push(mag[at] * ratio);
-                angles.push(ang[at].to_degrees());
-            }
-        }
-        (v_pu, angles)
+    /// per scenario. In parallel, on the current rayon pool.
+    pub fn by_node(&self, voltages: &[(&[f64], &[f64])]) -> (Vec<f64>, Vec<f64>) {
+        let columns = &self.prepared.columns;
+        rayon::join(
+            || {
+                rows(voltages.len(), columns.len(), |scenario, node| {
+                    let (at, ratio) = columns[node];
+                    voltages[scenario].0[at] * ratio
+                })
+            },
+            || {
+                rows(voltages.len(), columns.len(), |scenario, node| {
+                    voltages[scenario].1[columns[node].0].to_degrees()
+                })
+            },
+        )
     }
+}
+
+/// The values `of` gives by row and column, one row after another.
+fn rows(n: usize, width: usize, of: impl Fn(usize, usize) -> f64 + Sync) -> Vec<f64> {
+    let mut all = vec![0.0; n * width];
+    // A chunk has at least one value.
+    (all.par_chunks_mut(width.max(1)).enumerate()).for_each(|(row, values)| {
+        for (column, value) in values.iter_mut().enumerate() {
+            *value = of(row, column);
+        }
+    });
+    all
 }

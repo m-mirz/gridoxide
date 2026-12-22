@@ -1,15 +1,40 @@
 //! `Model.power_flows`: many power flows of one model, each with changes of its own, by id.
 
+use std::sync::Arc;
+
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::pybacked::PyBackedStr;
 use pyo3::types::{PyDict, PyString};
 
 use super::Float64Buffer;
 use crate::model::{Change, PowerFlows};
 use crate::powerflow::solver::SolveStatus;
 
+/// The ids at each place of the scenario read last. Scenarios are mostly made with the same strings
+/// in the same order, and a string that is the very object of last time needs neither reading nor a
+/// copy of its own, which would take longer than all else here.
+#[derive(Default)]
+struct Ids<'py>(Vec<(Bound<'py, PyAny>, Arc<str>)>);
+
+impl<'py> Ids<'py> {
+    fn at(&mut self, k: usize, id: Bound<'py, PyAny>) -> PyResult<Arc<str>> {
+        if let Some((_, known)) = self.0.get(k).filter(|(last, _)| last.is(&id)) {
+            return Ok(known.clone());
+        }
+        let new: Arc<str> = Arc::from(&*id.extract::<PyBackedStr>()?);
+        self.0.truncate(k);
+        self.0.push((id, new.clone()));
+        Ok(new)
+    }
+}
+
 /// A scenario as `Model.power_flows` takes it: a dict of `loads`, `generators` and `out`.
-pub(super) fn change(scenario: &Bound<'_, PyAny>) -> PyResult<Change> {
+fn change<'py>(
+    scenario: &Bound<'py, PyAny>,
+    loads: &mut Ids<'py>,
+    generators: &mut Ids<'py>,
+) -> PyResult<Change> {
     let scenario = scenario.cast::<PyDict>().map_err(|_| {
         PyValueError::new_err("a scenario is a dict of \"loads\", \"generators\" and \"out\"")
     })?;
@@ -17,16 +42,20 @@ pub(super) fn change(scenario: &Bound<'_, PyAny>) -> PyResult<Change> {
     for (key, value) in scenario.iter() {
         match key.extract::<String>()?.as_str() {
             "loads" => {
-                for (id, pq) in value.cast::<PyDict>()?.iter() {
+                let value = value.cast::<PyDict>()?;
+                change.loads.reserve(value.len());
+                for (k, (id, pq)) in value.iter().enumerate() {
                     let (p, q): (f64, f64) = pq.extract().map_err(|_| {
                         PyValueError::new_err("a load's change is its (p, q), MW and MVAr")
                     })?;
-                    change.loads.push((id.extract()?, p, q));
+                    change.loads.push((loads.at(k, id)?, p, q));
                 }
             }
             "generators" => {
-                for (id, p) in value.cast::<PyDict>()?.iter() {
-                    change.generators.push((id.extract()?, p.extract()?));
+                let value = value.cast::<PyDict>()?;
+                change.generators.reserve(value.len());
+                for (k, (id, p)) in value.iter().enumerate() {
+                    (change.generators).push((generators.at(k, id)?, p.extract()?));
                 }
             }
             "out" if value.is_instance_of::<PyString>() => {
@@ -47,7 +76,10 @@ pub(super) fn change(scenario: &Bound<'_, PyAny>) -> PyResult<Change> {
 
 /// The scenarios as `Model.power_flows` takes them: any iterable of dicts.
 pub(super) fn changes(scenarios: &Bound<'_, PyAny>) -> PyResult<Vec<Change>> {
-    (scenarios.try_iter()?).map(|s| change(&s?)).collect()
+    let (mut loads, mut generators) = (Ids::default(), Ids::default());
+    (scenarios.try_iter()?)
+        .map(|s| change(&s?, &mut loads, &mut generators))
+        .collect()
 }
 
 /// What `Model.power_flows` found: per scenario, a row per node with supply.

@@ -160,12 +160,13 @@ pub fn bus_voltages(buses: &[Bus]) -> Vec<Complex<f64>> {
 pub fn terminal_flow(branch: &BranchParams, terminal: Terminal, v: &[Complex<f64>]) -> (f64, f64) {
     let (near, far) = branch.buses(terminal);
     let (y_self, y_mut) = branch.seen_from(terminal);
-    let (v_near, th_near) = (v[near].norm(), v[near].arg());
-    let (v_far, th_far) = (v[far].norm(), v[far].arg());
-    let (s, c) = (th_near - th_far).sin_cos();
+    // v_near·v_far·e^(jθ), which takes no trigonometric function: a power flow's result has this
+    // for both ends of every branch.
+    let across = v[near] * v[far].conj();
+    let v_near2 = v[near].norm_sqr();
 
-    let p = v_near * v_near * y_self.re + v_near * v_far * (y_mut.re * c + y_mut.im * s);
-    let q = -v_near * v_near * y_self.im + v_near * v_far * (y_mut.re * s - y_mut.im * c);
+    let p = v_near2 * y_self.re + (y_mut.re * across.re + y_mut.im * across.im);
+    let q = -v_near2 * y_self.im + (y_mut.re * across.im - y_mut.im * across.re);
     (p, q)
 }
 

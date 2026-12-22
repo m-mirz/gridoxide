@@ -224,11 +224,16 @@ pub fn analyze(
     let (c_values, c_rows) = constraints.evaluate(buses, net, layout);
     let n = layout.n_unknowns();
 
-    let (mut triplets, mut rhs, _) = gain_and_rhs(&rows, measurements, residuals);
+    // Only the normalized residuals need the gain matrix.
+    let (mut triplets, mut rhs) = match candidates.limit {
+        0 => (Vec::new(), Vec::new()),
+        _ => {
+            let (triplets, rhs, _) = gain_and_rhs(&rows, measurements, residuals);
+            (triplets, rhs)
+        }
+    };
     rhs.resize(n, 0.0);
     let untouched = mask_untouched(&mut triplets, &mut rhs, &[&rows, &c_rows], n);
-    let (triplets, _) = augment(triplets, rhs, n, &c_values, &c_rows);
-    let n_aug = n + constraints.len();
 
     // Degrees of freedom: measurements, less the state variables they had to
     // determine. Variables that were pinned rather than estimated do not
@@ -240,6 +245,18 @@ pub fn analyze(
         .saturating_add(constraints.len());
 
     let p_value = chi_squared_upper_tail(chi_squared, degrees_of_freedom);
+
+    if candidates.limit == 0 {
+        return BadDataReport {
+            chi_squared,
+            degrees_of_freedom,
+            p_value,
+            suspects: Vec::new(),
+        };
+    }
+
+    let (triplets, _) = augment(triplets, rhs, n, &c_values, &c_rows);
+    let n_aug = n + constraints.len();
 
     // Shortlist by the cheap proxy, then pay for the real thing.
     let mut shortlist: Vec<(usize, &Measurement, f64)> = weighted.clone();

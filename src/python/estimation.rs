@@ -1,14 +1,17 @@
 //! State estimation of a [`Model`](crate::model::Model) from Python.
 
+use std::sync::Arc;
+
 use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use serde_json::Value;
 
-use super::model::{Phased, analysis_error, by_id, flow, flows, from_py, voltage};
+use super::model::{Made, Phased, analysis_error, by_id, flow, flows, from_py, voltage};
 use super::parse_backend;
 use crate::model::{
-    EstimationOptions, Measurement, Model, Observability, Residual, StateEstimation, Table,
+    EstimationOptions, LazyEstimation, Measurement, Model, Observability, PerPhase, Residual,
+    StateEstimation, Table,
 };
 use crate::se::measurement::MeasurementKind;
 use crate::se::nr::{SeMethod, SeStatus};
@@ -152,79 +155,100 @@ pub struct PyStateEstimation {
     /// Half the sum of the squared residuals, each by its sigma.
     objective: f64,
     /// Node id to voltage, per unit of its nominal one.
-    v_pu: Py<PyDict>,
+    v_pu: Made<PyDict>,
     /// Node id to voltage, kV line to line; of a phase, its voltage to ground times √3.
-    v_kv: Py<PyDict>,
+    v_kv: Made<PyDict>,
     /// Node id to voltage angle, degrees.
-    angle: Py<PyDict>,
+    angle: Made<PyDict>,
     /// Node id to `(p, q)`: what everything at its bus feeds in, but for shunts.
-    injections: Py<PyDict>,
+    injections: Made<PyDict>,
     /// Id to `((p, q), (p, q))`: MW and MVAr into it at `from` and at `to`.
-    lines: Py<PyDict>,
-    transformers: Py<PyDict>,
+    lines: Made<PyDict>,
+    transformers: Made<PyDict>,
     /// Three-winding transformers, with three ends.
-    transformers3: Py<PyDict>,
+    transformers3: Made<PyDict>,
     /// Of the switches that are measured.
-    switches: Py<PyDict>,
-    residuals: Vec<Py<PyResidual>>,
+    switches: Made<PyDict>,
+    residuals: Made<PyList>,
     /// `(value, degrees_of_freedom, p_value)` of the test whether the measurements differ by no more
     /// than their uncertainty: the p-value is how likely a value this large is if so. `None` in a
     /// batch.
-    chi_squared: Option<(f64, usize, f64)>,
+    chi_squared: Made<PyAny>,
     /// The nodes whose voltage is not known: nothing measures it, or a partial estimate found that the
     /// measurements do not determine it. What depends on it is not in the dicts above.
-    undetermined: Vec<String>,
+    undetermined: Made<PyList>,
     /// Measurement id to why it has no influence.
-    unused: Py<PyDict>,
+    unused: Made<PyDict>,
     /// What was decided for the model where it left something open.
-    notes: Vec<super::model::PyNote>,
+    notes: Made<PyList>,
 }
 
 #[pymethods]
 impl PyStateEstimation {
     /// The residuals that have a normalized one, worst first.
     fn suspects(&self, py: Python<'_>) -> PyResult<Py<PyList>> {
-        let mut of: Vec<(f64, &Py<PyResidual>)> = (self.residuals.iter())
-            .filter_map(|r| Some((r.get().normalized?.abs(), r)))
-            .collect();
+        let mut of = Vec::new();
+        for r in self.residuals.get(py)?.bind(py) {
+            let r = r.cast_into::<PyResidual>()?;
+            if let Some(normalized) = r.get().normalized {
+                of.push((normalized.abs(), r));
+            }
+        }
         of.sort_by(|a, b| b.0.total_cmp(&a.0));
-        Ok(PyList::new(py, of.into_iter().map(|(_, r)| r.clone_ref(py)))?.unbind())
+        Ok(PyList::new(py, of.into_iter().map(|(_, r)| r))?.unbind())
     }
 }
 
 impl PyStateEstimation {
-    pub(super) fn new<T: Phased>(py: Python<'_>, r: StateEstimation<T>) -> PyResult<Self> {
-        Ok(Self {
+    pub(super) fn new<T: Phased + PerPhase>(r: LazyEstimation<T>) -> Self {
+        let r = Arc::new(r);
+        /// `make` of the whole estimate.
+        fn of<T: Phased + PerPhase, M>(
+            r: &Arc<LazyEstimation<T>>,
+            make: impl Fn(Python<'_>, &StateEstimation<T>) -> PyResult<Py<M>> + Send + Sync + 'static,
+        ) -> Made<M> {
+            Made::of(r, move |py, r| make(py, r.state()))
+        }
+        Self {
             converged: r.status == SeStatus::Converged,
             iterations: r.iterations,
             objective: r.objective,
-            v_pu: voltage(py, &r.voltages, |v| v.pu)?,
-            v_kv: voltage(py, &r.voltages, |v| v.kv)?,
-            angle: voltage(py, &r.voltages, |v| v.angle)?,
-            injections: by_id(py, &r.injections, flow)?,
-            lines: flows(py, &r.lines)?,
-            transformers: flows(py, &r.transformers)?,
-            transformers3: flows(py, &r.transformers3)?,
-            switches: flows(py, &r.switches)?,
-            residuals: (r.residuals.into_iter())
-                .map(|r| Py::new(py, PyResidual::from(r)))
-                .collect::<PyResult<_>>()?,
-            chi_squared: (r.chi_squared).map(|c| (c.value, c.degrees_of_freedom, c.p_value)),
-            undetermined: r.undetermined,
-            unused: by_id(py, &r.unused, |py, why| {
-                Ok(why.into_pyobject(py)?.into_any())
-            })?,
-            notes: super::model::notes(&r.notes),
-        })
+            v_pu: of(&r, |py, r| voltage(py, &r.voltages, |v| v.pu)),
+            v_kv: of(&r, |py, r| voltage(py, &r.voltages, |v| v.kv)),
+            angle: of(&r, |py, r| voltage(py, &r.voltages, |v| v.angle)),
+            injections: of(&r, |py, r| by_id(py, &r.injections, flow)),
+            lines: of(&r, |py, r| flows(py, &r.lines)),
+            transformers: of(&r, |py, r| flows(py, &r.transformers)),
+            transformers3: of(&r, |py, r| flows(py, &r.transformers3)),
+            switches: of(&r, |py, r| flows(py, &r.switches)),
+            residuals: of(&r, |py, r| {
+                let each: Vec<_> = (r.residuals.iter())
+                    .map(|r| Py::new(py, PyResidual::from(r.clone())))
+                    .collect::<PyResult<_>>()?;
+                Ok(PyList::new(py, each)?.unbind())
+            }),
+            chi_squared: of(&r, |py, r| {
+                let test = (r.chi_squared).map(|c| (c.value, c.degrees_of_freedom, c.p_value));
+                Ok(test.into_pyobject(py)?.into_any().unbind())
+            }),
+            undetermined: of(&r, |py, r| Ok(PyList::new(py, &r.undetermined)?.unbind())),
+            unused: of(&r, |py, r| {
+                by_id(py, &r.unused, |py, why| {
+                    Ok(why.into_pyobject(py)?.into_any())
+                })
+            }),
+            notes: of(&r, |py, r| {
+                Ok(PyList::new(py, super::model::notes(&r.notes))?.unbind())
+            }),
+        }
     }
 
-    pub(super) fn converged<T: Phased>(
-        py: Python<'_>,
-        r: Result<StateEstimation<T>, crate::model::ModelError>,
+    pub(super) fn converged<T: Phased + PerPhase>(
+        r: Result<LazyEstimation<T>, crate::model::ModelError>,
     ) -> PyResult<Self> {
         let r = r.map_err(analysis_error)?;
         match r.status {
-            SeStatus::Converged => Self::new(py, r),
+            SeStatus::Converged => Ok(Self::new(r)),
             SeStatus::MaxIterations => Err(PyRuntimeError::new_err(format!(
                 "the state estimation did not converge in {} iterations",
                 r.iterations

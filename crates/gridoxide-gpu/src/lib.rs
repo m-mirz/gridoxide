@@ -50,7 +50,7 @@ pub mod uniform;
 #[cfg(feature = "cuda")]
 pub use cudss::CudssUniformBatch;
 #[cfg(feature = "cuda")]
-pub use dc::{DcSweep, GpuDcSolver};
+pub use dc::{DcSweep, GpuDcSolver, Units};
 #[cfg(feature = "cuda")]
 pub use device::DeviceBatch;
 #[cfg(feature = "cuda")]

@@ -9,7 +9,7 @@ use crate::powerflow::solver::{JacobianBackend, PersistentSolver};
 /// The admittance matrix and the solver, with its factorizations, of the network solved last.
 #[derive(Default)]
 pub(super) struct Reuse {
-    last: Option<(Arc<BalancedNetwork>, YBusSparse)>,
+    last: Option<(Arc<BalancedNetwork>, Arc<YBusSparse>)>,
     solver: Option<(JacobianBackend, PersistentSolver)>,
 }
 
@@ -23,7 +23,7 @@ impl Reuse {
         &mut self,
         network: &Arc<BalancedNetwork>,
         backend: JacobianBackend,
-    ) -> (&YBusSparse, &mut PersistentSolver) {
+    ) -> (&Arc<YBusSparse>, &mut PersistentSolver) {
         let (of, solver) = self
             .solver
             .get_or_insert_with(|| (backend, PersistentSolver::new(backend)));
@@ -38,7 +38,7 @@ impl Reuse {
                     true => solver.invalidate_admittances(),
                     false => solver.reset(),
                 }
-                ybus
+                Arc::new(ybus)
             }
         };
         let (_, ybus) = self.last.insert((network.clone(), ybus));
