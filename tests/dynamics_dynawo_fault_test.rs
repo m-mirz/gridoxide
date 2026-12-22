@@ -441,7 +441,7 @@ fn ieee_14_through_cgmes_follows_dynawo_through_a_fault() {
         ..Default::default()
     };
     let mut dynamics = build(&model, &options).expect("builds");
-    assert_eq!(dynamics.notes, Vec::<String>::new());
+    assert_eq!(dynamics.notes, []);
     let count = |of: fn(&MachineSpec) -> bool| {
         (dynamics.units.iter())
             .filter(|u| of(&u.dynamics.machine))

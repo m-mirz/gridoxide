@@ -14,6 +14,7 @@ use gridoxide::cgmes::{CgmesTopologyMode, CimDataset, load_profiles};
 use gridoxide::dynamics::from_model::{Disturbance, ModelDynamics, Options, What, build};
 use gridoxide::dynamics::json::{DynamicsData, DynamicsDocument, EventSpec, UnitSpec};
 use gridoxide::dynamics::{DynamicsOptions, DynamicsReport, DynamicsStatus, run_dynamics};
+use gridoxide::model::Kind;
 use gridoxide::model::Model;
 use gridoxide::model::dynamics::MachineSpec;
 use gridoxide::network::NetworkData;
@@ -136,7 +137,7 @@ fn kundurs_example_is_the_same_through_cgmes() {
     let ds = dataset("kundur13");
     let mut dynamics = system(&ds, &dynawo());
     assert_eq!(dynamics.infinite_buses.len(), 1);
-    assert_eq!(dynamics.notes, Vec::<String>::new());
+    assert_eq!(dynamics.notes, []);
     let MachineSpec::GenRound(machine) = dynamics.units[0].dynamics.machine else {
         panic!("a round rotor is a sixth-order machine");
     };
@@ -357,7 +358,10 @@ fn a_machine_without_data_can_be_a_typical_one() {
     let [note] = dynamics.notes.as_slice() else {
         panic!("{:?}", dynamics.notes);
     };
-    assert!(note.contains(&g2) && note.contains("steam unit"), "{note}");
+    assert!(
+        note.ids == [g2.clone()] && note.text.contains("steam unit"),
+        "{note}"
+    );
     run_for(&mut dynamics, 1.0);
 }
 
@@ -388,7 +392,7 @@ fn a_wind_unit_is_a_constant_current() {
     let mut dynamics = system(&ds, &dynawo());
     assert_eq!(dynamics.units.len(), 4);
     assert_eq!(dynamics.sources, [g2]);
-    assert_eq!(dynamics.notes, Vec::<String>::new());
+    assert_eq!(dynamics.notes, []);
     run_for(&mut dynamics, 1.0);
 }
 
@@ -427,7 +431,7 @@ fn a_salient_pole_machine_is_of_the_fifth_order() {
     let curve = salient.saturation;
     assert_eq!((curve.md, curve.mq), (0.02, 0.0));
     assert!((curve.md * 1.2f64.powf(curve.nd) - 0.12).abs() < 1e-12);
-    assert_eq!(dynamics.notes, Vec::<String>::new());
+    assert_eq!(dynamics.notes, []);
     run_for(&mut dynamics, 1.0);
 }
 
@@ -477,10 +481,10 @@ fn a_control_with_no_model_is_left_out() {
     let of_g1 = dynamics.units.iter().find(|m| m.id == g1).unwrap();
     assert!(of_g1.dynamics.avr.is_none() && of_g1.dynamics.gov.is_some());
     let left_out: Vec<_> = (model.notes.iter())
-        .filter(|n| n.contains("PI controller"))
+        .filter(|n| n.kind == Kind::DynamicsUnused)
         .collect();
     assert!(
-        left_out.len() == 1 && left_out[0].contains(&exciter),
+        left_out.len() == 1 && left_out[0].ids == [exciter.clone()],
         "{left_out:?}"
     );
 }
@@ -513,7 +517,12 @@ fn microgrid_nl_has_three_machines_on_a_node() {
     let bus = dynamics.units[0].bus;
     assert!(dynamics.units.iter().all(|m| m.bus == bus));
     // Nothing else is there, so nothing is left for the bus to feed in beside them.
-    assert!(!dynamics.notes.iter().any(|n| n.contains("beside")));
+    assert!(
+        !dynamics
+            .notes
+            .iter()
+            .any(|n| n.kind == Kind::ConstantCurrent)
+    );
     assert!(dynamics.units.iter().all(|m| m.s.re > 0.5));
     run_for(&mut dynamics, 1.0);
 }
@@ -531,7 +540,7 @@ fn microgrid_says_what_it_leaves_out() {
     assert_eq!(dynamics.units.len(), 2);
     for class in ["ExcIEEEAC4A", "GovSteam1", "PssIEEE2B"] {
         assert!(
-            model.notes.iter().any(|n| n.starts_with(class)),
+            model.notes.iter().any(|n| n.text.starts_with(class)),
             "{class} is not in {:?}",
             model.notes
         );
@@ -545,7 +554,7 @@ fn microgrid_says_what_it_leaves_out() {
             "{m:?}"
         );
     }
-    let feed_in = dynamics.notes.iter().filter(|n| n.contains("beside"));
+    let feed_in = (dynamics.notes.iter()).filter(|n| n.kind == Kind::ConstantCurrent);
     assert_eq!(feed_in.count(), 5, "{:?}", dynamics.notes);
     run_for(&mut dynamics, 1.0);
 }

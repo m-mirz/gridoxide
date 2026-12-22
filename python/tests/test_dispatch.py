@@ -49,7 +49,7 @@ def test_each_generator_stays_within_its_own_limits(realgrid, solved):
         for id in ids:
             g = realgrid.generators[id]
             assert g.q_min - 1e-6 <= solved.generators[id][1] <= g.q_max + 1e-6
-    assert not [n for n in solved.notes if "MVAr" in n]
+    assert not [n for n in solved.notes if n.kind == "past_reactive_limit"]
 
 
 def test_shares_are_as_far_into_each_range(realgrid, solved):
@@ -66,10 +66,10 @@ def test_a_generator_past_its_limit_is_noted(realgrid):
     """Without the limits held, the result says which generators are past
     them."""
     result = realgrid.power_flow(max_iter=60)
-    past = [n for n in result.notes if "MVAr to hold its voltage, past its limit" in n]
-    assert past
+    past = [n for n in result.notes if n.kind == "past_reactive_limit"]
+    assert past and all(n.group == "past_limit" for n in past)
     for note in past:
-        id = note.split('"')[1]
+        [id] = note.ids
         g = realgrid.generators[id]
         assert not g.q_min <= result.generators[id][1] <= g.q_max
 

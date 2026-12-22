@@ -39,6 +39,7 @@ mod equipment;
 mod estimation;
 mod iec;
 mod measurement;
+pub mod note;
 mod qv;
 mod result;
 mod reuse;
@@ -63,6 +64,7 @@ pub use estimation::{
 };
 pub use iec::{Correction, Decision, IecNetwork};
 pub use measurement::{MeasuredAt, Measurement, Reading};
+pub use note::{Group, Kind, Note};
 pub use qv::{QvCurve, QvNose, QvOptions, QvPoint, QvStatus};
 pub use result::{ConverterFlow, Flow, Island, PowerFlow, RemoteVoltage, TapResult, Voltage};
 pub use security::{
@@ -136,7 +138,7 @@ pub struct Model {
     /// uses them.
     pub measurements: Table<Measurement>,
     /// What the importer decided or left out.
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
     kept: Kept,
 }
 

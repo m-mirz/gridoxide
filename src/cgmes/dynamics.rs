@@ -17,13 +17,14 @@ use crate::model::dynamics::{
     GenSalientSaturatedParams, GovSpec, Limits, MachineSpec, Saturation, SexsParams, Tgov1Params,
     UnitDynamics,
 };
+use crate::model::{Kind, Note};
 
 /// The data of a dataset's machines.
 pub(super) struct DynamicData<'a> {
     of_machine: HashMap<&'a str, &'a Element>,
     controls: Controls,
-    /// What is not modelled as stated, with the mRIDs it is true of.
-    left_out: BTreeMap<String, Vec<String>>,
+    /// What is not modelled as stated, of which kind, with the mRIDs it is true of.
+    left_out: BTreeMap<(Kind, String), Vec<String>>,
 }
 
 impl<'a> DynamicData<'a> {
@@ -52,13 +53,15 @@ impl<'a> DynamicData<'a> {
     /// What the `SynchronousMachine` `sm` does, if the data says it and there is a model for it.
     pub(super) fn of(&mut self, sm: &Element) -> Option<UnitDynamics> {
         let data = *self.of_machine.get(sm.mrid())?;
-        let mut note = |what: String| {
-            let of = self.left_out.entry(what).or_default();
+        let mut note = |kind: Kind, what: String| {
+            let of = self.left_out.entry((kind, what)).or_default();
             of.push(sm.mrid().to_string());
         };
         match machine_spec(sm, data) {
             Ok((machine, simplified)) => {
-                simplified.into_iter().for_each(note);
+                for what in simplified {
+                    note(Kind::DynamicsSimplified, what);
+                }
                 Some(UnitDynamics {
                     machine,
                     avr: self.controls.avr.remove(data.mrid()),
@@ -68,17 +71,23 @@ impl<'a> DynamicData<'a> {
                 })
             }
             Err(why) => {
-                note(format!("a machine's dynamic data is not used: {why}"));
+                note(
+                    Kind::DynamicsUnused,
+                    format!("a machine's dynamic data is not used: {why}"),
+                );
                 None
             }
         }
     }
 
-    pub(super) fn notes(self) -> impl Iterator<Item = String> {
-        self.left_out.into_iter().map(|(what, of)| match &of[..] {
-            [one] => format!("{what} (\"{one}\")"),
-            [first, rest @ ..] => format!("{what} (\"{first}\" and {} more)", rest.len()),
-            [] => what,
+    pub(super) fn notes(self) -> impl Iterator<Item = Note> {
+        self.left_out.into_iter().map(|((kind, what), of)| {
+            let text = match &of[..] {
+                [one] => format!("{what} (\"{one}\")"),
+                [first, rest @ ..] => format!("{what} (\"{first}\" and {} more)", rest.len()),
+                [] => what,
+            };
+            Note::new(kind, of, text)
         })
     }
 }
@@ -122,10 +131,13 @@ fn controls(
     ds: &CimDataset,
     stated: &HashSet<&str>,
     base_mva: f64,
-) -> (Controls, BTreeMap<String, Vec<String>>) {
+) -> (Controls, BTreeMap<(Kind, String), Vec<String>>) {
     const EXCITER_OF: &str = "ExcitationSystemDynamics.SynchronousMachineDynamics";
     const GOVERNOR_OF: &str = "TurbineGovernorDynamics.SynchronousMachineDynamics";
-    let (mut out, mut left_out) = (Controls::default(), BTreeMap::<String, Vec<String>>::new());
+    let (mut out, mut left_out) = (
+        Controls::default(),
+        BTreeMap::<(Kind, String), Vec<String>>::new(),
+    );
     let mut enabled: Vec<&Element> = ds.entries.values().filter(|e| enabled(e)).collect();
     enabled.sort_by(|a, b| a.mrid().cmp(b.mrid()));
     let machine = |control: &Element, field: &str| {
@@ -135,7 +147,7 @@ fn controls(
     for control in enabled {
         let mut leave_out = |why: String| {
             let what = format!("{} {why}", control.type_name());
-            let of = left_out.entry(what).or_default();
+            let of = left_out.entry((Kind::DynamicsUnused, what)).or_default();
             of.push(control.mrid().to_string());
         };
         if let Some(dy) = machine(control, EXCITER_OF) {

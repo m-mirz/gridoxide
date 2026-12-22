@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use gridoxide::iidm;
+use gridoxide::model::Kind;
 use gridoxide::model::{Model, TapChanger, TapControl, TemporaryLimit};
 use gridoxide::network::Bus;
 use gridoxide::powerflow::PowerFlowOptions;
@@ -227,7 +228,8 @@ fn an_unknown_element_is_skipped_and_named() {
     assert_eq!(model.nodes.ids(), ["B"]);
     assert_eq!(model.nodes.get("B").unwrap().country.as_deref(), Some("FR"));
     assert!(
-        (model.notes.iter()).any(|n| n.contains("somethingNobodyHasHeardOf")),
+        (model.notes.iter())
+            .any(|n| n.kind == Kind::NotRead && n.text.contains("somethingNobodyHasHeardOf")),
         "{:?}",
         model.notes
     );
@@ -246,7 +248,7 @@ fn an_hvdc_converter_station_is_no_generator() {
         <iidm:minMaxReactiveLimits minQ="-5.0" maxQ="5.0"/>
       </iidm:vscConverterStation>"#,
     );
-    assert!((model.notes.iter()).any(|n| n.contains("vscConverterStation")));
+    assert!((model.notes.iter()).any(|n| n.text.contains("vscConverterStation")));
     assert_eq!(model.generators.ids(), ["G"]);
     assert_eq!(model.generators.get("G").unwrap().q_max, Some(100.0));
 }
@@ -341,7 +343,7 @@ fn the_angle_reference_is_chosen_and_announced() {
     let &[reference] = &references[..] else {
         panic!("{references:?}");
     };
-    assert!((model.notes.iter()).any(|n| n.contains(&format!("\"{reference}\""))));
+    assert!((model.notes.iter()).any(|n| n.kind == Kind::ReferenceChosen && n.ids == [reference]));
 }
 
 /// It is in no voltage level that could state one.
@@ -455,7 +457,7 @@ fn a_phase_tap_changer_that_limits_a_current_holds_nothing_and_is_noted() {
         r#"regulating="true" regulationMode="CURRENT_LIMITER" regulationValue="500.0""#,
     );
     assert_eq!(changer(&model).control, None);
-    assert!((model.notes.iter()).any(|n| n.contains("limit a current")));
+    assert!((model.notes.iter()).any(|n| n.kind == Kind::CurrentLimiter));
 }
 
 /// A limit that depends on the output is taken where it is widest: -59.3 MVAr at 0 MW here and
@@ -463,7 +465,7 @@ fn a_phase_tap_changer_that_limits_a_current_holds_nothing_and_is_noted() {
 #[test]
 fn a_capability_curve_becomes_its_envelope_and_is_noted() {
     let model = read("network_one_voltage_level.xiidm");
-    assert!((model.notes.iter()).any(|n| n.contains("depend on the active power")));
+    assert!((model.notes.iter()).any(|n| n.kind == Kind::ReactiveCurve));
     assert!((model.generators.iter()).any(|(_, g)| g.q_min == Some(-59.3)));
 }
 
@@ -514,9 +516,9 @@ fn a_control_area_states_its_export_and_other_areas_are_left_out() {
     assert_eq!(model.areas.ids(), ["C1"]);
     assert_eq!(model.areas.get("C1").unwrap().export, Some(25.0));
     assert_eq!(model.nodes.get("B").unwrap().area.as_deref(), Some("C1"));
-    for note in ["no control areas", "not in the file"] {
+    for kind in [Kind::AreaLeftOut, Kind::UnknownVoltageLevel] {
         assert!(
-            model.notes.iter().any(|n| n.contains(note)),
+            model.notes.iter().any(|n| n.kind == kind),
             "{:?}",
             model.notes
         );

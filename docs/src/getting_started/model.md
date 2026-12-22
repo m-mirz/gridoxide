@@ -32,7 +32,10 @@ In Rust it is `gridoxide::model::Model`, and `gridoxide::load::model` reads a fi
 | CGMES, a directory with the profiles or a list of their files | the mRID, as the files write it: `_0f074167-…` |
 
 Each is read with everything it says about the equipment, also what is out of service. What had to
-be decided on the way is in `m.notes`. Of a power-grid-model input, faults are not read.
+be decided on the way is in `m.notes`, as are the notes of each result. A note has a `kind`, such as
+`"past_reactive_limit"`, the `group` the kind is of (`"left_out"`, `"assumed"`, `"held"`,
+`"unused"`, `"past_limit"` or `"read"`), the `ids` of the elements it is about, and its `text`,
+which `str()` gives too. Of a power-grid-model input, faults are not read.
 Its capacitances are taken at 50 Hz, or at the `frequency` given to `load`.
 
 ### CGMES

@@ -211,6 +211,52 @@ pub(super) fn analysis_error(e: ModelError) -> PyErr {
 }
 
 /// The elements of one kind, by id.
+/// What a reader or an analysis decided on the model's behalf: its `kind`, as
+/// `"past_reactive_limit"`, the `group` the kind is of (`"left_out"`, `"assumed"`, `"held"`,
+/// `"unused"`, `"past_limit"` or `"read"`), the `ids` of the elements it is about, and its `text`,
+/// which `str()` gives too.
+#[pyclass(
+    frozen,
+    get_all,
+    skip_from_py_object,
+    module = "gridoxide",
+    name = "ModelNote"
+)]
+#[derive(Clone)]
+pub struct PyNote {
+    kind: String,
+    group: String,
+    ids: Vec<String>,
+    text: String,
+}
+
+impl From<&crate::model::Note> for PyNote {
+    fn from(note: &crate::model::Note) -> Self {
+        Self {
+            kind: note.kind.to_string(),
+            group: note.group().to_string(),
+            ids: note.ids.clone(),
+            text: note.text.clone(),
+        }
+    }
+}
+
+#[pymethods]
+impl PyNote {
+    fn __str__(&self) -> &str {
+        &self.text
+    }
+
+    fn __repr__(&self) -> String {
+        format!("ModelNote({}: {:?})", self.kind, self.text)
+    }
+}
+
+/// The notes, for Python.
+pub(super) fn notes(notes: &[crate::model::Note]) -> Vec<PyNote> {
+    notes.iter().map(PyNote::from).collect()
+}
+
 #[pyclass(frozen, module = "gridoxide", name = "ModelTable", mapping)]
 pub struct PyTable {
     model: Shared,
@@ -502,8 +548,8 @@ impl PyModel {
 
     /// What reading the file decided or left out.
     #[getter]
-    fn notes(&self) -> Vec<String> {
-        lock(&self.model).notes.clone()
+    fn notes(&self) -> Vec<PyNote> {
+        notes(&lock(&self.model).notes)
     }
 
     #[getter]
@@ -923,7 +969,8 @@ impl PyModel {
             );
             dynamics.name_buses(&mut report.trajectory);
             let mut result = super::DynamicsResult::new(report, &dynamics.system);
-            result.warnings.splice(0..0, dynamics.notes);
+            let notes = dynamics.notes.iter().map(ToString::to_string);
+            result.warnings.splice(0..0, notes);
             Ok(result)
         })
         .map_err(analysis_error)
@@ -1397,7 +1444,7 @@ pub struct PyPowerFlow {
     /// order they did.
     q_limited: Vec<String>,
     /// What was decided for the model where it left something open.
-    notes: Vec<String>,
+    notes: Vec<PyNote>,
 }
 
 impl PyPowerFlow {
@@ -1445,7 +1492,7 @@ impl PyPowerFlow {
                 .map(|i| island(py, i))
                 .collect::<PyResult<_>>()?,
             q_limited: r.q_limited,
-            notes: r.notes,
+            notes: notes(&r.notes),
         })
     }
 }
@@ -1544,7 +1591,7 @@ pub struct PyOptimalPowerFlow {
     /// Three-winding transformers, with three ends.
     transformers3: Py<PyDict>,
     /// What was assumed where the model left something open.
-    notes: Vec<String>,
+    notes: Vec<PyNote>,
 }
 
 #[cfg(feature = "opf")]
@@ -1569,7 +1616,7 @@ impl PyOptimalPowerFlow {
             lines: flows(py, &r.lines)?,
             transformers: flows(py, &r.transformers)?,
             transformers3: flows(py, &r.transformers3)?,
-            notes: r.notes,
+            notes: notes(&r.notes),
         })
     }
 }

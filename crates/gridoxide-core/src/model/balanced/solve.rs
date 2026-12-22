@@ -3,8 +3,8 @@
 use num_complex::Complex;
 
 use super::super::{
-    ConverterFlow, Flow, Island, Model, ModelError, PowerFlow, RemoteVoltage, Table, TapResult,
-    Voltage,
+    ConverterFlow, Flow, Island, Kind, Model, ModelError, Note, PowerFlow, RemoteVoltage, Table,
+    TapResult, Voltage,
 };
 use super::{BalancedNetwork, Solved, capability, dispatched, ends_of};
 use crate::network::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
@@ -65,9 +65,13 @@ impl BalancedNetwork {
         let areas = self.area_exports(model, buses, transformers, outer, &mut notes);
         for (id, _) in converters.iter().filter(|(_, c)| c.p != 0.0) {
             if !voltages.contains(&model.converters.get(id).expect("its id").node) {
-                notes.push(format!(
-                    "converter \"{id}\" is at a node without supply, and its DC side is solved as \
-                     if it had one"
+                notes.push(Note::on(
+                    Kind::ConverterUnsupplied,
+                    id.to_string(),
+                    format!(
+                        "converter \"{id}\" is at a node without supply, and its DC side is \
+                         solved as if it had one"
+                    ),
                 ));
             }
         }
@@ -300,7 +304,7 @@ impl BalancedNetwork {
         buses: &[Bus],
         transformers: &[Transformer],
         outer: Option<&OuterLoopOutcome>,
-        notes: &mut Vec<String>,
+        notes: &mut Vec<Note>,
     ) -> Table<f64> {
         let base = model.base_mva;
         let mut areas = Table::default();
@@ -319,27 +323,40 @@ impl BalancedNetwork {
         };
         for &(area, _) in &report.unbalanced {
             notes.push(match model.areas.ids().get(area) {
-                Some(id) => format!(
-                    "area \"{id}\" does not hold its export: no generator in it has an output to \
-                     change"
+                Some(id) => Note::on(
+                    Kind::ExportNotHeld,
+                    id.clone(),
+                    format!(
+                        "area \"{id}\" does not hold its export: no generator in it has an output \
+                         to change"
+                    ),
                 ),
-                None => "the angle reference is in no area, and takes up what the areas leave"
-                    .to_string(),
+                None => Note::about(
+                    Kind::ReferenceInNoArea,
+                    "the angle reference is in no area, and takes up what the areas leave",
+                ),
             });
         }
         if !report.converged {
-            notes.push(format!(
-                "the areas do not reach their exports in {} passes",
-                report.outer_iterations
+            notes.push(Note::about(
+                Kind::ExportNotHeld,
+                format!(
+                    "the areas do not reach their exports in {} passes",
+                    report.outer_iterations
+                ),
             ));
         }
         if let Some((id, area)) = report.dependent.and_then(|k| model.areas.iter().nth(k))
             && let Some(scheduled) = area.export
         {
-            notes.push(format!(
-                "area \"{id}\" has the angle reference, so its export follows from the others' \
-                 and the losses: {:.1} MW, where {scheduled} MW are scheduled",
-                areas.get(id).expect("just inserted")
+            notes.push(Note::on(
+                Kind::AreaFollows,
+                id.to_string(),
+                format!(
+                    "area \"{id}\" has the angle reference, so its export follows from the \
+                     others' and the losses: {:.1} MW, where {scheduled} MW are scheduled",
+                    areas.get(id).expect("just inserted")
+                ),
             ));
         }
         areas
@@ -358,7 +375,7 @@ impl BalancedNetwork {
         by_grid: &[bool],
         rest: &[Complex<f64>],
         extra: &[f64],
-        notes: &mut Vec<String>,
+        notes: &mut Vec<Note>,
     ) -> Result<(Table<Flow<f64>>, Table<ConverterFlow<f64>>), ModelError> {
         let base = model.base_mva;
         let mut output = Table::default();
@@ -436,10 +453,14 @@ impl BalancedNetwork {
                     .into_iter()
                     .find(|(_, by)| *by > 1e-3);
                 if let (Some((limit, _)), false) = (past, g.converter) {
-                    notes.push(format!(
-                        "generator \"{}\" feeds in {q:.1} MVAr to hold its voltage, past its \
-                         limit of {limit} MVAr",
-                        g.id
+                    notes.push(Note::on(
+                        Kind::PastReactiveLimit,
+                        g.id.clone(),
+                        format!(
+                            "generator \"{}\" feeds in {q:.1} MVAr to hold its voltage, past its \
+                             limit of {limit} MVAr",
+                            g.id
+                        ),
                     ));
                 }
                 if g.converter {
@@ -471,7 +492,7 @@ fn note_generators_past_limits(
     model: &Model,
     generators: &Table<Flow<f64>>,
     extra: &[f64],
-    notes: &mut Vec<String>,
+    notes: &mut Vec<Note>,
 ) {
     for ((id, g), extra) in model.generators.iter().zip(extra) {
         let Some(p) = generators.get(id).map(|f| f.p).filter(|_| *extra != 0.0) else {
@@ -481,9 +502,13 @@ fn note_generators_past_limits(
         let beyond =
             |limit: Option<f64>, sign: f64| limit.filter(|limit| sign * (p - limit) > 1e-3);
         if let Some(limit) = beyond(g.p_max, 1.0).or(beyond(g.p_min, -1.0)) {
-            notes.push(format!(
-                "generator \"{id}\" feeds in {p:.1} MW to balance the grid, past its limit of \
-                 {limit} MW"
+            notes.push(Note::on(
+                Kind::PastActiveLimit,
+                id.to_string(),
+                format!(
+                    "generator \"{id}\" feeds in {p:.1} MW to balance the grid, past its limit of \
+                     {limit} MW"
+                ),
             ));
         }
     }

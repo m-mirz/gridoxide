@@ -39,8 +39,8 @@ use crate::measurement_file::Place;
 use crate::model::dynamics::{EnergySource, GeneratorDynamics};
 use crate::model::{
     Area, Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Infeed,
-    InfeedLevel, Limit, Line, Load, Model, Node, Shunt, Switch, TapChanger, TapControl, TapStep,
-    Topology, Transformer, Transformer3, Winding, ZeroSequence,
+    InfeedLevel, Kind, Limit, Line, Load, Model, Node, Note, Shunt, Switch, TapChanger, TapControl,
+    TapStep, Topology, Transformer, Transformer3, Winding, ZeroSequence,
 };
 use crate::network::topology::UnionFind;
 
@@ -68,9 +68,9 @@ pub fn to_model(ds: &CimDataset, mode: CgmesTopologyMode) -> Result<Model, Cgmes
         ds,
         model: Model::new(100.0),
         terminals,
-        without_node: 0,
-        motors_without_rating: 0,
-        normal_steps: 0,
+        without_node: Vec::new(),
+        motors_without_rating: Vec::new(),
+        normal_steps: (0, Vec::new()),
         droops: HashSet::new(),
         flow_ends: HashMap::new(),
     };
@@ -89,30 +89,42 @@ pub fn to_model(ds: &CimDataset, mode: CgmesTopologyMode) -> Result<Model, Cgmes
     reader.areas()?;
 
     let mut model = reader.model;
-    if reader.motors_without_rating > 0 {
-        model.notes.push(format!(
+    let motors = reader.motors_without_rating;
+    if !motors.is_empty() {
+        let text = format!(
             "{} asynchronous machines have no rated power: they feed nothing into a short circuit",
-            reader.motors_without_rating
-        ));
+            motors.len()
+        );
+        model
+            .notes
+            .push(Note::new(Kind::NoRatedPower, motors, text));
     }
-    if reader.normal_steps > 0 {
-        model.notes.push(format!(
-            "{} tap changer(s) have no step in the SSH: read at their normalStep",
-            reader.normal_steps
-        ));
+    let (changers, transformers) = reader.normal_steps;
+    if changers > 0 {
+        let text =
+            format!("{changers} tap changer(s) have no step in the SSH: read at their normalStep");
+        model
+            .notes
+            .push(Note::new(Kind::NormalStep, transformers, text));
     }
-    if reader.without_node > 0 {
-        model.notes.push(format!(
+    let without_node = reader.without_node;
+    if !without_node.is_empty() {
+        let text = format!(
             "{} element(s) with a terminal at no node are left out",
-            reader.without_node
-        ));
+            without_node.len()
+        );
+        model
+            .notes
+            .push(Note::new(Kind::NoNode, without_node, text));
     }
     for class in LEFT_OUT {
-        let count = by_type(ds, class).len();
-        if count > 0 {
-            model.notes.push(format!(
-                "{count} {class}(s) are left out: they are not read yet"
-            ));
+        let ids = sorted_mrids(ds, class);
+        if !ids.is_empty() {
+            let text = format!(
+                "{} {class}(s) are left out: they are not read yet",
+                ids.len()
+            );
+            model.notes.push(Note::new(Kind::NotRead, ids, text));
         }
     }
     Ok(model)
@@ -134,15 +146,18 @@ pub fn add_gridox(model: &mut Model, ds: &CimDataset, file: &crate::gridox_file:
         });
         file.measurements.readings.retain(|r| has(&r.analog));
         for id in &measured {
-            (model.notes).push(format!(
-                "the model has no \"{id}\", which has a measurement"
+            (model.notes).push(Note::on(
+                Kind::MeasurementUnused,
+                *id,
+                format!("the model has no \"{id}\", which has a measurement"),
             ));
         }
     }
     if let Err(e) = add_measurements(model, ds, &file.measurements) {
-        model
-            .notes
-            .push(format!("the measurements are not used: {e}"));
+        (model.notes).push(Note::about(
+            Kind::MeasurementUnused,
+            format!("the measurements are not used: {e}"),
+        ));
     }
     #[cfg(feature = "opf")]
     add_costs(model, ds, file);
@@ -154,9 +169,13 @@ fn add_costs(model: &mut Model, ds: &CimDataset, file: crate::gridox_file::Grido
     for entry in file.costs {
         match model.generators.get_mut(&entry.machine) {
             Some(g) => g.cost = Some(entry.cost),
-            None => unused.push(format!(
-                "the cost of \"{}\" is not used: there is no such generator",
-                entry.machine
+            None => unused.push(Note::on(
+                Kind::CostUnused,
+                entry.machine.clone(),
+                format!(
+                    "the cost of \"{}\" is not used: there is no such generator",
+                    entry.machine
+                ),
             )),
         }
     }
@@ -179,9 +198,13 @@ fn add_costs(model: &mut Model, ds: &CimDataset, file: crate::gridox_file::Grido
                 false => (limit.max.map(|a| -a), limit.min.map(|a| -a)),
             };
         } else {
-            unused.push(format!(
-                "the angle limits of \"{id}\" are not used: there is no such line or two-winding \
-                 transformer"
+            unused.push(Note::on(
+                Kind::AngleLimitsUnused,
+                id,
+                format!(
+                    "the angle limits of \"{id}\" are not used: there is no such line or \
+                     two-winding transformer"
+                ),
             ));
         }
     }
@@ -324,10 +347,13 @@ struct Reader<'a> {
     ds: &'a CimDataset,
     model: Model,
     terminals: Terminals<'a>,
-    without_node: usize,
-    motors_without_rating: usize,
-    /// Tap changers of the transformers read that the SSH gives no step: at their `normalStep`.
-    normal_steps: usize,
+    /// What has a terminal at no node, left out.
+    without_node: Vec<String>,
+    /// Motors in service without a rated power.
+    motors_without_rating: Vec<String>,
+    /// Tap changers of the transformers read that the SSH gives no step, at their `normalStep`:
+    /// how many, and their transformers.
+    normal_steps: (usize, Vec<String>),
     /// The compensators whose voltage droops below the one they are set to.
     droops: HashSet<String>,
     /// The transformer each terminal is of, and which end of it: 0 is `from`.
@@ -352,7 +378,7 @@ impl<'a> Reader<'a> {
             for id in sorted_mrids(self.ds, class) {
                 let e = own(self.ds, &id, class)?;
                 let Some(([from, to], _)) = self.terminals.ends(&id) else {
-                    self.without_node += 1;
+                    self.without_node.push(id.to_string());
                     continue;
                 };
                 // Both at one `TopologicalNode`, which is joined whatever the switch does.
@@ -394,7 +420,7 @@ impl<'a> Reader<'a> {
             for id in sorted_mrids(self.ds, class) {
                 let e = own(self.ds, &id, class)?;
                 let Some((node, in_service)) = self.terminals.at(&id, 0) else {
-                    self.without_node += 1;
+                    self.without_node.push(id.to_string());
                     continue;
                 };
                 let value = |key: &str| e.get_f64(key).unwrap_or(0.0);
@@ -449,7 +475,9 @@ impl<'a> Reader<'a> {
         let Some(rated_mva) =
             derived.or_else(|| given(e, "RotatingMachine.ratedS").filter(|s| *s > 0.0))
         else {
-            self.motors_without_rating += usize::from(in_service);
+            if in_service {
+                self.motors_without_rating.push(e.mrid().to_string());
+            }
             return None;
         };
         Some(Infeed::AsynchronousMachine {
@@ -479,7 +507,7 @@ impl<'a> Reader<'a> {
     fn generators(&mut self) -> Result<(), CgmesError> {
         let machines_of = self.machines_of_units()?;
         let mut data = super::dynamics::DynamicData::new(self.ds, self.model.base_mva);
-        let mut assumed: BTreeMap<String, usize> = BTreeMap::new();
+        let mut assumed: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (class, p, q, q_min, q_max) in [
             (
                 "PowerElectronicsConnection",
@@ -513,7 +541,7 @@ impl<'a> Reader<'a> {
             for id in sorted_mrids(self.ds, class) {
                 let e = own(self.ds, &id, class)?;
                 let Some((node, in_service)) = self.terminals.at(&id, 0) else {
-                    self.without_node += 1;
+                    self.without_node.push(id.to_string());
                     continue;
                 };
                 // CGMES counts what flows out of the node.
@@ -580,14 +608,17 @@ impl<'a> Reader<'a> {
                     (g.p_min, g.p_max) = (Some(low), Some(high));
                 }
                 for note in notes.into_iter().filter(|_| in_service) {
-                    *assumed.entry(note).or_default() += 1;
+                    assumed.entry(note).or_default().push(id.to_string());
                 }
                 self.model.generators.insert(id, g);
             }
         }
         self.model.notes.extend(data.notes());
-        for (note, count) in assumed {
-            self.model.notes.push(format!("{count} machine(s): {note}"));
+        for (note, machines) in assumed {
+            let text = format!("{} machine(s): {note}", machines.len());
+            self.model
+                .notes
+                .push(Note::new(Kind::MachineLimits, machines, text));
         }
         Ok(())
     }
@@ -648,7 +679,7 @@ impl<'a> Reader<'a> {
             for id in sorted_mrids(self.ds, class) {
                 let e = own(self.ds, &id, class)?;
                 let Some(([from, to], in_service)) = self.terminals.ends(&id) else {
-                    self.without_node += 1;
+                    self.without_node.push(id.to_string());
                     continue;
                 };
                 // Of the whole line, not per km. Only an `ACLineSegment` has a shunt admittance.
@@ -701,7 +732,7 @@ impl<'a> Reader<'a> {
             match (ends.as_slice(), terminals.as_slice()) {
                 ([one, two], [t1, t2]) => {
                     if on_network < 2 {
-                        self.without_node += 1;
+                        self.without_node.push(id.to_string());
                         continue;
                     }
                     let t = self.two_windings(&changers, id, [*one, *two], [*t1, *t2])?;
@@ -709,7 +740,7 @@ impl<'a> Reader<'a> {
                 }
                 ([one, two, three], [t1, t2, t3]) => {
                     if on_network < 2 {
-                        self.without_node += 1;
+                        self.without_node.push(id.to_string());
                         continue;
                     }
                     let t =
@@ -726,9 +757,13 @@ impl<'a> Reader<'a> {
                     });
                 }
             }
-            self.normal_steps += (ends.iter())
+            let at_normal: usize = (ends.iter())
                 .map(|e| changers.at_normal_step(self.ds, e.mrid()))
-                .sum::<usize>();
+                .sum();
+            if at_normal > 0 {
+                self.normal_steps.0 += at_normal;
+                self.normal_steps.1.push(id.to_string());
+            }
             // As `two_windings` has them, end 1 is `to`.
             let two = ends.len() == 2;
             for (k, (end, terminal)) in ends.iter().zip(&terminals).enumerate() {
@@ -749,8 +784,12 @@ impl<'a> Reader<'a> {
                 Ok(Some(control)) => control,
                 Ok(None) => continue,
                 Err(why) => {
-                    self.model.notes.push(format!(
-                        "transformer \"{id}\": its tap changer stays at its position, since {why}"
+                    self.model.notes.push(Note::on(
+                        Kind::TapStays,
+                        id.to_string(),
+                        format!(
+                            "transformer \"{id}\": its tap changer stays at its position, since {why}"
+                        ),
                     ));
                     continue;
                 }
@@ -1088,8 +1127,13 @@ impl<'a> Reader<'a> {
                 continue;
             };
             if low.zip(high).is_some_and(|(low, high)| low > high) {
-                self.model.notes.push(format!(
-                    "node \"{id}\": its lowest voltage is above its highest, and neither is taken"
+                self.model.notes.push(Note::on(
+                    Kind::VoltageLimitsUnused,
+                    id.to_string(),
+                    format!(
+                        "node \"{id}\": its lowest voltage is above its highest, and neither is \
+                         taken"
+                    ),
                 ));
                 continue;
             }
@@ -1139,7 +1183,7 @@ impl<'a> Reader<'a> {
             for id in sorted_mrids(self.ds, class) {
                 let e = own(self.ds, &id, class)?;
                 let Some((node, in_service)) = self.terminals.at(&id, 0) else {
-                    self.without_node += 1;
+                    self.without_node.push(id.to_string());
                     continue;
                 };
                 let sections = e.get_f64("ShuntCompensator.sections").unwrap_or(0.0);
@@ -1236,7 +1280,7 @@ impl<'a> Reader<'a> {
                 let e = own(ds, &id, class)?;
                 let Some([(_, from, a), (_, to, b)]) = places.get(id.as_str()).map(Vec::as_slice)
                 else {
-                    self.without_node += 1;
+                    self.without_node.push(id.to_string());
                     continue;
                 };
                 let r = match resistance {
@@ -1261,7 +1305,7 @@ impl<'a> Reader<'a> {
                 let e = own(ds, &id, class)?;
                 let Some(&[(_, node, connected), ..]) = places.get(id.as_str()).map(Vec::as_slice)
                 else {
-                    self.without_node += 1;
+                    self.without_node.push(id.to_string());
                     continue;
                 };
                 if !(in_service(e) && connected) {
@@ -1285,12 +1329,12 @@ impl<'a> Reader<'a> {
             for id in sorted_mrids(ds, class) {
                 let e = own(ds, &id, class)?;
                 let Some((node, ac_connected)) = self.terminals.at(&id, 0) else {
-                    self.without_node += 1;
+                    self.without_node.push(id.to_string());
                     continue;
                 };
                 let at = places.get(id.as_str()).map(Vec::as_slice);
                 let Some([(_, plus, a), .., (_, minus, b)]) = at else {
-                    self.without_node += 1;
+                    self.without_node.push(id.to_string());
                     continue;
                 };
                 let value = |key: &str| e.get_f64(&format!("ACDCConverter.{key}"));
@@ -1319,9 +1363,13 @@ impl<'a> Reader<'a> {
                         }
                     }
                     other => {
-                        self.model.notes.push(format!(
-                            "converter \"{id}\" is controlled by \"{other}\", which is not read: it \
-                             keeps its stated power"
+                        self.model.notes.push(Note::on(
+                            Kind::ConverterStated,
+                            id.to_string(),
+                            format!(
+                                "converter \"{id}\" is controlled by \"{other}\", which is not \
+                                 read: it keeps its stated power"
+                            ),
                         ));
                         ConverterControl::Power {
                             target: value("p").unwrap_or(0.0),
@@ -1351,9 +1399,13 @@ impl<'a> Reader<'a> {
                         converter.loss_quadratic = resistive / (rated * rated);
                     }
                     None if switching != 0.0 || resistive != 0.0 => {
-                        self.model.notes.push(format!(
-                            "converter \"{id}\" has no baseS or no ratedUdc, so of its losses only \
-                             the idle one counts"
+                        self.model.notes.push(Note::on(
+                            Kind::ConverterLosses,
+                            id.to_string(),
+                            format!(
+                                "converter \"{id}\" has no baseS or no ratedUdc, so of its losses \
+                                 only the idle one counts"
+                            ),
                         ));
                     }
                     None => {}
@@ -1402,7 +1454,7 @@ impl<'a> Reader<'a> {
             }
         }
         let mut ties: HashSet<String> = HashSet::new();
-        let mut not_found = 0;
+        let mut not_found = Vec::new();
         for id in sorted_mrids(ds, "TieFlow") {
             let tie = own(ds, &id, "TieFlow")?;
             let area = tie.get_ref("TieFlow.ControlArea");
@@ -1430,20 +1482,29 @@ impl<'a> Reader<'a> {
                     ties.insert(branch);
                     nodes.push(node);
                 }
-                None => not_found += 1,
+                None => not_found.push(id.to_string()),
             }
         }
-        if not_found > 0 {
-            self.model.notes.push(format!(
-                "{not_found} TieFlow(s) are at no line, transformer or switch with two ends, and not \
-                 used to find the areas' nodes"
-            ));
+        if !not_found.is_empty() {
+            let text = format!(
+                "{} TieFlow(s) are at no line, transformer or switch with two ends, and not used \
+                 to find the areas' nodes",
+                not_found.len()
+            );
+            self.model
+                .notes
+                .push(Note::new(Kind::TieFlowUnused, not_found, text));
         }
         for (id, nodes) in &seeds {
             if nodes.is_empty() {
                 self.model.areas.remove(id);
-                self.model.notes.push(format!(
-                    "control area \"{id}\" is left out: no TieFlow at a branch says where it ends"
+                self.model.notes.push(Note::on(
+                    Kind::AreaLeftOut,
+                    id.to_string(),
+                    format!(
+                        "control area \"{id}\" is left out: no TieFlow at a branch says where it \
+                         ends"
+                    ),
                 ));
             }
         }
@@ -1488,9 +1549,12 @@ impl<'a> Reader<'a> {
             }
         }
         if contested > 0 {
-            self.model.notes.push(format!(
-                "{contested} connected part(s) of the grid are in several control areas by their \
-                 TieFlows, and counted to the first"
+            self.model.notes.push(Note::about(
+                Kind::AreasContested,
+                format!(
+                    "{contested} connected part(s) of the grid are in several control areas by \
+                     their TieFlows, and counted to the first"
+                ),
             ));
         }
         let of_node: Vec<Option<String>> = (of_node.into_iter())
@@ -1578,7 +1642,7 @@ impl<'a> Reader<'a> {
                 break;
             }
         }
-        let mut unknown = 0;
+        let mut unknown = Vec::new();
         for (id, _) in &self.terminals.nodes {
             if known(id, &self.model).is_some() {
                 continue;
@@ -1588,14 +1652,18 @@ impl<'a> Reader<'a> {
                 Some(kv) => node.kv = *kv,
                 None => {
                     (node.kv, node.in_service) = (1.0, false);
-                    unknown += 1;
+                    unknown.push(id.to_string());
                 }
             }
         }
-        if unknown > 0 {
-            self.model.notes.push(format!(
-                "{unknown} node(s) whose nominal voltage nothing tells are out of service"
-            ));
+        if !unknown.is_empty() {
+            let text = format!(
+                "{} node(s) whose nominal voltage nothing tells are out of service",
+                unknown.len()
+            );
+            self.model
+                .notes
+                .push(Note::new(Kind::NoNominalVoltage, unknown, text));
         }
     }
 
@@ -1741,9 +1809,13 @@ impl<'a> Reader<'a> {
                 if let Some((id, _)) = candidate {
                     let g = self.model.generators.get_mut(&id).expect("just found");
                     g.voltage = Some(kv);
-                    self.model.notes.push(format!(
-                        "generator \"{id}\" is at an angle reference whose voltage nothing holds: \
-                         it holds {kv} kV"
+                    self.model.notes.push(Note::on(
+                        Kind::ReferenceVoltage,
+                        id.to_string(),
+                        format!(
+                            "generator \"{id}\" is at an angle reference whose voltage nothing \
+                             holds: it holds {kv} kV"
+                        ),
                     ));
                     holding.push(id);
                 } else if is_kept {
@@ -1753,10 +1825,14 @@ impl<'a> Reader<'a> {
                     };
                     let id = format!("reference {}", r.node);
                     self.model.external_grids.insert(id, grid);
-                    self.model.notes.push(format!(
-                        "the angle reference, node \"{}\", has no generator: an external grid \
-                         holds {kv} kV there",
-                        r.node
+                    self.model.notes.push(Note::on(
+                        Kind::ReferenceVoltage,
+                        r.node.clone(),
+                        format!(
+                            "the angle reference, node \"{}\", has no generator: an external grid \
+                             holds {kv} kV there",
+                            r.node
+                        ),
                     ));
                     continue;
                 }
@@ -1790,16 +1866,20 @@ impl<'a> Reader<'a> {
                 at_boundary.entry(bus).or_default().push(id);
             }
         }
-        let mut replaced = 0;
+        let mut replaced = Vec::new();
         for id in at_boundary.into_values().filter(|i| i.len() > 1).flatten() {
             let load = self.model.loads.get_mut(&id).expect("just found");
             load.in_service = false;
-            replaced += 1;
+            replaced.push(id);
         }
-        if replaced > 0 {
-            self.model.notes.push(format!(
-                "{replaced} equivalent injection(s) where merged models meet are out of service"
-            ));
+        if !replaced.is_empty() {
+            let text = format!(
+                "{} equivalent injection(s) where merged models meet are out of service",
+                replaced.len()
+            );
+            self.model
+                .notes
+                .push(Note::new(Kind::BoundaryInjection, replaced, text));
         }
         Ok(())
     }

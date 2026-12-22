@@ -13,6 +13,7 @@ use gridoxide::cgmes::model::{add_gridox, to_model};
 use gridoxide::cgmes::{CgmesTopologyMode, CimDataset, load_profiles};
 use gridoxide::gridox_file::GridoxFile;
 use gridoxide::matpower::{self, MatpowerCase};
+use gridoxide::model::Kind;
 use gridoxide::model::Model;
 use gridoxide::network::branch_flow::Terminal;
 use gridoxide::opf::ac::{
@@ -489,7 +490,7 @@ fn a_machine_without_a_cost_is_held() {
     // It regulates voltage, so it is there still, for its Q.
     let output = result.generators.get(&held).unwrap();
     assert!((output.p - p).abs() < 1e-4 && output.q != 0.0);
-    assert!(result.notes.iter().any(|n| n.contains("without a cost")));
+    assert!((result.notes.iter()).any(|n| n.kind == Kind::NoCost && n.ids == [held.clone()]));
     // Priced, it is dispatched, and for less.
     let priced = model(&ds, &all);
     let cost = priced.generators.get(&held).unwrap().cost.as_ref().unwrap();

@@ -177,7 +177,7 @@ pub struct PyStateEstimation {
     /// Measurement id to why it has no influence.
     unused: Py<PyDict>,
     /// What was decided for the model where it left something open.
-    notes: Vec<String>,
+    notes: Vec<super::model::PyNote>,
 }
 
 #[pymethods]
@@ -214,7 +214,7 @@ impl PyStateEstimation {
             unused: by_id(py, &r.unused, |py, why| {
                 Ok(why.into_pyobject(py)?.into_any())
             })?,
-            notes: r.notes,
+            notes: super::model::notes(&r.notes),
         })
     }
 

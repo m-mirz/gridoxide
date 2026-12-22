@@ -122,7 +122,7 @@ def test_the_optimal_power_flow_follows_a_change(model):
     model.generators["gen 2"].cost = None
     held = model.optimal_power_flow()
     assert held.generators["gen 2"][0] == pytest.approx(40, abs=1e-3)
-    assert any("without a cost" in note for note in held.notes)
+    assert [note.ids for note in held.notes if note.kind == "no_cost"] == [["gen 2"]]
     model.generators["gen 1"].cost = None
     with pytest.raises(ValueError, match='costs.*generator "gen 1"'):
         model.optimal_power_flow()
@@ -247,7 +247,8 @@ def test_a_dc_link_is_equipment(model):
     model.dc_lines["cable"].in_service = False
     result = model.power_flow()
     assert result.converters["b"]["p"] == 0
-    assert any("does not run" in note for note in result.notes)
+    [idle] = [note for note in result.notes if note.kind == "converter_idle"]
+    assert "does not run" in str(idle)
 
 
 def test_areas_hold_their_export(model):

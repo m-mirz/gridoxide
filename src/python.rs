@@ -1556,7 +1556,7 @@ struct OptimalPowerFlowModel {
     max_iter: usize,
     bus_numbers: Vec<u64>,
     reference_angle: f64,
-    notes: Vec<String>,
+    notes: Vec<model::PyNote>,
     result: Option<crate::opf::ac::AcOpfResult>,
 }
 
@@ -1676,7 +1676,7 @@ impl OptimalPowerFlowModel {
                 .map(|id| crate::matpower::bus_of_id(id).expect("the reader's own id"))
                 .collect(),
             reference_angle: case.back.reference_angle.to_radians(),
-            notes: [model.notes, case.back.notes].concat(),
+            notes: model::notes(&[model.notes, case.back.notes].concat()),
             result: None,
         })
     }
@@ -1752,7 +1752,7 @@ impl OptimalPowerFlowModel {
 
     /// What the conversion decided on the case's behalf.
     #[getter]
-    fn notes(&self) -> Vec<String> {
+    fn notes(&self) -> Vec<model::PyNote> {
         self.notes.clone()
     }
 
@@ -1877,6 +1877,7 @@ impl Float64Buffer {
 fn _gridoxide(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<model::PyModel>()?;
     m.add_class::<model::PyTable>()?;
+    m.add_class::<model::PyNote>()?;
     m.add_class::<model::PyElement>()?;
     m.add_class::<model::PyPowerFlow>()?;
     m.add_class::<model::PyShortCircuit>()?;

@@ -24,7 +24,7 @@ use super::models::InitError;
 use super::models::load::{ExponentialLoad, ZipLoad};
 use super::{DynamicSystem, Trajectory, typical};
 use crate::model::dynamics::{EnergySource, GeneratorDynamics, MachineSpec, UnitDynamics};
-use crate::model::{Model, ModelError, Solved};
+use crate::model::{Kind, Model, ModelError, Note, Solved};
 use crate::network::{admittance_matrix, connected_components, power_injections};
 use crate::powerflow::PowerFlowOptions;
 
@@ -91,7 +91,7 @@ pub struct ModelDynamics {
     /// The infinite buses, each with the generator or external grid that makes it one.
     pub infinite_buses: Vec<(usize, String)>,
     /// What was assumed, and what does otherwise than the model says.
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
     /// By bus, the id it has in the [`trajectory`](Self::name_buses): its node's, the first of those
     /// that switches join.
     pub bus_ids: Vec<String>,
@@ -209,8 +209,12 @@ pub fn build(model: &Model, options: &Options) -> Result<ModelDynamics, ModelErr
     for (id, g, at, s) in running() {
         if let Some(by) = infinite[at] {
             if matches!(g.dynamics, Some(GeneratorDynamics::SynchronousMachine(_))) {
-                notes.push(format!(
-                    "generator \"{id}\" does not swing: it is at the infinite bus of \"{by}\""
+                notes.push(Note::new(
+                    Kind::NoSwing,
+                    vec![id.to_string(), by.to_string()],
+                    format!(
+                        "generator \"{id}\" does not swing: it is at the infinite bus of \"{by}\""
+                    ),
                 ));
             }
             continue;
@@ -225,8 +229,10 @@ pub fn build(model: &Model, options: &Options) -> Result<ModelDynamics, ModelErr
             }
             None => match typical::machine(g).filter(|_| options.typical_data) {
                 Some((machine, what)) => {
-                    notes.push(format!(
-                        "generator \"{id}\" has no dynamic data, and is taken as {what}"
+                    notes.push(Note::on(
+                        Kind::TypicalMachine,
+                        id.to_string(),
+                        format!("generator \"{id}\" has no dynamic data, and is taken as {what}"),
                     ));
                     let unit = UnitDynamics {
                         machine: MachineSpec::GenCls(machine),
@@ -273,10 +279,14 @@ pub fn build(model: &Model, options: &Options) -> Result<ModelDynamics, ModelErr
     for island in connected_components(&ybus) {
         let swings = |i: &usize| driven.contains(i) || infinite[*i].is_some();
         if island.iter().any(|&i| energized[i]) && !island.iter().any(swings) {
-            notes.push(format!(
-                "the voltages of {} bus(es) at \"{}\" are held: no machine is connected to them",
-                island.len(),
-                bus_ids[island[0]]
+            notes.push(Note::new(
+                Kind::VoltagesHeld,
+                island.iter().map(|&i| bus_ids[i].clone()).collect(),
+                format!(
+                    "the voltages of {} bus(es) at \"{}\" are held: no machine is connected to them",
+                    island.len(),
+                    bus_ids[island[0]]
+                ),
             ));
             island.iter().for_each(|&i| held[i] = true);
         }
@@ -346,10 +356,14 @@ pub fn build(model: &Model, options: &Options) -> Result<ModelDynamics, ModelErr
         .collect();
     devices.append(&mut currents);
     for bus in (0..buses.len()).filter(|&i| !held[i] && rest[i].re * base > FEEDS_IN) {
-        notes.push(format!(
-            "node \"{}\" feeds in {:.1} MW beside its generators: a constant current",
-            bus_ids[bus],
-            rest[bus].re * base
+        notes.push(Note::on(
+            Kind::ConstantCurrent,
+            bus_ids[bus].clone(),
+            format!(
+                "node \"{}\" feeds in {:.1} MW beside its generators: a constant current",
+                bus_ids[bus],
+                rest[bus].re * base
+            ),
         ));
         devices.push(constant_current(bus_ids[bus].clone(), bus, rest[bus]).map_err(invalid)?);
     }

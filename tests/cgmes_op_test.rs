@@ -382,7 +382,9 @@ fn what_is_not_estimated_from_is_skipped_and_said_so() {
         let skipped = case.skipped.contains(&meter.id);
         let note = format!("the Analog \"{}\" is not used", meter.id);
         assert_eq!(model.measurements.contains(&meter.id), !skipped, "{note}");
-        let said = model.notes.iter().any(|n| n.starts_with(&note));
+        let said = (model.notes.iter()).any(|n| {
+            n.kind == gridoxide::model::Kind::MeasurementUnused && n.ids == [meter.id.clone()]
+        });
         assert_eq!(said, skipped, "{note}: {:?}", model.notes);
     }
     for why in [
@@ -390,7 +392,7 @@ fn what_is_not_estimated_from_is_skipped_and_said_so() {
         "ThreePhaseReactivePower in W, not VAr",
         "no positiveFlowIn",
     ] {
-        assert!(model.notes.iter().any(|n| n.contains(why)), "{why}");
+        assert!(model.notes.iter().any(|n| n.text.contains(why)), "{why}");
     }
 
     let nowhere = AnalogReading {

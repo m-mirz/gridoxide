@@ -24,8 +24,8 @@ use quick_xml::events::Event;
 use num_complex::Complex;
 
 use crate::model::{
-    Area, Ends, Generator, Line, Load, Model, Node, Shunt, Switch, Table, TapChanger, TapControl,
-    TapStep, TemporaryLimit, Topology, Transformer,
+    Area, Ends, Generator, Kind, Line, Load, Model, Node, Note, Shunt, Switch, Table, TapChanger,
+    TapControl, TapStep, TemporaryLimit, Topology, Transformer,
 };
 
 #[cfg(feature = "dynamics")]
@@ -848,39 +848,59 @@ fn to_model(c: Collected) -> Result<(Model, HashMap<String, f64>), IidmError> {
         }
     }
 
-    let mut note = |count: usize, what: &str| {
+    let mut note = |kind: Kind, count: usize, what: &str| {
         if count > 0 {
-            model.notes.push(format!("{count} {what}"));
+            model
+                .notes
+                .push(Note::about(kind, format!("{count} {what}")));
         }
     };
     note(
+        Kind::NoNode,
         without_node,
         "element(s) with a terminal at no node are left out",
     );
     note(
+        Kind::UnevenShunts,
         unevens,
         "line(s) have different shunt admittances at their ends: half of the sum is taken at each",
     );
     note(
+        Kind::CurrentLimiter,
         current_limiters,
         "phase tap changer(s) limit a current, which the model has no control for: they stay as they are",
     );
     note(
+        Kind::ReactiveCurve,
         c.curves,
         "generator(s) state reactive limits that depend on the active power: the widest are taken",
     );
-    note(other_areas, "area(s) are no control areas and are left out");
     note(
+        Kind::AreaLeftOut,
+        other_areas,
+        "area(s) are no control areas and are left out",
+    );
+    note(
+        Kind::UnknownVoltageLevel,
         unknown_levels,
         "voltage level(s) an area lists are not in the file",
     );
     for (name, count) in &c.unknown {
-        note(*count, &format!("`{name}` element(s) are skipped"));
+        note(
+            Kind::NotRead,
+            *count,
+            &format!("`{name}` element(s) are skipped"),
+        );
     }
 
     let reference = largest_generation(&model)?;
-    model.notes.push(format!(
-        "the file names no angle reference; node \"{reference}\", of the largest generation, is taken"
+    model.notes.push(Note::on(
+        Kind::ReferenceChosen,
+        reference.clone(),
+        format!(
+            "the file names no angle reference; node \"{reference}\", of the largest generation, \
+             is taken"
+        ),
     ));
     crate::load::hold_reference(&mut model, &reference);
     Ok((model, c.solved_kv))
