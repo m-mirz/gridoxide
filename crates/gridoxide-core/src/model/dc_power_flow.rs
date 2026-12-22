@@ -386,10 +386,13 @@ impl DcPowerFlow {
     pub fn by_outage(&self, mut angles: Vec<f64>, mut flows: Vec<f64>) -> (Vec<f64>, Vec<f64>) {
         use rayon::prelude::*;
         let base = self.base_mva;
-        flows.par_iter_mut().for_each(|f| *f *= base);
+        // Pieces far larger than what it takes to hand one to a worker.
+        const PIECE: usize = 1 << 16;
+        (flows.par_chunks_mut(PIECE)).for_each(|piece| piece.iter_mut().for_each(|f| *f *= base));
         let (buses, at) = (self.angles.len(), &self.ids.node_bus);
         if at.len() == buses && at.iter().enumerate().all(|(k, &at)| k == at) {
-            angles.par_iter_mut().for_each(|a| *a = a.to_degrees());
+            (angles.par_chunks_mut(PIECE))
+                .for_each(|piece| piece.iter_mut().for_each(|a| *a = a.to_degrees()));
             return (angles, flows);
         }
         let outages = angles.len() / buses.max(1);
