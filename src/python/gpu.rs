@@ -378,14 +378,10 @@ impl GpuDcSolver {
         let ids: Vec<&str> = branches.iter().map(String::as_str).collect();
         let places = self.dc.branch_places(&ids).map_err(analysis_error)?;
         let out = (self.session.solve_contingencies(&self.buses, &places)).map_err(gpu_error)?;
-        let mut angles = Vec::with_capacity(places.len() * self.dc.nodes().len());
-        for k in 0..places.len() {
-            angles.extend(self.dc.node_angles(out.angles(k)));
-        }
-        let base = self.dc.base_mva();
+        let (angles, flows) = self.dc.by_outage(out.angles, out.flows);
         Ok((
             Float64Buffer::new(angles),
-            Float64Buffer::new(out.flows.iter().map(|f| f * base).collect()),
+            Float64Buffer::new(flows),
             out.solved,
         ))
     }

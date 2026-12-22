@@ -181,6 +181,10 @@ struct Kept {
     batch: Mutex<batch::KeptBatch>,
     /// What a batch takes of the network, for the next batch of the network as it is.
     input: Mutex<batch::KeptInput>,
+    /// The factorizations of the last DC power flow, for the next with the same susceptances.
+    dc: Mutex<dc_power_flow::KeptDc>,
+    /// The network of the last state estimation and its estimator, taken out while one uses them.
+    estimation: Mutex<estimation::KeptEstimation>,
 }
 
 /// What is kept is replaced as a whole, so a panic elsewhere leaves it usable.
@@ -194,7 +198,7 @@ impl std::fmt::Debug for Kept {
     }
 }
 
-/// A copy of the model has the network, but makes its own factorizations.
+/// A copy of the model has the network and what only reads are made of, but makes its own solvers.
 impl Clone for Kept {
     fn clone(&self) -> Self {
         Kept {
@@ -203,6 +207,8 @@ impl Clone for Kept {
             batch: Mutex::default(),
             // Of the network, which the copy keeps too.
             input: Mutex::new(lock(&self.input).clone()),
+            dc: Mutex::new(lock(&self.dc).clone()),
+            estimation: Mutex::default(),
         }
     }
 }

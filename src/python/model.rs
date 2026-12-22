@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use num_complex::Complex;
 use pyo3::exceptions::{PyAttributeError, PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{
     PyBool, PyComplex, PyDict, PyList, PyMapping, PyMappingProxy, PyString, PyTuple,
 };
@@ -16,12 +17,12 @@ use serde_json::Value;
 
 use super::arrays::PyArrays;
 use super::batch::{self, PyPowerFlows};
-use super::dc_power_flow::PyDcPowerFlow;
+use super::dc_power_flow::{PyDcPowerFlow, Workers};
 use super::estimation::{self, PyObservability, PyStateEstimation};
 use super::security::{self, PySecurityAnalysis};
 use crate::model::{
-    Fault, Flow, IecNetwork, Model, ModelError, PowerFlow, ShortCircuit, ShortCircuitMethod,
-    ShortCircuitOptions, StateEstimation, Table, TapResult, Voltage,
+    ConverterFlow, Fault, Flow, IecNetwork, Model, ModelError, PowerFlow, ShortCircuit,
+    ShortCircuitMethod, ShortCircuitOptions, StateEstimation, Table, TapResult, Voltage,
 };
 use crate::model::{ImbalanceSharing, Island, RemoteVoltage};
 use crate::powerflow::PowerFlowOptions;
@@ -440,6 +441,7 @@ impl PyElement {
 #[pyclass(frozen, module = "gridoxide", name = "Model")]
 pub struct PyModel {
     model: Shared,
+    workers: Workers,
 }
 
 impl PyModel {
@@ -455,6 +457,7 @@ impl From<Model> for PyModel {
     fn from(model: Model) -> Self {
         Self {
             model: Arc::new(Mutex::new(model)),
+            workers: Workers::default(),
         }
     }
 }
@@ -808,7 +811,8 @@ impl PyModel {
             ..Default::default()
         };
         let found = py.detach(|| lock(&self.model).dc_power_flow(options));
-        Ok(PyDcPowerFlow::new(found.map_err(analysis_error)?))
+        let found = found.map_err(analysis_error)?;
+        Ok(PyDcPowerFlow::new(found, self.workers.clone()))
     }
 
     /// The reactive power it takes to hold `node` at each voltage from `v_max` down to `v_min`, by
@@ -1080,10 +1084,10 @@ impl PyModel {
         options.partial = partial;
         if three_phase {
             let r = py.detach(|| lock(&self.model).state_estimation_3ph(&options));
-            return PyStateEstimation::converged(py, r);
+            return PyStateEstimation::converged(r);
         }
         let r = py.detach(|| lock(&self.model).state_estimation(&options));
-        PyStateEstimation::converged(py, r)
+        PyStateEstimation::converged(r)
     }
 
     /// Estimates the state once per scenario, on `threads` threads, or as many as there are cores for
@@ -1106,12 +1110,10 @@ impl PyModel {
         threads: usize,
     ) -> PyResult<Vec<PyStateEstimation>> {
         fn all<T: Phased>(
-            py: Python<'_>,
             results: Result<Vec<StateEstimation<T>>, ModelError>,
         ) -> PyResult<Vec<PyStateEstimation>> {
-            (results.map_err(analysis_error)?.into_iter())
-                .map(|r| PyStateEstimation::new(py, r))
-                .collect()
+            let results = results.map_err(analysis_error)?;
+            Ok(results.into_iter().map(PyStateEstimation::new).collect())
         }
         let options = estimation::options(method, zero_injection, tol, max_iter, backend)?;
         // A copy, as reading the scenarios runs Python, which may use the model.
@@ -1119,10 +1121,10 @@ impl PyModel {
         let sets = estimation::scenarios(&model, scenarios)?;
         if three_phase {
             let r = py.detach(|| model.state_estimation_batch_3ph(sets, &options, threads));
-            return all(py, r);
+            return all(r);
         }
         let r = py.detach(|| model.state_estimation_batch(sets, &options, threads));
-        all(py, r)
+        all(r)
     }
 
     /// What the model's `measurements` do not determine.
@@ -1152,8 +1154,46 @@ impl PyModel {
     }
 }
 
+type Make<T> = dyn Fn(Python<'_>) -> PyResult<Py<T>> + Send + Sync;
+
+/// A dict or list of a result, made when it is first read: Python objects for every branch of a
+/// large grid take about as long as solving it, and most who solve read the voltages.
+pub(super) struct Made<T> {
+    make: Box<Make<T>>,
+    made: PyOnceLock<Py<T>>,
+}
+
+impl<T> Made<T> {
+    /// What `make` makes of `of`.
+    pub(super) fn of<R: Send + Sync + 'static>(
+        of: &Arc<R>,
+        make: impl Fn(Python<'_>, &R) -> PyResult<Py<T>> + Send + Sync + 'static,
+    ) -> Self {
+        let of = of.clone();
+        Self {
+            make: Box::new(move |py| make(py, &of)),
+            made: PyOnceLock::new(),
+        }
+    }
+
+    pub(super) fn get(&self, py: Python<'_>) -> PyResult<&Py<T>> {
+        self.made.get_or_try_init(py, || (self.make)(py))
+    }
+}
+
+/// What reading the attribute gives: the same object every time.
+impl<'py, T> IntoPyObject<'py> for &Made<T> {
+    type Target = T;
+    type Output = Bound<'py, T>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, T>> {
+        Ok(self.get(py)?.bind(py).clone())
+    }
+}
+
 /// A value of a balanced result, a float, or of a three-phase one, a tuple of three.
-pub(super) trait Phased: Copy {
+pub(super) trait Phased: Copy + Send + Sync + 'static {
     fn to_py<'py>(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>>;
 }
 
@@ -1201,6 +1241,16 @@ pub(super) fn voltage<T: Phased>(
     of: fn(&Voltage<T>) -> T,
 ) -> PyResult<Py<PyDict>> {
     by_id(py, table, |py, v| of(v).to_py(py))
+}
+
+fn converter<'py, T: Phased>(py: Python<'py>, c: &ConverterFlow<T>) -> PyResult<Bound<'py, PyAny>> {
+    let dict = PyDict::new(py);
+    dict.set_item("p", c.p.to_py(py)?)?;
+    dict.set_item("q", c.q.to_py(py)?)?;
+    dict.set_item("dc_kv", c.dc_kv)?;
+    dict.set_item("dc_current", c.dc_current)?;
+    dict.set_item("loss", c.loss)?;
+    Ok(dict.into_any())
 }
 
 fn tap(py: Python<'_>, t: &TapResult) -> PyResult<Py<PyDict>> {
@@ -1398,31 +1448,31 @@ impl PyShortCircuit {
 pub struct PyPowerFlow {
     iterations: usize,
     /// Node id to voltage, per unit of its nominal one.
-    v_pu: Py<PyDict>,
+    v_pu: Made<PyDict>,
     /// Node id to voltage, kV line to line; of a phase, its voltage to ground times √3.
-    v_kv: Py<PyDict>,
+    v_kv: Made<PyDict>,
     /// Node id to voltage angle, degrees.
-    angle: Py<PyDict>,
+    angle: Made<PyDict>,
     /// Nodes in service without a connection to a source: they have no voltage.
     unsupplied: Vec<String>,
     /// Id to `((p, q), (p, q))`: MW and MVAr into it at `from` and at `to`.
-    lines: Py<PyDict>,
-    transformers: Py<PyDict>,
+    lines: Made<PyDict>,
+    transformers: Made<PyDict>,
     /// Three-winding transformers, with three ends.
-    transformers3: Py<PyDict>,
+    transformers3: Made<PyDict>,
     /// Id to `(p, q)`: what it feeds in.
-    generators: Py<PyDict>,
-    external_grids: Py<PyDict>,
+    generators: Made<PyDict>,
+    external_grids: Made<PyDict>,
     /// Id to a dict: the `p` and `q` the converter draws from its AC node, MW and MVAr, the voltage
     /// between its DC nodes `dc_kv`, its `dc_current` in A, positive where it feeds the DC side, and
     /// its `loss`, MW.
-    converters: Py<PyDict>,
+    converters: Made<PyDict>,
     /// DC node id to its voltage to earth, kV.
-    dc_voltages: Py<PyDict>,
+    dc_voltages: Made<PyDict>,
     /// DC line id to its current from `from` to `to`, A.
-    dc_lines: Py<PyDict>,
+    dc_lines: Made<PyDict>,
     /// Area id to what it exports, MW.
-    areas: Py<PyDict>,
+    areas: Made<PyDict>,
     /// A dict for each tap changer that was to hold something: its `transformer` and `winding`, its
     /// `position` and the one `before`, and the `outcome`: `"in_deadband"`, `"at_limit"`,
     /// `"closest"` where no position comes closer, `"insensitive"` where it has no influence on
@@ -1461,29 +1511,22 @@ impl PyPowerFlow {
             .filter(|(id, node)| node.in_service && !r.voltages.contains(id))
             .map(|(id, _)| id.to_string())
             .collect();
+        let r = Arc::new(r);
         Ok(Self {
             iterations: r.iterations,
-            v_pu: voltage(py, &r.voltages, |v| v.pu)?,
-            v_kv: voltage(py, &r.voltages, |v| v.kv)?,
-            angle: voltage(py, &r.voltages, |v| v.angle)?,
+            v_pu: Made::of(&r, |py, r| voltage(py, &r.voltages, |v| v.pu)),
+            v_kv: Made::of(&r, |py, r| voltage(py, &r.voltages, |v| v.kv)),
+            angle: Made::of(&r, |py, r| voltage(py, &r.voltages, |v| v.angle)),
             unsupplied,
-            lines: flows(py, &r.lines)?,
-            transformers: flows(py, &r.transformers)?,
-            transformers3: flows(py, &r.transformers3)?,
-            generators: by_id(py, &r.generators, flow)?,
-            external_grids: by_id(py, &r.external_grids, flow)?,
-            converters: by_id(py, &r.converters, |py, c| {
-                let dict = PyDict::new(py);
-                dict.set_item("p", c.p.to_py(py)?)?;
-                dict.set_item("q", c.q.to_py(py)?)?;
-                dict.set_item("dc_kv", c.dc_kv)?;
-                dict.set_item("dc_current", c.dc_current)?;
-                dict.set_item("loss", c.loss)?;
-                Ok(dict.into_any())
-            })?,
-            dc_voltages: by_id(py, &r.dc_voltages, |py, v| v.to_py(py))?,
-            dc_lines: by_id(py, &r.dc_lines, |py, v| v.to_py(py))?,
-            areas: by_id(py, &r.areas, |py, v| v.to_py(py))?,
+            lines: Made::of(&r, |py, r| flows(py, &r.lines)),
+            transformers: Made::of(&r, |py, r| flows(py, &r.transformers)),
+            transformers3: Made::of(&r, |py, r| flows(py, &r.transformers3)),
+            generators: Made::of(&r, |py, r| by_id(py, &r.generators, flow)),
+            external_grids: Made::of(&r, |py, r| by_id(py, &r.external_grids, flow)),
+            converters: Made::of(&r, |py, r| by_id(py, &r.converters, converter)),
+            dc_voltages: Made::of(&r, |py, r| by_id(py, &r.dc_voltages, |py, v| v.to_py(py))),
+            dc_lines: Made::of(&r, |py, r| by_id(py, &r.dc_lines, |py, v| v.to_py(py))),
+            areas: Made::of(&r, |py, r| by_id(py, &r.areas, |py, v| v.to_py(py))),
             taps: r.taps.iter().map(|t| tap(py, t)).collect::<PyResult<_>>()?,
             remote: (r.remote.iter())
                 .map(|r| remote(py, r))
@@ -1491,7 +1534,7 @@ impl PyPowerFlow {
             islands: (r.islands.iter())
                 .map(|i| island(py, i))
                 .collect::<PyResult<_>>()?,
-            q_limited: r.q_limited,
+            q_limited: r.q_limited.clone(),
             notes: notes(&r.notes),
         })
     }

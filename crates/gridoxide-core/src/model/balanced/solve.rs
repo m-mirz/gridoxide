@@ -147,20 +147,14 @@ impl BalancedNetwork {
 
     /// The voltage of each node at a bus with supply.
     fn voltages(&self, model: &Model, buses: &[Bus], supplied: &[bool]) -> Table<Voltage<f64>> {
-        let mut voltages = Table::default();
-        for ((id, node), at) in model.nodes.iter().zip(&self.topology.bus_of_node) {
-            if let Some(at) = at.filter(|&at| supplied[at]) {
-                voltages.insert(
-                    id,
-                    Voltage {
-                        pu: buses[at].voltage_mag * (self.topology.kv[at] / node.kv),
-                        kv: buses[at].voltage_mag * self.topology.kv[at],
-                        angle: buses[at].voltage_ang.to_degrees(),
-                    },
-                );
-            }
-        }
-        voltages
+        Table::per(&model.nodes, |(node_at, node)| {
+            let at = self.topology.bus_of_node[node_at].filter(|&at| supplied[at])?;
+            Some(Voltage {
+                pu: buses[at].voltage_mag * (self.topology.kv[at] / node.kv),
+                kv: buses[at].voltage_mag * self.topology.kv[at],
+                angle: buses[at].voltage_ang.to_degrees(),
+            })
+        })
     }
 
     /// Where the tap changers that the outer loops moved went, by transformer.

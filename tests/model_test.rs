@@ -235,6 +235,97 @@ fn what_is_kept_of_the_last_power_flow_does_not_show() {
     check(&model, "a generator that holds a voltage");
 }
 
+/// The model without anything it keeps.
+fn anew(model: &Model) -> Model {
+    let mut fresh = Model::new(model.base_mva);
+    fresh.nodes = model.nodes.clone();
+    fresh.switches = model.switches.clone();
+    fresh.lines = model.lines.clone();
+    fresh.transformers = model.transformers.clone();
+    fresh.transformers3 = model.transformers3.clone();
+    fresh.loads = model.loads.clone();
+    fresh.generators = model.generators.clone();
+    fresh.external_grids = model.external_grids.clone();
+    fresh.shunts = model.shunts.clone();
+    fresh.measurements = model.measurements.clone();
+    fresh
+}
+
+/// The factorizations a DC power flow leaves for the next one must not show in it, nor in its
+/// outages, whatever changed since: to the bit, as both solve the same system.
+#[test]
+fn what_is_kept_of_the_last_dc_power_flow_does_not_show() {
+    use gridoxide::powerflow::linear::DcOptions;
+
+    fn check(model: &Model, options: DcOptions, what: &str) -> Vec<f64> {
+        let kept = model.dc_power_flow(options).unwrap();
+        let first = anew(model).dc_power_flow(options).unwrap();
+        assert_eq!(kept.nodes(), first.nodes(), "{what}");
+        assert_eq!(kept.branches(), first.branches(), "{what}");
+        assert_eq!(kept.angles(), first.angles(), "{what}");
+        assert_eq!(kept.flows(), first.flows(), "{what}");
+        assert_eq!(kept.slack_pickup(), first.slack_pickup(), "{what}");
+        let out: Vec<&str> = (kept.branches().iter().take(20))
+            .map(String::as_str)
+            .collect();
+        let [a, b] = [&kept, &first].map(|dc| dc.contingencies(&out).unwrap());
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(a.solved, b.solved, "{what}");
+        assert_eq!(bits(&a.angles), bits(&b.angles), "{what}");
+        assert_eq!(bits(&a.flows), bits(&b.flows), "{what}");
+        kept.flows().to_vec()
+    }
+    let mut model = matpower::to_model(&case("matpower/case118.m")).unwrap();
+    let of = DcOptions::default();
+    let mut last = check(&model, of, "nothing kept");
+    let mut changes = |model: &Model, options, what: &str| {
+        check(model, options, what);
+        let now = check(model, options, what);
+        assert_ne!(now, last, "{what}: nothing changed");
+        last = now;
+    };
+    let other = DcOptions {
+        approximation: DcApproximation::IgnoreG,
+        ..of
+    };
+    changes(&model, other, "the other approximation");
+    changes(&model, of, "and back");
+    model.loads.get_mut("load 59").unwrap().p = 50.0.into();
+    changes(&model, of, "a load");
+    model.shunts.get_mut("shunt 5").unwrap().g = 1e-3;
+    changes(&model, of, "a shunt");
+    model.lines.get_mut("branch 3").unwrap().x *= 1.5;
+    changes(&model, of, "an impedance");
+    model.lines.get_mut("branch 3").unwrap().in_service = false.into();
+    changes(&model, of, "a line out of service");
+    let line = model.lines.remove("branch 3").unwrap();
+    model.lines.insert("another name", line);
+    check(&model, of, "a line with another name, at another place");
+    // The reference goes to another bus.
+    let slack = (model.generators.iter())
+        .find(|(_, g)| g.node == "bus 69")
+        .map(|(id, _)| id.to_string());
+    model
+        .generators
+        .get_mut(&slack.unwrap())
+        .unwrap()
+        .in_service = false;
+    changes(&model, of, "a generator at the reference");
+    // A part without a source.
+    let at_117 = |ends: [&String; 2]| ends.iter().any(|n| *n == "bus 117");
+    let cut: Vec<String> = (model.lines.iter())
+        .filter(|(_, l)| at_117([&l.from, &l.to]))
+        .map(|(id, _)| id.to_string())
+        .collect();
+    assert!(!cut.is_empty());
+    for id in cut {
+        model.lines.get_mut(&id).unwrap().in_service = false.into();
+    }
+    check(&model, of, "a node cut off");
+    let dc = model.dc_power_flow(of).unwrap();
+    assert!(!dc.nodes().contains(&"bus 117".to_string()));
+}
+
 #[test]
 fn a_transformer_opened_after_a_power_flow_cuts_off_what_is_behind_it() {
     let mut model = small();

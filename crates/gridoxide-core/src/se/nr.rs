@@ -29,7 +29,7 @@ use gridoxide_sparse::lu::SparseLu;
 
 use super::constraints::Constraints;
 use super::jacobian::{StateLayout, gain_and_rhs, mask_untouched, measurement_jacobian_with};
-use super::{MeasurementModel, SeNetwork, measurement_functions, measurement_functions_with};
+use super::{MeasurementModel, SeNetwork, measurement_functions_with};
 
 /// How the estimate finished.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +69,7 @@ pub enum SeMethod {
 }
 
 /// Options for a single estimate.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SeOptions {
     /// Convergence threshold on the largest element of `Δx`.
     pub tol: f64,
@@ -140,8 +140,9 @@ pub fn flat_start(buses: &mut [Bus], measurements: &[Measurement]) {
     apply_measured_magnitudes(buses, measurements);
 }
 
-/// A starting state that carries the network's own structural phase shifts,
-/// then applies the voltage-magnitude measurements on top.
+/// The states a network can be started from, before a measurement is read: they depend on the
+/// network and its schedule alone, and take two factorizations. [`linear_start`] applies the
+/// voltage-magnitude measurements on top and takes the one that fits best.
 ///
 /// Prefer this to [`flat_start`] wherever a [`SeNetwork`] is at hand. A flat
 /// start puts every angle at zero, which is a poor description of any network
@@ -168,117 +169,142 @@ pub fn flat_start(buses: &mut [Bus], measurements: &[Measurement]) {
 ///
 /// power-grid-model reaches the same place differently, carrying a per-bus
 /// `phase_shift` in its math topology and initializing its voltages with it.
-/// The plausible starting states, best fit first: the linear solve, the DC
-/// state and the flat one, each with and without the measured magnitudes.
-pub fn starts(buses: &[Bus], net: &SeNetwork, measurements: &[Measurement]) -> Vec<Vec<Bus>> {
-    // Reset the *unknowns* only. `linear_initial_guess` solves for the PQ buses
-    // while reading every other bus's voltage as a fixed boundary condition, so
-    // flattening those first would be discarding the very thing it solves
-    // against.
-    //
-    // It matters twice over. A source's `u_ref` is not generally 1 p.u., and
-    // flattening it degrades the guess by exactly that offset. And in the phase
-    // domain it is fatal rather than merely lossy: a virtual slack bus carries
-    // its phase's own 0/−120/+120 angle, which is the *only* thing distinguishing
-    // the three phases before any load flows. Flatten it and the guess comes back
-    // with all three phases at one angle — a balanced-collapsed state that
-    // Gauss-Newton does not recover from, and which looks like a modelling bug
-    // rather than a starting one.
-    let mut flat = buses.to_vec();
-    for b in flat.iter_mut() {
-        if !matches!(b.bus_type, crate::network::BusType::Slack) {
-            b.voltage_mag = 1.0;
-            b.voltage_ang = 0.0;
-        }
-    }
-    let mut linear = flat.clone();
-    crate::network::linear_initial_guess(&mut linear, &net.ybus);
+#[derive(Clone)]
+pub struct StartStates {
+    linear: Vec<Bus>,
+    dc: Vec<Bus>,
+    flat: Vec<Bus>,
+}
 
-    // The linear solve is the right start where transformers shift phases and
-    // can be a poor one elsewhere: on case118 (MATPOWER's, through the PGM
-    // converter, whose loads carry their power-flow `p_specified`) it starts
-    // Gauss-Newton at |V| = 0.67 p.u., from where it diverges on a noisy
-    // measurement set it solves in five steps from flat.
-    //
-    // Measured magnitudes can spoil a start too. Where only some buses are
-    // metered (generators, on a SCADA-like set), each metered bus sits at its
-    // reading beside unmetered neighbours, and across a small or negative
-    // impedance that is a large reactive flow: case3120sp's noisy set diverges
-    // from the flat state with them and converges in five steps without.
-    //
-    // So each of the two is a candidate with and without them, and the start
-    // is whichever plausible one the measurements fit best, for the price of
-    // evaluating `h` four times. Plausible means every energized magnitude
-    // within `PLAUSIBLE_MAGNITUDE`: the objective alone favours a collapsed
-    // profile, whose small powers fit injection readings well. case9241pegase's
-    // linear solve puts 8,872 buses below 0.5 p.u. (some at 0.02) and has the
-    // lowest objective of the four, and Gauss-Newton crawls from it with steps
-    // in the hundreds. The flat state is always a candidate.
-    //
-    // Where neither is plausible and the flat state is far, the DC state is a
-    // third: the schedule's angles over the Y-bus's susceptances, at 1 p.u.
-    // It is always plausible, and on the part of case9241pegase that a scarce
-    // set determines Gauss-Newton converges from it in six steps, where from
-    // the flat state, 30° away, it stalls.
-    let mut dc = flat.clone();
-    dc_angles(&mut dc, net);
-    let mut measured = [linear.clone(), dc.clone(), flat.clone()];
-    for candidate in &mut measured {
-        apply_measured_magnitudes(candidate, measurements);
-    }
-    let [linear_measured, dc_measured, flat_measured] = measured;
-    let candidates = [
-        linear_measured,
-        linear,
-        dc_measured,
-        dc,
-        flat_measured,
-        flat,
-    ];
-    let last = candidates.len() - 1;
-    let mut ranked: Vec<(f64, Vec<Bus>)> = Vec::new();
-    for (k, mut candidate) in candidates.into_iter().enumerate() {
-        // A de-energized bus is reported at exactly zero, which is both
-        // power-grid-model's convention for `energized: 0` and what
-        // `network::mark_unreferenced_islands` already does on the power-flow
-        // side. Nothing determines these buses, so `mask_untouched` pins them
-        // wherever the start leaves them — which makes the start the answer,
-        // and zero the only defensible one.
-        for (b, &live) in candidate.iter_mut().zip(&net.energized) {
-            if !live {
-                b.voltage_mag = 0.0;
+impl StartStates {
+    pub fn new(buses: &[Bus], net: &SeNetwork) -> Self {
+        // Reset the *unknowns* only. `linear_initial_guess` solves for the PQ buses
+        // while reading every other bus's voltage as a fixed boundary condition, so
+        // flattening those first would be discarding the very thing it solves
+        // against.
+        //
+        // It matters twice over. A source's `u_ref` is not generally 1 p.u., and
+        // flattening it degrades the guess by exactly that offset. And in the phase
+        // domain it is fatal rather than merely lossy: a virtual slack bus carries
+        // its phase's own 0/−120/+120 angle, which is the *only* thing distinguishing
+        // the three phases before any load flows. Flatten it and the guess comes back
+        // with all three phases at one angle — a balanced-collapsed state that
+        // Gauss-Newton does not recover from, and which looks like a modelling bug
+        // rather than a starting one.
+        let mut flat = buses.to_vec();
+        for b in flat.iter_mut() {
+            if !matches!(b.bus_type, crate::network::BusType::Slack) {
+                b.voltage_mag = 1.0;
                 b.voltage_ang = 0.0;
             }
         }
-        let plausible = candidate
-            .iter()
-            .zip(&net.energized)
-            .all(|(b, &live)| !live || PLAUSIBLE_MAGNITUDE.contains(&b.voltage_mag));
-        if !plausible && k != last {
-            continue;
-        }
-        let same = |other: &Vec<Bus>| {
-            other
-                .iter()
-                .zip(&candidate)
-                .all(|(a, b)| a.voltage_mag == b.voltage_mag && a.voltage_ang == b.voltage_ang)
-        };
-        if ranked.iter().any(|(_, c)| same(c)) {
-            continue;
-        }
-        let h = measurement_functions(measurements, &candidate, net);
-        let residuals: Vec<f64> = measurements
-            .iter()
-            .zip(&h)
-            .map(|(m, &hi)| m.value - hi)
-            .collect();
-        // A NaN objective ranks last.
-        let j = objective(measurements, &residuals);
-        ranked.push((if j.is_nan() { f64::INFINITY } else { j }, candidate));
+        let mut linear = flat.clone();
+        crate::network::linear_initial_guess(&mut linear, &net.ybus);
+
+        // Where neither is plausible and the flat state is far, the DC state is a
+        // third: the schedule's angles over the Y-bus's susceptances, at 1 p.u.
+        // It is always plausible, and on the part of case9241pegase that a scarce
+        // set determines Gauss-Newton converges from it in six steps, where from
+        // the flat state, 30° away, it stalls.
+        let mut dc = flat.clone();
+        dc_angles(&mut dc, net);
+        Self { linear, dc, flat }
     }
-    // Stable: an earlier candidate keeps a tie.
-    ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
-    ranked.into_iter().map(|(_, c)| c).collect()
+
+    /// The plausible starting states, best fit first: the linear solve, the DC
+    /// state and the flat one, each with and without the measured magnitudes.
+    /// `model` is the measurements' own.
+    fn ranked(
+        &self,
+        net: &SeNetwork,
+        measurements: &[Measurement],
+        model: &MeasurementModel,
+    ) -> Vec<Vec<Bus>> {
+        // The linear solve is the right start where transformers shift phases and
+        // can be a poor one elsewhere: on case118 (MATPOWER's, through the PGM
+        // converter, whose loads carry their power-flow `p_specified`) it starts
+        // Gauss-Newton at |V| = 0.67 p.u., from where it diverges on a noisy
+        // measurement set it solves in five steps from flat.
+        //
+        // Measured magnitudes can spoil a start too. Where only some buses are
+        // metered (generators, on a SCADA-like set), each metered bus sits at its
+        // reading beside unmetered neighbours, and across a small or negative
+        // impedance that is a large reactive flow: case3120sp's noisy set diverges
+        // from the flat state with them and converges in five steps without.
+        //
+        // So each of the two is a candidate with and without them, and the start
+        // is whichever plausible one the measurements fit best, for the price of
+        // evaluating `h` four times. Plausible means every energized magnitude
+        // within `PLAUSIBLE_MAGNITUDE`: the objective alone favours a collapsed
+        // profile, whose small powers fit injection readings well. case9241pegase's
+        // linear solve puts 8,872 buses below 0.5 p.u. (some at 0.02) and has the
+        // lowest objective of the four, and Gauss-Newton crawls from it with steps
+        // in the hundreds. The flat state is always a candidate.
+        let [linear, dc, flat] = [&self.linear, &self.dc, &self.flat].map(Vec::clone);
+        let mut measured = [linear.clone(), dc.clone(), flat.clone()];
+        for candidate in &mut measured {
+            apply_measured_magnitudes(candidate, measurements);
+        }
+        let [linear_measured, dc_measured, flat_measured] = measured;
+        let candidates = [
+            linear_measured,
+            linear,
+            dc_measured,
+            dc,
+            flat_measured,
+            flat,
+        ];
+        let last = candidates.len() - 1;
+        let mut ranked: Vec<(f64, Vec<Bus>)> = Vec::new();
+        for (k, mut candidate) in candidates.into_iter().enumerate() {
+            // A de-energized bus is reported at exactly zero, which is both
+            // power-grid-model's convention for `energized: 0` and what
+            // `network::mark_unreferenced_islands` already does on the power-flow
+            // side. Nothing determines these buses, so `mask_untouched` pins them
+            // wherever the start leaves them — which makes the start the answer,
+            // and zero the only defensible one.
+            for (b, &live) in candidate.iter_mut().zip(&net.energized) {
+                if !live {
+                    b.voltage_mag = 0.0;
+                    b.voltage_ang = 0.0;
+                }
+            }
+            let plausible = candidate
+                .iter()
+                .zip(&net.energized)
+                .all(|(b, &live)| !live || PLAUSIBLE_MAGNITUDE.contains(&b.voltage_mag));
+            if !plausible && k != last {
+                continue;
+            }
+            let same = |other: &Vec<Bus>| {
+                other
+                    .iter()
+                    .zip(&candidate)
+                    .all(|(a, b)| a.voltage_mag == b.voltage_mag && a.voltage_ang == b.voltage_ang)
+            };
+            if ranked.iter().any(|(_, c)| same(c)) {
+                continue;
+            }
+            let h = measurement_functions_with(measurements, &candidate, model);
+            let residuals: Vec<f64> = measurements
+                .iter()
+                .zip(&h)
+                .map(|(m, &hi)| m.value - hi)
+                .collect();
+            // A NaN objective ranks last.
+            let j = objective(measurements, &residuals);
+            ranked.push((if j.is_nan() { f64::INFINITY } else { j }, candidate));
+        }
+        // Stable: an earlier candidate keeps a tie.
+        ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+        ranked.into_iter().map(|(_, c)| c).collect()
+    }
+}
+
+/// The plausible starting states, best fit first: see [`StartStates`].
+pub fn starts(buses: &[Bus], net: &SeNetwork, measurements: &[Measurement]) -> Vec<Vec<Bus>> {
+    let model = MeasurementModel::new(measurements, net);
+    StartStates::new(buses, net).ranked(net, measurements, &model)
 }
 
 /// Sets `buses` to the best start [`starts`] finds: the plausible candidate the
@@ -306,10 +332,21 @@ pub fn estimate_from_starts(
     net: &SeNetwork,
     options: &SeOptions,
 ) -> SeReport {
+    from_starts(starts(buses, net, measurements), buses, |trial| {
+        estimate(measurements, trial, net, options)
+    })
+}
+
+/// Runs `estimate` from each of `starts` until one converges, and leaves the state it, or the best
+/// of those that did not, ended in.
+fn from_starts(
+    starts: Vec<Vec<Bus>>,
+    buses: &mut [Bus],
+    mut estimate: impl FnMut(&mut [Bus]) -> SeReport,
+) -> SeReport {
     let mut best: Option<(SeReport, Vec<Bus>)> = None;
-    for start in starts(buses, net, measurements) {
-        let mut trial = start;
-        let report = estimate(measurements, &mut trial, net, options);
+    for mut trial in starts {
+        let report = estimate(&mut trial);
         let done = report.status == SeStatus::Converged;
         if done
             || best
@@ -565,7 +602,7 @@ fn estimate_with(
             // Recompute residuals at the state actually returned, so the
             // reported objective describes the answer rather than the
             // second-to-last iterate.
-            let h = measurement_functions(measurements, buses, net);
+            let h = measurement_functions_with(measurements, buses, model);
             let residuals: Vec<f64> = measurements
                 .iter()
                 .zip(&h)
@@ -702,6 +739,35 @@ impl PersistentEstimator {
         self.lu.reset();
     }
 
+    /// [`estimate_from_starts`], reusing whatever this estimator already holds, with the network's
+    /// `states` made before.
+    ///
+    /// A kept factorization has the pivots of other values. Whether an estimate converges must not
+    /// depend on them, so a start it does not converge from is tried again without.
+    pub fn estimate_from_starts(
+        &mut self,
+        measurements: &[Measurement],
+        buses: &mut [Bus],
+        net: &SeNetwork,
+        states: &StartStates,
+    ) -> SeReport {
+        let model = (self.model).get_or_insert_with(|| MeasurementModel::new(measurements, net));
+        let starts = states.ranked(net, measurements, model);
+        from_starts(starts, buses, |trial| {
+            let start = self.lu.is_analyzed().then(|| trial.to_vec());
+            let mut report = self.estimate(measurements, trial, net);
+            if let Some(start) = start.filter(|_| report.status != SeStatus::Converged) {
+                self.lu.reset();
+                trial.clone_from_slice(&start);
+                report = self.estimate(measurements, trial, net);
+            }
+            if report.status != SeStatus::Converged {
+                self.lu.reset();
+            }
+            report
+        })
+    }
+
     /// Estimates, reusing whatever this estimator already holds.
     ///
     /// The iterative-linear method has nothing to reuse *between* calls — it
@@ -779,6 +845,7 @@ pub fn estimate(
 mod tests {
     use super::*;
     use crate::se::measurement::{MeasurementKind, Target};
+    use crate::se::measurement_functions;
 
     fn m(kind: MeasurementKind, target: Target, value: f64, sigma: f64) -> Measurement {
         Measurement {

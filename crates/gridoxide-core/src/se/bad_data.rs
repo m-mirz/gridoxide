@@ -241,6 +241,16 @@ pub fn analyze(
 
     let p_value = chi_squared_upper_tail(chi_squared, degrees_of_freedom);
 
+    // Only the normalized residuals need the gain matrix factorized.
+    if candidates.limit == 0 {
+        return BadDataReport {
+            chi_squared,
+            degrees_of_freedom,
+            p_value,
+            suspects: Vec::new(),
+        };
+    }
+
     // Shortlist by the cheap proxy, then pay for the real thing.
     let mut shortlist: Vec<(usize, &Measurement, f64)> = weighted.clone();
     shortlist.sort_by(|a, b| {

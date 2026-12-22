@@ -400,6 +400,11 @@ flow. It depends only on which buses are connected and which hold their voltage,
 a load, an output or an impedance the next power flow takes about a third to half of the time of the
 first one. A copy of a model starts without.
 
+It keeps the factorizations of its last DC power flow as well, which stay valid until a branch or an
+angle reference changes, and those of its last state estimation, until anything but a reading
+changes: see [State Estimation](../state_estimation/index.md). What a result holds becomes Python
+objects when it is first read, so what is not read costs nothing.
+
 For many scenarios on one grid, `m.power_flows` below is faster: it changes no model, and the
 scenarios share the admittance matrix and run in parallel.
 

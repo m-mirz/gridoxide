@@ -185,6 +185,11 @@ pub struct DcSensitivity {
 }
 
 impl DcSensitivity {
+    /// Whether `bus` is in an island with a reference.
+    pub fn is_referenced(&self, bus: usize) -> bool {
+        self.referenced[bus]
+    }
+
     /// Factorizes every referenced island's reduced `B`.
     ///
     /// `branches` must come from

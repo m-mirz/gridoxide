@@ -447,11 +447,7 @@ pub(super) fn ends_of<E, T: Copy, const N: usize>(
     ends: &[[Option<(usize, Terminal)>; N]],
     flow: impl Fn(Option<(usize, Terminal)>) -> Flow<T>,
 ) -> Table<[Flow<T>; N]> {
-    let mut flows = Table::default();
-    for (id, ends) in table.ids().iter().zip(ends) {
-        flows.insert(id, ends.map(&flow));
-    }
-    flows
+    Table::per(table, |(at, _)| Some(ends[at].map(&flow)))
 }
 
 pub(super) fn check_power(kind: &str, id: &str, s: Complex<f64>) -> Result<(), ModelError> {
