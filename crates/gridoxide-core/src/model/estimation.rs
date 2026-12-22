@@ -9,8 +9,8 @@ use std::f64::consts::PI;
 use num_complex::Complex;
 
 use super::{
-    BalancedNetwork, Flow, MeasuredAt, Measurement, Model, ModelError, Reading, Table, Topology,
-    UnbalancedNetwork, Voltage,
+    BalancedNetwork, Flow, MeasuredAt, Measurement, Model, ModelError, Note, Reading, Table,
+    Topology, UnbalancedNetwork, Voltage,
 };
 use crate::network::Bus;
 use crate::network::branch_flow::{Terminal, bus_voltages};
@@ -129,7 +129,7 @@ pub struct StateEstimation<T> {
     pub undetermined: Vec<String>,
     /// The measurements that have no influence, and why.
     pub unused: Table<String>,
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
 }
 
 /// One value, or one per phase.
@@ -173,7 +173,7 @@ pub struct EstimationNetwork {
     at_bus: Vec<Vec<Injecting>>,
     /// The nodes of each bus where something feeds in, by place in [`Model::nodes`].
     nodes_at_bus: Vec<Vec<usize>>,
-    notes: Vec<String>,
+    notes: Vec<Note>,
 }
 
 /// Equipment by its place in its table.
@@ -217,7 +217,7 @@ struct Parts {
     transformer3_ends: Vec<[End; 3]>,
     grid_branch: Vec<Option<usize>>,
     switch_branch: Vec<Option<usize>>,
-    notes: Vec<String>,
+    notes: Vec<Note>,
 }
 
 impl EstimationNetwork {

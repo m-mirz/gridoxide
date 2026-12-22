@@ -892,7 +892,7 @@ mod tests {
             result
                 .notes
                 .iter()
-                .any(|n| n.contains("an external grid fixes"))
+                .any(|n| n.kind == crate::model::Kind::StatedReactive)
         );
     }
 

@@ -27,7 +27,7 @@ use super::{
     CgmesError, CimDataset, Element, GetI64, by_type, equipment_terminals, get, unit_multiplier,
 };
 use crate::measurement_file::{AnalogReading, Kind, MeasurementFile, Place};
-use crate::model::{MeasuredAt, Measurement, Model, Reading, Topology};
+use crate::model::{self, MeasuredAt, Measurement, Model, Note, Reading, Topology};
 
 /// A voltage meter's default sigma, as a share of the node's nominal voltage.
 pub const SIGMA_V: f64 = 0.004;
@@ -225,7 +225,7 @@ fn read_analogs(
     places: &Places,
     readings: &[AnalogReading],
     added: &mut Vec<(String, Measurement)>,
-) -> Result<Vec<String>, CgmesError> {
+) -> Result<Vec<Note>, CgmesError> {
     // The first value's that gives one.
     let mut accuracy: HashMap<&str, f64> = HashMap::new();
     let mut values: Vec<&String> = by_type(ds, "AnalogValue").iter().collect();
@@ -255,7 +255,11 @@ fn read_analogs(
             .map(|percent| percent / 100.0);
         match read_analog(model, places, analog, accuracy, r) {
             Ok(m) => added.push((id.to_string(), m)),
-            Err(why) => notes.push(format!("the Analog \"{id}\" is not used: {why}")),
+            Err(why) => notes.push(Note::on(
+                model::Kind::MeasurementUnused,
+                id.to_string(),
+                format!("the Analog \"{id}\" is not used: {why}"),
+            )),
         }
     }
     Ok(notes)

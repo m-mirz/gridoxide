@@ -35,7 +35,7 @@ pub struct Case {
     /// By transformer.
     pub tap_changers: Vec<Option<TapChanger>>,
     pub base_mva: f64,
-    pub notes: Vec<String>,
+    pub notes: Vec<crate::model::Note>,
 }
 
 impl Case {

@@ -12,6 +12,7 @@ use gridoxide::model::{
     Generator, Line, Load, Model, ModelError, Node, Power, PowerFlow, Switch, TapChanger,
     TapControl, TapStep, Transformer, Transformer3, Winding, ZeroSequence,
 };
+use gridoxide::model::{Kind, Note};
 use gridoxide::network::ZipKind;
 use gridoxide::opf::ac::AcOpfOptions;
 use gridoxide::opf::dc::{DcOpf, DcOpfOptions};
@@ -642,7 +643,7 @@ fn nodes_joined_by_a_line_share_a_base() {
     assert!((c.kv - 400.0).abs() < 1e-9, "{c:?}");
     assert!((c.pu - 400.0 / 380.0).abs() < 1e-9, "{c:?}");
     assert!(
-        result.notes.iter().any(|n| n.contains("380 kV")),
+        (result.notes.iter()).any(|n| n.kind == Kind::VoltageBases && n.text.contains("380 kV")),
         "{:?}",
         result.notes
     );
@@ -724,16 +725,16 @@ fn a_qv_curve_is_of_the_node() {
 fn a_generator_past_its_reactive_limit_is_noted() {
     let mut model = matpower::to_model(&case("matpower/case14.m")).unwrap();
     let result = solved(&model);
-    let past = |notes: &[String]| -> Vec<String> {
+    let past = |notes: &[Note]| -> Vec<Note> {
         (notes.iter())
-            .filter(|n| n.contains("MVAr to hold its voltage"))
+            .filter(|n| n.kind == Kind::PastReactiveLimit)
             .cloned()
             .collect()
     };
     let reference = past(&result.notes);
     assert_eq!(reference.len(), 1, "{reference:?}");
     assert!(
-        reference[0].contains("\"gen 1\" feeds in -16.5 MVAr"),
+        reference[0].ids == ["gen 1"] && reference[0].text.contains("feeds in -16.5 MVAr"),
         "{reference:?}"
     );
     let (id, q) = (model.generators.iter())
@@ -745,7 +746,7 @@ fn a_generator_past_its_reactive_limit_is_noted() {
 
     let notes = past(&solved(&model).notes);
     assert_eq!(notes.len(), 2, "{notes:?}");
-    assert!(notes[1].contains(&format!("\"{id}\"")), "{notes:?}");
+    assert!(notes[1].ids == [id.clone()], "{notes:?}");
     let held = model
         .power_flow(PowerFlowOptions {
             enforce_q_limits: true,
@@ -757,7 +758,7 @@ fn a_generator_past_its_reactive_limit_is_noted() {
         [model.generators.get(&id).unwrap().node.clone()]
     );
     let held = past(&held.notes);
-    assert!(held.len() == 1 && held[0].contains("\"gen 1\""), "{held:?}");
+    assert!(held.len() == 1 && held[0].ids == ["gen 1"], "{held:?}");
 }
 
 /// The model's DC power flow is MATPOWER's case solved without the model, branch by branch, and
@@ -1202,7 +1203,7 @@ fn an_optimal_power_flow_holds_what_has_no_cost() {
     assert!(
         held.notes
             .iter()
-            .any(|n| n.contains("1 generator(s) without a cost"))
+            .any(|n| n.kind == Kind::NoCost && n.ids.len() == 1)
     );
 
     let g = model.generators.get_mut("gen 3").unwrap();
@@ -1227,7 +1228,7 @@ fn an_optimal_power_flow_holds_what_has_no_cost() {
     let q = stub.lines.get("stub").unwrap()[0].q;
     assert!((q / (-charging * kv * kv) - 1.0).abs() < 0.05, "{q}");
     assert!(
-        stub.notes.iter().any(|n| n.contains("left out")),
+        stub.notes.iter().any(|n| n.kind == Kind::Disconnected),
         "{:?}",
         stub.notes
     );
@@ -1394,7 +1395,7 @@ fn the_neutral_of_a_bipole_carries_what_the_poles_do_not_share() {
         result
             .notes
             .iter()
-            .any(|n| n.contains("\"b lower\" does not run"))
+            .any(|n| n.kind == Kind::ConverterIdle && n.ids == ["b lower"])
     );
 }
 
@@ -1426,7 +1427,7 @@ fn a_dc_link_without_a_way_for_its_current_moves_nothing() {
         assert_eq!((b.p, b.q, b.dc_current), (0.0, 0.0, 0.0), "{k}");
         assert!((result.voltages.get("b near").unwrap().pu - 1.0).abs() < 1e-9);
         assert!(
-            result.notes.iter().any(|n| n.contains("does not run")),
+            result.notes.iter().any(|n| n.kind == Kind::ConverterIdle),
             "{k}"
         );
     }
@@ -1477,7 +1478,7 @@ fn a_converter_cannot_be_the_angle_reference() {
         result
             .notes
             .iter()
-            .any(|n| n.contains("node without supply"))
+            .any(|n| n.kind == Kind::ConverterUnsupplied)
     );
 }
 
@@ -1737,19 +1738,17 @@ fn areas_export_what_they_are_scheduled_to() {
 
     model.areas.get_mut("west").unwrap().export = Some(50.0);
     model.generators.get_mut("g3").unwrap().p_min = Some(50.0);
-    let notes = held(&model).notes.join("; ");
-    assert!(
-        notes.contains("\"west\" has the angle reference"),
-        "{notes}"
-    );
-    assert!(notes.contains("\"g3\" feeds in"), "{notes}");
+    let notes = held(&model).notes;
+    let said = |kind: Kind, id: &str| notes.iter().any(|n| n.kind == kind && n.ids == [id]);
+    assert!(said(Kind::AreaFollows, "west"), "{notes:?}");
+    assert!(said(Kind::PastActiveLimit, "g3"), "{notes:?}");
     for g in ["g2", "g3", "twin"] {
         model.generators.get_mut(g).unwrap().p = 0.0.into();
     }
-    let notes = held(&model).notes.join("; ");
+    let notes = held(&model).notes;
     assert!(
-        notes.contains("\"east\" does not hold its export"),
-        "{notes}"
+        (notes.iter()).any(|n| n.kind == Kind::ExportNotHeld && n.ids == ["east"]),
+        "{notes:?}"
     );
 }
 
@@ -1872,7 +1871,7 @@ fn a_reference_is_held_across_a_kept_switch() {
     let merged = model.power_flow(Default::default()).unwrap();
     let keep = ["coupler"].into_iter().collect();
     let kept = BalancedNetwork::retaining(&model, &keep).unwrap();
-    assert_eq!(kept.notes, Vec::<String>::new());
+    assert_eq!(kept.notes, []);
     let kept = kept.solve(&model, Default::default()).unwrap().flow;
     for (id, v) in merged.voltages.iter() {
         let here = kept.voltages.get(id).unwrap();
@@ -1886,7 +1885,7 @@ fn a_reference_is_held_across_a_kept_switch() {
     assert!(
         open.notes
             .iter()
-            .any(|n| n.contains("\"busbar\" is an angle reference"))
+            .any(|n| n.kind == Kind::ReferenceUnheld && n.ids == ["busbar"])
     );
 }
 
@@ -1922,7 +1921,11 @@ fn a_machine_holds_the_reference_from_afar() {
     model.generators.insert("other", other);
     let flow = model.power_flow(Default::default()).unwrap();
     assert!(flow.converged);
-    assert!(flow.notes.iter().any(|n| n.contains("a source of its own")));
+    assert!(
+        flow.notes
+            .iter()
+            .any(|n| n.kind == Kind::StatedReactive && n.ids == ["g"])
+    );
     assert!((flow.generators.get("g").unwrap().q - 5.0).abs() < 1e-6);
 }
 

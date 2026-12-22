@@ -8,7 +8,9 @@ use std::collections::HashSet;
 use num_complex::Complex;
 
 use super::topology::{LegOf, PuLine, Topology};
-use super::{DcGrid, Ends, Flow, Generator, ImbalanceSharing, Model, ModelError, PowerFlow, Table};
+use super::{
+    DcGrid, Ends, Flow, Generator, ImbalanceSharing, Model, ModelError, Note, PowerFlow, Table,
+};
 use crate::network::branch_flow::Terminal;
 use crate::network::half_open_branch_shunt;
 use crate::network::{
@@ -55,7 +57,7 @@ pub struct BalancedNetwork {
     dc_export: Vec<f64>,
     leg_of: Vec<LegOf>,
     /// What was decided for the model where it left something open.
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
 }
 
 pub(super) fn bus(idx: usize, kv: f64) -> Bus {

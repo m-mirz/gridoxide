@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use num_complex::Complex;
 
-use super::{Ends, Model, ModelError, Node, Table, TapChanger, Winding};
+use super::{Ends, Kind, Model, ModelError, Node, Note, Table, TapChanger, Winding};
 use crate::network;
 use crate::network::topology::{
     UnionFind, ZERO_IMPEDANCE_THRESHOLD, clamp_branch_impedance, merge_groups,
@@ -20,7 +20,7 @@ pub struct Topology {
     /// join it to.
     pub kv: Vec<f64>,
     /// Where nodes joined by lines have different nominal voltages.
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
 }
 
 pub(super) fn invalid(kind: &str, id: &str, what: impl std::fmt::Display) -> ModelError {
@@ -142,9 +142,12 @@ impl Topology {
                 && !others.is_empty()
             {
                 for (kv, buses) in others {
-                    self.notes.push(format!(
-                        "lines join {buses} bus(es) of {kv} kV to ones of {kept} kV, which is the \
-                         base of their per-unit values"
+                    self.notes.push(Note::about(
+                        Kind::VoltageBases,
+                        format!(
+                            "lines join {buses} bus(es) of {kv} kV to ones of {kept} kV, which is \
+                             the base of their per-unit values"
+                        ),
                     ));
                 }
             }

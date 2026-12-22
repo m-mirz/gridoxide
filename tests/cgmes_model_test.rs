@@ -7,6 +7,7 @@ use gridoxide::cgmes::CgmesTopologyMode::{self, BusBranchFromTp, NodeBreakerFrom
 use gridoxide::cgmes::CimDataset;
 use gridoxide::cgmes::model::to_model;
 use gridoxide::model::{ConverterControl, Model};
+use gridoxide::model::{Kind, Note};
 use gridoxide::powerflow::PowerFlowOptions;
 use num_complex::Complex;
 
@@ -372,8 +373,7 @@ fn control_areas_are_what_their_tie_flows_enclose() {
         found.sort_by_key(|area| area.0);
         assert_eq!(found, areas, "{name}");
         assert_eq!(within(None), outside, "{name}");
-        let left_out =
-            |note: &String| note.starts_with("control area") && note.contains("left out");
+        let left_out = |note: &Note| note.kind == Kind::AreaLeftOut;
         assert_eq!(
             model.notes.iter().any(left_out),
             name.starts_with("Svedala") || name == "ReliCapGrid",

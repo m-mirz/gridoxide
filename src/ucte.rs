@@ -27,8 +27,8 @@ use std::path::Path;
 use num_complex::Complex;
 
 use crate::model::{
-    Area, Ends, Generator, Line, Load, Model, Node, Switch, TapChanger, TapControl, TapStep,
-    Transformer,
+    Area, Ends, Generator, Kind, Line, Load, Model, Node, Note, Switch, TapChanger, TapControl,
+    TapStep, Transformer,
 };
 
 #[derive(Debug)]
@@ -322,7 +322,7 @@ enum Block {
 
 fn parse_records(
     bytes: &[u8],
-    notes: &mut Vec<String>,
+    notes: &mut Vec<Note>,
 ) -> Result<(Vec<RawNode>, Vec<RawBranch>, HashMap<String, RawRegulation>), UcteError> {
     let mut nodes = Vec::new();
     let mut branches = Vec::new();
@@ -393,7 +393,10 @@ fn parse_records(
     }
 
     for name in skipped {
-        notes.push(format!("skipped unsupported `##{name}` block"));
+        notes.push(Note::about(
+            Kind::NotRead,
+            format!("skipped unsupported `##{name}` block"),
+        ));
     }
     if nodes.is_empty() {
         return Err(UcteError::NoNodes);
@@ -581,7 +584,7 @@ fn to_model(
     nodes: Vec<RawNode>,
     branches: Vec<RawBranch>,
     regulations: HashMap<String, RawRegulation>,
-    notes: Vec<String>,
+    notes: Vec<Note>,
 ) -> Result<Model, UcteError> {
     let mut model = Model::default();
     model.notes = notes;
@@ -630,8 +633,11 @@ fn to_model(
         }
     }
     if x_nodes > 0 {
-        model.notes.push(format!(
-            "{x_nodes} X-node(s) kept as nodes: the two halves of a tie line are two lines"
+        model.notes.push(Note::about(
+            Kind::XNodes,
+            format!(
+                "{x_nodes} X-node(s) kept as nodes: the two halves of a tie line are two lines"
+            ),
         ));
     }
 
@@ -702,24 +708,35 @@ fn to_model(
         }
     }
     if coupler_impedance > 0 {
-        model.notes.push(format!(
-            "{coupler_impedance} coupler(s) state an impedance, which a switch has no place for"
+        model.notes.push(Note::about(
+            Kind::ImpedanceUnused,
+            format!(
+                "{coupler_impedance} coupler(s) state an impedance, which a switch has no place for"
+            ),
         ));
     }
-    let unmatched = (regulations.keys())
+    let mut unmatched: Vec<String> = (regulations.keys())
         .filter(|id| !model.transformers.contains(id))
-        .count();
-    if unmatched > 0 {
-        (model.notes).push(format!("{unmatched} `##R` record(s) match no transformer"));
+        .cloned()
+        .collect();
+    if !unmatched.is_empty() {
+        unmatched.sort();
+        let text = format!("{} `##R` record(s) match no transformer", unmatched.len());
+        (model.notes).push(Note::new(Kind::RecordUnused, unmatched, text));
     }
 
     let reference = match nodes.iter().find(|n| n.type_code == 3) {
         Some(node) => node,
         None => {
             let node = largest_generation(&nodes);
-            model.notes.push(format!(
-                "the file names no angle reference; node \"{}\", of the largest generation, is taken",
-                node.code
+            model.notes.push(Note::on(
+                Kind::ReferenceChosen,
+                node.code.clone(),
+                format!(
+                    "the file names no angle reference; node \"{}\", of the largest generation, \
+                     is taken",
+                    node.code
+                ),
             ));
             node
         }

@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 
+use gridoxide::model::Kind;
 use gridoxide::model::{Model, TapChanger, TapControl, TapStep};
 use gridoxide::network::{Bus, BusType};
 use gridoxide::powerflow::PowerFlowOptions;
@@ -228,7 +229,7 @@ fn a_line_and_a_transformer_may_have_one_id_but_not_two_lines() {
 fn x_nodes_are_kept_and_said_so() {
     let model = read("TestCase_severalVoltageLevels_Xnodes.uct");
     assert!(model.nodes.ids().iter().any(|id| id.starts_with('X')));
-    assert!(model.notes.iter().any(|n| n.contains("X-node")));
+    assert!(model.notes.iter().any(|n| n.kind == Kind::XNodes));
 }
 
 /// None of the files has a node of type 3, so the reader decides for one, and the same each time.
@@ -240,7 +241,7 @@ fn the_angle_reference_is_chosen_and_announced() {
         .map(|(id, _)| id)
         .collect();
     assert_eq!(references, ["BBE2AA1"]);
-    assert!(model.notes.iter().any(|n| n.contains("\"BBE2AA1\"")));
+    assert!((model.notes.iter()).any(|n| n.kind == Kind::ReferenceChosen && n.ids == ["BBE2AA1"]));
     assert_eq!(bus(&model, "BBE2AA1").bus_type, BusType::Slack);
 }
 

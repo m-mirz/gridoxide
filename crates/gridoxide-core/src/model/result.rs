@@ -1,6 +1,6 @@
 //! A power flow's result by the ids of the model.
 
-use super::{Model, Table, Topology};
+use super::{Model, Note, Table, Topology};
 use crate::powerflow::outerloop::{ControllerOutcome, RemoteOutcome};
 use crate::powerflow::solver::{IslandReport, IslandStatus};
 
@@ -172,5 +172,5 @@ pub struct PowerFlow<T> {
     /// order they did, where the analysis was to hold the limits.
     pub q_limited: Vec<String>,
     /// What was decided for the model where it left something open.
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
 }

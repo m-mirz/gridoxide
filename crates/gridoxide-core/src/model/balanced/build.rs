@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use num_complex::Complex;
 
 use super::super::topology::{Branches, Leg, LegOf, PuLine, Topology, grid_impedance};
-use super::super::{DcGrid, Model, ModelError, Switch, TapControl};
+use super::super::{DcGrid, Kind, Model, ModelError, Note, Switch, TapControl};
 use super::{BalancedNetwork, bus, check_power, inject, line};
 use crate::network::branch_flow::Terminal;
 use crate::network::topology::{UnionFind, switch_admittance};
@@ -49,8 +49,13 @@ impl BalancedNetwork {
         holders.take_first_generator_as_reference(model, &topology, &mut buses, &mut notes);
         let machines = holders.into_machines(model, &buses, &mut notes);
         for id in unheld {
-            notes.push(format!(
-                "node \"{id}\" is an angle reference, but no generator in service holds its voltage"
+            notes.push(Note::on(
+                Kind::ReferenceUnheld,
+                id.to_string(),
+                format!(
+                    "node \"{id}\" is an angle reference, but no generator in service holds its \
+                     voltage"
+                ),
             ));
         }
 
@@ -163,7 +168,7 @@ impl Holders {
         model: &Model,
         topology: &Topology,
         buses: &mut [Bus],
-        notes: &mut Vec<String>,
+        notes: &mut Vec<Note>,
     ) -> Result<(), ModelError> {
         let base = model.base_mva;
         for (id, g) in model.generators.iter() {
@@ -187,16 +192,24 @@ impl Holders {
             }
             let holds = g.voltage_node.as_ref().unwrap_or(&g.node);
             let Some(bus) = topology.bus(model, "generator", id, holds)? else {
-                notes.push(format!(
-                    "generator \"{id}\" holds the voltage of node \"{holds}\", which is out of \
-                     service: it feeds in its stated reactive power"
+                notes.push(Note::new(
+                    Kind::StatedReactive,
+                    vec![id.to_string(), holds.to_string()],
+                    format!(
+                        "generator \"{id}\" holds the voltage of node \"{holds}\", which is out \
+                         of service: it feeds in its stated reactive power"
+                    ),
                 ));
                 continue;
             };
             if bus != at && self.fixed_by_grid.contains(&at) {
-                notes.push(format!(
-                    "generator \"{id}\" is to hold the voltage of node \"{holds}\", but an external \
-                     grid fixes that of its own: it feeds in its stated reactive power"
+                notes.push(Note::new(
+                    Kind::StatedReactive,
+                    vec![id.to_string(), holds.to_string()],
+                    format!(
+                        "generator \"{id}\" is to hold the voltage of node \"{holds}\", but an \
+                         external grid fixes that of its own: it feeds in its stated reactive power"
+                    ),
                 ));
                 continue;
             }
@@ -226,8 +239,13 @@ impl Holders {
                 by_generator: true,
             });
             if here.voltage != voltage {
-                notes.push(format!(
-                    "generators hold different voltages at node \"{holds}\"; that of \"{id}\" is taken"
+                notes.push(Note::new(
+                    Kind::VoltageTargets,
+                    vec![holds.to_string(), id.to_string()],
+                    format!(
+                        "generators hold different voltages at node \"{holds}\"; that of \"{id}\" \
+                         is taken"
+                    ),
                 ));
             }
             here.voltage = voltage;
@@ -247,7 +265,7 @@ impl Holders {
         topology: &Topology,
         dc: &DcGrid,
         buses: &mut [Bus],
-        notes: &mut Vec<String>,
+        notes: &mut Vec<Note>,
     ) -> Result<(), ModelError> {
         let base = model.base_mva;
         for ((id, c), point) in model.converters.iter().zip(&dc.converters) {
@@ -269,9 +287,13 @@ impl Holders {
                 )));
             }
             let Some(bus) = bus else {
-                notes.push(format!(
-                    "converter \"{id}\" holds the voltage of node \"{holds}\", which is out of \
-                     service: it draws its stated reactive power"
+                notes.push(Note::new(
+                    Kind::StatedReactive,
+                    vec![id.to_string(), holds.to_string()],
+                    format!(
+                        "converter \"{id}\" holds the voltage of node \"{holds}\", which is out \
+                         of service: it draws its stated reactive power"
+                    ),
                 ));
                 continue;
             };
@@ -289,9 +311,13 @@ impl Holders {
                 by_generator: false,
             });
             if here.voltage != voltage {
-                notes.push(format!(
-                    "converter \"{id}\" is to hold another voltage at node \"{holds}\" than what \
-                     holds it already, which is kept"
+                notes.push(Note::new(
+                    Kind::VoltageTargets,
+                    vec![id.to_string(), holds.to_string()],
+                    format!(
+                        "converter \"{id}\" is to hold another voltage at node \"{holds}\" than \
+                         what holds it already, which is kept"
+                    ),
                 ));
             }
             self.machines.push(RegulatingMachine {
@@ -380,7 +406,7 @@ impl Holders {
         model: &Model,
         topology: &Topology,
         buses: &mut [Bus],
-        notes: &mut Vec<String>,
+        notes: &mut Vec<Note>,
     ) {
         if !buses.iter().any(|b| b.bus_type == BusType::Slack)
             && let Some(first) = buses
@@ -389,10 +415,14 @@ impl Holders {
         {
             buses[first].bus_type = BusType::Slack;
             let of_node = topology.bus_of_node.iter().position(|b| *b == Some(first));
-            notes.push(format!(
-                "no angle reference holds its voltage; node \"{}\", the first where a generator \
-                 does, is taken",
-                model.nodes.ids()[of_node.expect("a bus has a node")]
+            let node = &model.nodes.ids()[of_node.expect("a bus has a node")];
+            notes.push(Note::on(
+                Kind::ReferenceChosen,
+                node.clone(),
+                format!(
+                    "no angle reference holds its voltage; node \"{node}\", the first where a \
+                     generator does, is taken"
+                ),
             ));
         }
     }
@@ -404,7 +434,7 @@ impl Holders {
         self,
         model: &Model,
         buses: &[Bus],
-        notes: &mut Vec<String>,
+        notes: &mut Vec<Note>,
     ) -> Vec<RegulatingMachine> {
         let mut supplied = self.fixed_by_grid;
         supplied.extend(
@@ -422,10 +452,15 @@ impl Holders {
                     true => "generator",
                     false => "converter",
                 };
-                notes.push(format!(
-                    "{kind} \"{}\" is to hold the voltage of the angle reference from another \
-                     bus, but that has a source of its own: it feeds in its stated reactive power",
-                    m.id
+                notes.push(Note::on(
+                    Kind::StatedReactive,
+                    m.id.clone(),
+                    format!(
+                        "{kind} \"{}\" is to hold the voltage of the angle reference from another \
+                         bus, but that has a source of its own: it feeds in its stated reactive \
+                         power",
+                        m.id
+                    ),
                 ));
             }
             holds
@@ -591,7 +626,7 @@ fn regulation(
     topology: &Topology,
     windings: &Windings,
     line_ends: &[[Option<(usize, Terminal)>; 2]],
-    notes: &mut Vec<String>,
+    notes: &mut Vec<Note>,
 ) -> Result<Vec<TapRegulation>, ModelError> {
     let base = model.base_mva;
     let mut regulation = Vec::new();
@@ -610,9 +645,13 @@ fn regulation(
                 ..
             } => {
                 let Some(bus) = topology.bus(model, "transformer", id, node)? else {
-                    notes.push(format!(
-                        "transformer \"{id}\" holds the voltage of node \"{node}\", which is \
-                         out of service: its tap changer stays at its position"
+                    notes.push(Note::new(
+                        Kind::TapStays,
+                        vec![id.to_string(), node.to_string()],
+                        format!(
+                            "transformer \"{id}\" holds the voltage of node \"{node}\", which is \
+                             out of service: its tap changer stays at its position"
+                        ),
                     ));
                     continue;
                 };
@@ -645,9 +684,13 @@ fn regulation(
                     )));
                 };
                 let Some((branch, terminal)) = *end else {
-                    notes.push(format!(
-                        "transformer \"{id}\" holds the power into \"{branch}\", which is \
-                         open there: its tap changer stays at its position"
+                    notes.push(Note::new(
+                        Kind::TapStays,
+                        vec![id.to_string(), branch.to_string()],
+                        format!(
+                            "transformer \"{id}\" holds the power into \"{branch}\", which is \
+                             open there: its tap changer stays at its position"
+                        ),
                     ));
                     continue;
                 };
@@ -704,7 +747,7 @@ fn areas(
     windings: &Windings,
     lines: &[Line],
     grid_branch: &[Option<usize>],
-    notes: &mut Vec<String>,
+    notes: &mut Vec<Note>,
 ) -> Result<(Vec<Option<usize>>, Vec<f64>), ModelError> {
     let mut area_of_bus = vec![None; n_buses];
     for ((id, node), at) in model.nodes.iter().zip(&topology.bus_of_node) {
@@ -717,8 +760,12 @@ fn areas(
         let &Some(at) = at else { continue };
         let here: &mut Option<usize> = &mut area_of_bus[at];
         if here.is_some_and(|other| other != area) {
-            notes.push(format!(
-                "node \"{id}\" is joined to one of another area, and counts as of that one"
+            notes.push(Note::on(
+                Kind::AreaJoined,
+                id.to_string(),
+                format!(
+                    "node \"{id}\" is joined to one of another area, and counts as of that one"
+                ),
             ));
         }
         here.get_or_insert(area);

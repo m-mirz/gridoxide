@@ -14,6 +14,7 @@ use gridoxide::model::{
     BranchEnd, ConverterControl, Curative, EndFlow, ImbalanceSharing, Model, SecurityAnalysis,
     SecurityOptions, Table, Violation,
 };
+use gridoxide::model::{Kind, Note};
 use gridoxide::network::BusType;
 use gridoxide::network::{build_ybus, connected_components};
 use gridoxide::powerflow::PowerFlowOptions;
@@ -58,7 +59,7 @@ fn decode(paths: &[PathBuf]) -> CimDataset {
 fn equipment_the_topology_leaves_out_stays_off_the_network() {
     let Some(root) = instance() else { return };
     let espheim = model(&decode(&files(&root, &["Espheim"])), BusBranchFromTp);
-    let left_out = |n: &String| n.contains("with a terminal at no node are left out");
+    let left_out = |n: &Note| n.kind == Kind::NoNode;
     assert!(espheim.notes.iter().any(left_out), "{:?}", espheim.notes);
     flows(&espheim);
 }
@@ -354,7 +355,7 @@ fn a_tap_changer_the_ssh_leaves_out_is_at_its_normal_step() {
         switches
             .notes
             .iter()
-            .any(|n| n.starts_with("1 tap changer(s) have no step"))
+            .any(|n| n.kind == Kind::NormalStep && n.text.starts_with("1 tap changer(s)"))
     );
 }
 

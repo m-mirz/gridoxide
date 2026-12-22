@@ -75,6 +75,7 @@ use std::path::Path;
 
 use num_complex::Complex;
 
+use crate::model::{Kind, Note};
 use crate::network::ShuntAdm;
 use crate::network::{Bus, BusType, Line, Transformer};
 
@@ -221,7 +222,7 @@ pub struct MatpowerNetwork {
     /// apart from the net injection [`Bus::p_spec`] folds it into.
     pub generation: Vec<f64>,
     /// What the conversion decided on the case's behalf.
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
 }
 
 /// Reads a MATPOWER `.m` case into the solver's model.
@@ -409,17 +410,23 @@ pub fn to_network(case: &MatpowerCase) -> Result<MatpowerNetwork, MatpowerError>
         .filter(|(b, vg)| (b[BUS_TYPE] == PV || b[BUS_TYPE] == REF) && vg.is_none())
         .count();
     if demoted > 0 {
-        notes.push(format!(
-            "{demoted} PV or reference bus(es) without an online generator solved as PQ"
+        notes.push(Note::about(
+            Kind::BusType,
+            format!("{demoted} PV or reference bus(es) without an online generator solved as PQ"),
         ));
     }
     if !types.contains(&BusType::Slack)
         && let Some(first_pv) = types.iter().position(|t| *t == BusType::PV)
     {
         types[first_pv] = BusType::Slack;
-        notes.push(format!(
-            "no reference bus with an online generator; bus {} (the first PV bus) is the reference",
-            bus_numbers[first_pv]
+        notes.push(Note::on(
+            Kind::ReferenceChosen,
+            format!("bus {}", bus_numbers[first_pv]),
+            format!(
+                "no reference bus with an online generator; bus {} (the first PV bus) is the \
+                 reference",
+                bus_numbers[first_pv]
+            ),
         ));
     }
     let unknown_types = case
@@ -428,8 +435,9 @@ pub fn to_network(case: &MatpowerCase) -> Result<MatpowerNetwork, MatpowerError>
         .filter(|b| ![PQ, PV, REF, NONE].contains(&b[BUS_TYPE]))
         .count();
     if unknown_types > 0 {
-        notes.push(format!(
-            "{unknown_types} bus(es) of an unknown type solved as PQ"
+        notes.push(Note::about(
+            Kind::BusType,
+            format!("{unknown_types} bus(es) of an unknown type solved as PQ"),
         ));
     }
 
@@ -521,8 +529,12 @@ pub fn to_network(case: &MatpowerCase) -> Result<MatpowerNetwork, MatpowerError>
     }
     let isolated_count = isolated.iter().filter(|&&i| i).count();
     if isolated_count > 0 {
-        notes.push(format!(
-            "{isolated_count} isolated bus(es) left out of the solve, with their branches and generators"
+        notes.push(Note::about(
+            Kind::Disconnected,
+            format!(
+                "{isolated_count} isolated bus(es) left out of the solve, with their branches and \
+                 generators"
+            ),
         ));
     }
 
@@ -610,8 +622,9 @@ pub fn to_model(case: &MatpowerCase) -> Result<crate::model::Model, MatpowerErro
         }
     }
     if without_kv > 0 {
-        model.notes.push(format!(
-            "{without_kv} bus(es) without a nominal voltage taken to be at 1 kV"
+        model.notes.push(Note::about(
+            Kind::DefaultNominalVoltage,
+            format!("{without_kv} bus(es) without a nominal voltage taken to be at 1 kV"),
         ));
     }
     let node = |matrix: &'static str, row: usize, value: f64| {
@@ -632,7 +645,12 @@ pub fn to_model(case: &MatpowerCase) -> Result<crate::model::Model, MatpowerErro
     let costs = match &case.gencost {
         None => None,
         Some(_) => active_costs(case)
-            .map_err(|e| notes.push(format!("no costs read: {e}")))
+            .map_err(|e| {
+                notes.push(Note::about(
+                    Kind::CostsNotRead,
+                    format!("no costs read: {e}"),
+                ))
+            })
             .ok(),
     };
     let mut generators = crate::model::Table::default();
@@ -640,7 +658,14 @@ pub fn to_model(case: &MatpowerCase) -> Result<crate::model::Model, MatpowerErro
         let (number, at, kv) = node("gen", row, g[GEN_BUS])?;
         let cost = costs.and_then(|costs| {
             cost_curve(&costs[row], row)
-                .map_err(|e| notes.push(format!("gen {} has no cost: {e}", row + 1)))
+                .map_err(|e| {
+                    let id = format!("gen {}", row + 1);
+                    notes.push(Note::on(
+                        Kind::CostsNotRead,
+                        id.clone(),
+                        format!("{id} has no cost: {e}"),
+                    ))
+                })
                 .ok()
         });
         generators.insert(
@@ -1176,7 +1201,7 @@ mpc.branch = [
         let net = to_network(&parse(&text).unwrap()).unwrap();
         assert_eq!(net.buses[0].bus_type, BusType::PQ);
         assert_eq!(net.buses[1].bus_type, BusType::Slack);
-        assert!(net.notes.iter().any(|n| n.contains("first PV bus")));
+        assert!(net.notes.iter().any(|n| n.kind == Kind::ReferenceChosen));
     }
 
     #[test]

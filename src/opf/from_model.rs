@@ -24,7 +24,7 @@ use super::ac::{
 };
 use super::dc::{DcGenerator, DcLoad, DcOpfNetwork, DcOpfResult};
 use super::{OpfError, OptStatus};
-use crate::model::{BalancedNetwork, DcPoint, Flow, Model, ModelError, Table, Voltage};
+use crate::model::{BalancedNetwork, DcPoint, Flow, Kind, Model, ModelError, Note, Table, Voltage};
 use crate::network::branch_flow::{Terminal, branch_params};
 use crate::network::topology::UnionFind;
 use crate::network::{BusType, Line, Transformer, ZipKind};
@@ -82,7 +82,7 @@ pub struct OptimalPowerFlow {
     pub transformers: Table<[Flow<f64>; 2]>,
     pub transformers3: Table<[Flow<f64>; 3]>,
     pub binding: Vec<Binding>,
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
 }
 
 /// A DC optimal power flow by the ids of the model, powers in MW.
@@ -108,7 +108,7 @@ pub struct DcOptimalPowerFlow {
     /// What each load in service goes without.
     pub shed: Table<f64>,
     pub binding: Vec<Binding>,
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
 }
 
 /// A branch at its rating.
@@ -158,7 +158,7 @@ pub struct BackToModel {
     /// The angle of the bus the network has at zero, degrees.
     pub reference_angle: f64,
     /// What the network was made to assume.
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
     n_lines: usize,
     base_mva: f64,
     balanced: std::sync::Arc<BalancedNetwork>,
@@ -621,17 +621,22 @@ fn assemble(
     }
     let mut notes = balanced.notes.clone();
     if kept.len() < n {
-        notes.push(format!(
+        let apart: Vec<String> = (0..n)
+            .filter(|&i| place[i].is_none())
+            .map(|i| node_of(i).to_string())
+            .collect();
+        let text = format!(
             "{} bus(es) without a connection to the angle reference are left out",
             n - kept.len()
-        ));
+        );
+        notes.push(Note::new(Kind::Disconnected, apart, text));
     }
 
     let mut generators = Vec::new();
     let mut outputs = Vec::new();
     let mut converters = Vec::new();
     let mut without_limits = Vec::new();
-    let (mut held, mut unlimited, mut with_cost) = (0, 0, 0);
+    let (mut held, mut unlimited, mut with_cost) = (Vec::new(), Vec::new(), 0);
     for (row, (id, g)) in model.generators.iter().enumerate() {
         let Some(bus) = bus_of(&g.node).filter(|_| g.in_service) else {
             continue;
@@ -650,7 +655,9 @@ fn assemble(
                          power flow here cannot take"
                     )));
                 }
-                held += usize::from(low.is_none() || low != high);
+                if low.is_none() || low != high {
+                    held.push(id.to_string());
+                }
                 let p = g.p.total();
                 if g.voltage.is_none() {
                     let q = g.q.total();
@@ -662,7 +669,9 @@ fn assemble(
                 (p, p)
             }
         };
-        unlimited += usize::from(g.q_min.is_none() || g.q_max.is_none());
+        if g.q_min.is_none() || g.q_max.is_none() {
+            unlimited.push(id.to_string());
+        }
         outputs.push((id.to_string(), Output::Found(generators.len())));
         generators.push(AcGenerator {
             index: row,
@@ -715,15 +724,19 @@ fn assemble(
             cost: None,
         });
     }
-    if held > 0 {
-        notes.push(format!(
-            "{held} generator(s) without a cost keep their active power"
-        ));
+    if !held.is_empty() {
+        let text = format!(
+            "{} generator(s) without a cost keep their active power",
+            held.len()
+        );
+        notes.push(Note::new(Kind::NoCost, held, text));
     }
-    if unlimited > 0 && !dc {
-        notes.push(format!(
-            "{unlimited} generator(s) without q_min or q_max have no such limit"
-        ));
+    if !unlimited.is_empty() && !dc {
+        let text = format!(
+            "{} generator(s) without q_min or q_max have no such limit",
+            unlimited.len()
+        );
+        notes.push(Note::new(Kind::NoReactiveLimits, unlimited, text));
     }
 
     // Nodes of one bus share its voltage, so the tightest limit of each holds.
@@ -737,14 +750,17 @@ fn assemble(
             v_max[at] = Some(v_max[at].map_or(v, |other| other.min(v)));
         }
     }
-    let open = (0..balanced.topology.kv.len())
+    let open: Vec<String> = (0..balanced.topology.kv.len())
         .filter(|&i| place[i].is_some() && (v_min[i].is_none() || v_max[i].is_none()))
-        .count();
-    if open > 0 && !dc {
-        notes.push(format!(
-            "{open} bus(es) without voltage limits kept within {default_v_min} to \
-             {default_v_max} per unit"
-        ));
+        .map(|i| node_of(i).to_string())
+        .collect();
+    if !open.is_empty() && !dc {
+        let text = format!(
+            "{} bus(es) without voltage limits kept within {default_v_min} to {default_v_max} per \
+             unit",
+            open.len()
+        );
+        notes.push(Note::new(Kind::DefaultVoltageLimits, open, text));
     }
 
     // A star point is no place to hold a voltage.

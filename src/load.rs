@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use crate::model::{Kind, Note};
 use crate::network::without_supply;
 use crate::network::{Bus, Line, RegulatingMachine, TapChanger, Transformer};
 use crate::powerflow::outerloop::AreaDefinition;
@@ -93,7 +94,7 @@ pub struct Network {
     /// Per branch: the file's own identifier, as [`bus_ids`](Self::bus_ids) is
     /// per bus.
     pub branch_ids: Vec<String>,
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
     pub s_base_va: f64,
     /// The regulating machines the document declared, where it declares any.
     pub machines: Vec<RegulatingMachine>,
@@ -355,21 +356,27 @@ pub fn load(path: &str) -> Result<Network, String> {
         .partition(|enabled| *enabled);
     let mut notes = Vec::new();
     if !enabled.is_empty() || !disabled.is_empty() {
-        notes.push(format!(
-            "tap controls: {} read, {} disabled",
-            enabled.len(),
-            disabled.len()
+        notes.push(Note::about(
+            Kind::Counted,
+            format!(
+                "tap controls: {} read, {} disabled",
+                enabled.len(),
+                disabled.len()
+            ),
         ));
     }
     if !model.areas.is_empty() {
-        notes.push(format!(
-            "{} control area(s), {} node(s) in none{}",
-            model.areas.len(),
-            model.nodes.iter().filter(|(_, n)| n.area.is_none()).count(),
-            match unstated {
-                true => "; no agreed export is stated, which is taken as 0 MW",
-                false => "",
-            }
+        notes.push(Note::about(
+            Kind::Counted,
+            format!(
+                "{} control area(s), {} node(s) in none{}",
+                model.areas.len(),
+                model.nodes.iter().filter(|(_, n)| n.area.is_none()).count(),
+                match unstated {
+                    true => "; no agreed export is stated, which is taken as 0 MW",
+                    false => "",
+                }
+            ),
         ));
     }
     network.notes.splice(0..0, notes);
@@ -402,17 +409,26 @@ pub(crate) fn hold_reference(model: &mut crate::model::Model, node: &str) {
             if !holds {
                 let g = model.generators.get_mut(id).expect("found above");
                 g.voltage = Some(kv);
-                model.notes.push(format!(
-                    "generator \"{id}\" is at the angle reference and holds no voltage: it is given \
-                     {kv} kV"
+                model.notes.push(Note::on(
+                    Kind::ReferenceVoltage,
+                    id.clone(),
+                    format!(
+                        "generator \"{id}\" is at the angle reference and holds no voltage: it is \
+                         given {kv} kV"
+                    ),
                 ));
             }
         }
         None => {
             (model.external_grids)
                 .insert(format!("{node} reference"), ExternalGrid::ideal(node, kv));
-            model.notes.push(format!(
-                "there is no generator at the angle reference: an external grid holds {kv} kV there"
+            model.notes.push(Note::on(
+                Kind::ReferenceVoltage,
+                node.to_string(),
+                format!(
+                    "there is no generator at the angle reference: an external grid holds {kv} kV \
+                     there"
+                ),
             ));
         }
     }
@@ -473,7 +489,10 @@ fn cgmes(
         let (file, fit) = crate::cgmes::gridox::fit(&measurements(path)?, &ds);
         if fit.same_model == Some(false) {
             let path = path.display();
-            (model.notes).push(format!("{path} was made for another model than this one"));
+            (model.notes).push(Note::about(
+                Kind::OtherModel,
+                format!("{path} was made for another model than this one"),
+            ));
         }
         crate::cgmes::measurements::add_measurements(&mut model, &ds, &file.measurements)
             .map_err(|e| format!("{}: {e}", path.display()))?;

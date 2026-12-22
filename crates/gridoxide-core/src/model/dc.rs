@@ -14,7 +14,7 @@
 
 use gridoxide_sparse::sparse::solve_dense;
 
-use super::{Converter, ConverterControl, ConverterFlow, Model, ModelError, Table};
+use super::{Converter, ConverterControl, ConverterFlow, Kind, Model, ModelError, Note, Table};
 use crate::network::topology::UnionFind;
 
 /// A converter's state.
@@ -45,7 +45,7 @@ pub struct DcGrid {
     pub converters: Vec<Option<DcPoint>>,
     /// Which converters the DC lines join: the same number for those of one DC grid.
     pub links: Vec<usize>,
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
 }
 
 /// A converter in service, with its DC nodes by place, the current in kA.
@@ -325,9 +325,13 @@ impl DcGrid {
             let [plus, minus] = unit.nodes;
             let kv = x[plus] - x[minus];
             if pieces.find(plus) != pieces.find(minus) || kv.abs() < 1e-6 {
-                notes.push(format!(
-                    "converter \"{}\" does not run: none holds the voltage on its DC side",
-                    unit.id
+                notes.push(Note::on(
+                    Kind::ConverterIdle,
+                    unit.id.to_string(),
+                    format!(
+                        "converter \"{}\" does not run: none holds the voltage on its DC side",
+                        unit.id
+                    ),
                 ));
                 continue;
             }
