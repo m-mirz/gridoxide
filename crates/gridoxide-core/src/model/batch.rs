@@ -167,8 +167,7 @@ impl Model {
                 let network = &prepared.network;
                 let mut reuse = std::mem::take(&mut *lock(&self.kept.reuse));
                 let (ybus, solver) = reuse.prepare(network, options.backend);
-                let found = network.solve_on(
-                    self,
+                let found = network.run(
                     ybus,
                     solver,
                     PowerFlowOptions {
@@ -179,11 +178,10 @@ impl Model {
                     },
                 );
                 *lock(&self.kept.reuse) = reuse;
-                let found = found?;
-                if !found.flow.converged {
+                if !found.converged() {
                     return Err(ModelError::Invalid(format!(
                         "the power flow to start from does not converge in {} iterations",
-                        found.flow.iterations
+                        found.iterations()
                     )));
                 }
                 let mut buses = prepared.buses.clone();

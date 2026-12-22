@@ -182,6 +182,19 @@ pub struct PowerFlowReport {
     pub outer: Option<OuterLoopOutcome>,
 }
 
+impl PowerFlowReport {
+    /// Whether the solve met its tolerance.
+    pub fn converged(&self) -> bool {
+        self.stats.status == solver::SolveStatus::Converged
+    }
+
+    /// Newton's iterations, of all passes where outer loops made several.
+    pub fn iterations(&self) -> usize {
+        (self.outer.as_ref().and_then(|o| o.report.as_ref()))
+            .map_or(self.stats.iterations(), |r| r.newton_iterations)
+    }
+}
+
 /// What connects the buses of a network, with the controls that may act on it. The buses come apart
 /// from it, as a solve changes them.
 ///

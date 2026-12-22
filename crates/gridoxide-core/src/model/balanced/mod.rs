@@ -155,7 +155,7 @@ impl BalancedNetwork {
     /// With it come the flat indices of the branches that are open in `model`, at one end or at
     /// both. A solve has to take them out.
     pub fn operable(model: &Model) -> Result<(Self, Vec<usize>), ModelError> {
-        fn close<T, const N: usize>(table: &mut Table<T>, ends: fn(&mut T) -> &mut Ends<N>) {
+        fn close<T: Clone, const N: usize>(table: &mut Table<T>, ends: fn(&mut T) -> &mut Ends<N>) {
             for id in table.ids().to_vec() {
                 *ends(table.get_mut(&id).expect("its own id")) = Ends::default();
             }

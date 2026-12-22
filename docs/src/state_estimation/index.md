@@ -177,13 +177,6 @@ print(m.observability().undetermined)
 ```
 
 What the loads and generators are scheduled to have is a start and not an input.
-
-The model keeps the estimator's network, its start and its symbolic factorization, so an estimate of
-new readings from the same meters costs little more than its iterations: on case2869pegase 0.20 s
-where the first takes 0.39 s. Another set of meters needs a new factorization, and a change to the
-grid everything. `suspects=0` leaves out the normalized residuals, and with them a further
-factorization of the gain matrix.
-
 `three_phase=True` estimates the phases. `state_estimation_batch` estimates many sets of readings
 on one grid, sharing the factorization.
 

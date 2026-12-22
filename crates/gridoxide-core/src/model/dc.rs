@@ -416,7 +416,7 @@ impl DcGrid {
     }
 
     /// What each converter in service does, its AC power as `by_phase` divides the total.
-    pub(super) fn flows<T>(
+    pub(super) fn flows<T: Clone>(
         &self,
         model: &Model,
         by_phase: impl Fn(f64) -> T,

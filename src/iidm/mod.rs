@@ -726,7 +726,7 @@ impl Collected {
 // The model
 // ---------------------------------------------------------------------------
 
-fn add<T>(table: &mut Table<T>, id: &str, item: T) -> Result<(), IidmError> {
+fn add<T: Clone>(table: &mut Table<T>, id: &str, item: T) -> Result<(), IidmError> {
     match table.insert(id, item) {
         None => Ok(()),
         Some(_) => Err(IidmError::Twice { id: id.to_string() }),

@@ -18,9 +18,10 @@ fn next_revision() -> u64 {
 /// model is kept until its tables' revisions say otherwise.
 #[derive(Clone, Debug)]
 pub struct Table<T> {
-    /// Shared with a copy, and with a result that has a value for each, until either changes.
+    /// These are shared with a copy until either changes, and the ids also with a result that has a
+    /// value for each.
     ids: Arc<Vec<String>>,
-    items: Vec<T>,
+    items: Arc<Vec<T>>,
     index: Arc<HashMap<String, usize>>,
     revision: u64,
 }
@@ -29,14 +30,14 @@ impl<T> Default for Table<T> {
     fn default() -> Self {
         Self {
             ids: Arc::default(),
-            items: Vec::new(),
+            items: Arc::default(),
             index: Arc::default(),
             revision: 0,
         }
     }
 }
 
-impl<T> Table<T> {
+impl<T: Clone> Table<T> {
     /// What `of` gives for each element of `like`, by the same ids and in the same order, without
     /// those it gives nothing for.
     pub(super) fn per<E>(like: &Table<E>, of: impl FnMut((usize, &E)) -> Option<T>) -> Self {
@@ -44,7 +45,7 @@ impl<T> Table<T> {
         if items.iter().all(Option::is_some) {
             return Self {
                 ids: like.ids.clone(),
-                items: items.into_iter().flatten().collect(),
+                items: Arc::new(items.into_iter().flatten().collect()),
                 index: like.index.clone(),
                 revision: next_revision(),
             };
@@ -63,11 +64,14 @@ impl<T> Table<T> {
         self.revision = next_revision();
         let id = id.into();
         if let Some(&at) = self.index.get(&id) {
-            return Some(std::mem::replace(&mut self.items[at], item));
+            return Some(std::mem::replace(
+                &mut Arc::make_mut(&mut self.items)[at],
+                item,
+            ));
         }
         Arc::make_mut(&mut self.index).insert(id.clone(), self.items.len());
         Arc::make_mut(&mut self.ids).push(id);
-        self.items.push(item);
+        Arc::make_mut(&mut self.items).push(item);
         None
     }
 
@@ -80,17 +84,19 @@ impl<T> Table<T> {
         for i in index.values_mut().filter(|i| **i > at) {
             *i -= 1;
         }
-        Some(self.items.remove(at))
-    }
-
-    pub fn get(&self, id: &str) -> Option<&T> {
-        self.index.get(id).map(|&at| &self.items[at])
+        Some(Arc::make_mut(&mut self.items).remove(at))
     }
 
     pub fn get_mut(&mut self, id: &str) -> Option<&mut T> {
         let &at = self.index.get(id)?;
         self.revision = next_revision();
-        Some(&mut self.items[at])
+        Some(&mut Arc::make_mut(&mut self.items)[at])
+    }
+}
+
+impl<T> Table<T> {
+    pub fn get(&self, id: &str) -> Option<&T> {
+        self.index.get(id).map(|&at| &self.items[at])
     }
 
     /// Where the element is in the table's order.
@@ -103,11 +109,16 @@ impl<T> Table<T> {
     }
 
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &T)> {
-        self.ids.iter().map(String::as_str).zip(&self.items)
+        self.ids.iter().map(String::as_str).zip(self.items.iter())
     }
 
     pub fn ids(&self) -> &[String] {
         &self.ids
+    }
+
+    /// [`ids`](Self::ids), which stay as they are when the table changes.
+    pub(super) fn shared_ids(&self) -> Arc<Vec<String>> {
+        self.ids.clone()
     }
 
     pub fn len(&self) -> usize {

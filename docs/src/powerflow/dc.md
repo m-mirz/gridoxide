@@ -105,12 +105,10 @@ Steps 1 to 4 depend only on the topology and the reference buses, step 5 on the 
 case9241pegase a solve against a kept `DcSolver` takes 0.32 ms where building everything again took
 10 ms, nearly all of it COLAMD ordering and LU factorization.
 
-`Model::dc_power_flow` (`Model.dc_power_flow()` in Python) solves a model and keeps the
+`Model::dc_power_flow` (`Model.dc_power_flow()` in Python) solves a model once and keeps the
 factorization of the sensitivity factors below with its result, by the model's ids: each factor and
 each outage after it is one solve against that. The result is of the model as it was; a change
-needs a new one. The model keeps both factorizations too, so the next power flow factorizes only
-where a branch or a reference changed, not for other loads, outputs or shunts: on case9241pegase it
-takes 1.1 ms where the first takes 67 ms.
+needs a new one.
 
 Two details of gridoxide's own data model needed explicit handling.
 

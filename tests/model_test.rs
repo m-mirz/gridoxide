@@ -326,6 +326,55 @@ fn what_is_kept_of_the_last_dc_power_flow_does_not_show() {
     assert!(!dc.nodes().contains(&"bus 117".to_string()));
 }
 
+/// A result that is read after the model changed is that of the model it was solved for.
+#[test]
+fn a_lazy_power_flow_is_of_the_model_as_it_was() {
+    let mut model = matpower::to_model(&case("matpower/case118.m")).unwrap();
+    model.lines.get_mut("branch 3").unwrap().in_service = false.into();
+    let limits = PowerFlowOptions {
+        enforce_q_limits: true,
+        max_outer_iter: 30,
+        ..options()
+    };
+    for options in [options(), limits] {
+        let mut model = model.clone();
+        let expected = model.power_flow(options.clone()).unwrap();
+        let lazy = model.power_flow_lazy(options).unwrap();
+        assert!(lazy.converged);
+        assert_eq!(lazy.iterations, expected.iterations);
+        model
+            .nodes
+            .insert("new", model.nodes.get("bus 1").unwrap().clone());
+        model.lines.remove("branch 4");
+        model.lines.get_mut("branch 7").unwrap().x *= 3.0;
+        model.generators.remove("gen 5");
+        model.generators.get_mut("gen 6").unwrap().p = 1.0.into();
+        model.loads.get_mut("load 59").unwrap().p = 1.0.into();
+        model.base_mva = 50.0;
+        assert_eq!(lazy.voltages().ids(), expected.voltages.ids());
+        assert!(lazy.unsupplied().is_empty());
+        // Debug prints every value to the bit.
+        let all = |flow: &PowerFlow<f64>| {
+            let tables = [&flow.lines, &flow.transformers].map(|t| t.iter().collect::<Vec<_>>());
+            let generators: Vec<_> = flow.generators.iter().collect();
+            let voltages: Vec<_> = flow.voltages.iter().collect();
+            let rest = (&flow.islands, &flow.q_limited, &flow.notes);
+            format!("{tables:?} {generators:?} {voltages:?} {rest:?}")
+        };
+        let last = model.power_flow(PowerFlowOptions::default()).unwrap();
+        assert_ne!(all(&last), all(&expected));
+        assert!(difference(lazy.flow().unwrap(), &expected) < 1e-9);
+        let [a, b] = [lazy.flow().unwrap(), &expected].map(|f| (f.lines.len(), f.generators.len()));
+        assert_eq!(a, b);
+        assert!(lazy.flow().unwrap().lines.contains("branch 4"));
+        let of = |f: &PowerFlow<f64>, id: &str| f.lines.get(id).unwrap()[0].p;
+        assert!((of(lazy.flow().unwrap(), "branch 7") - of(&expected, "branch 7")).abs() < 1e-6);
+        assert!((of(&last, "branch 7") - of(&expected, "branch 7")).abs() > 1e-2);
+        let of = |f: &PowerFlow<f64>, id: &str| f.generators.get(id).unwrap().q;
+        assert!((of(lazy.flow().unwrap(), "gen 5") - of(&expected, "gen 5")).abs() < 1e-6);
+    }
+}
+
 #[test]
 fn a_transformer_opened_after_a_power_flow_cuts_off_what_is_behind_it() {
     let mut model = small();

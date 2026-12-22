@@ -21,8 +21,9 @@ use super::dc_power_flow::{PyDcPowerFlow, Workers};
 use super::estimation::{self, PyObservability, PyStateEstimation};
 use super::security::{self, PySecurityAnalysis};
 use crate::model::{
-    ConverterFlow, Fault, Flow, IecNetwork, Model, ModelError, PowerFlow, ShortCircuit,
-    ShortCircuitMethod, ShortCircuitOptions, StateEstimation, Table, TapResult, Voltage,
+    ConverterFlow, Fault, Flow, IecNetwork, LazyEstimation, LazyPowerFlow, Model, ModelError, Node,
+    PerPhase, PowerFlow, ShortCircuit, ShortCircuitMethod, ShortCircuitOptions, StateEstimation,
+    Table, TapResult, Voltage,
 };
 use crate::model::{ImbalanceSharing, Island, RemoteVoltage};
 use crate::powerflow::PowerFlowOptions;
@@ -686,8 +687,11 @@ impl PyModel {
                      and max_iter are for a balanced power flow",
                 ));
             }
-            let result = py.detach(|| lock(&self.model).power_flow_3ph());
-            return PyPowerFlow::new(py, &self.model, result.map_err(analysis_error)?);
+            let result = py.detach(|| {
+                let model = lock(&self.model);
+                (model.power_flow_3ph()).map(|flow| OfPhases(model.nodes.clone(), flow))
+            });
+            return PyPowerFlow::new(result.map_err(analysis_error)?);
         }
         let method = match method {
             "newton_raphson" => PowerFlowMethod::NewtonRaphson,
@@ -736,8 +740,8 @@ impl PyModel {
         }
         options.tol = tol.unwrap_or(options.tol);
         options.max_iter = max_iter.unwrap_or(options.max_iter);
-        let result = py.detach(|| lock(&self.model).power_flow(options));
-        PyPowerFlow::new(py, &self.model, result.map_err(analysis_error)?)
+        let result = py.detach(|| lock(&self.model).power_flow_lazy(options));
+        PyPowerFlow::new(result.map_err(analysis_error)?)
     }
 
     /// Solves the power flow with each change of `scenarios`, in parallel: Newton's method alone,
@@ -1083,10 +1087,10 @@ impl PyModel {
         options.suspects = suspects;
         options.partial = partial;
         if three_phase {
-            let r = py.detach(|| lock(&self.model).state_estimation_3ph(&options));
+            let r = py.detach(|| lock(&self.model).state_estimation_lazy::<[f64; 3]>(&options));
             return PyStateEstimation::converged(r);
         }
-        let r = py.detach(|| lock(&self.model).state_estimation(&options));
+        let r = py.detach(|| lock(&self.model).state_estimation_lazy::<f64>(&options));
         PyStateEstimation::converged(r)
     }
 
@@ -1109,11 +1113,12 @@ impl PyModel {
         backend: &str,
         threads: usize,
     ) -> PyResult<Vec<PyStateEstimation>> {
-        fn all<T: Phased>(
+        fn all<T: Phased + PerPhase>(
             results: Result<Vec<StateEstimation<T>>, ModelError>,
         ) -> PyResult<Vec<PyStateEstimation>> {
             let results = results.map_err(analysis_error)?;
-            Ok(results.into_iter().map(PyStateEstimation::new).collect())
+            let lazy = results.into_iter().map(LazyEstimation::from);
+            Ok(lazy.map(PyStateEstimation::new).collect())
         }
         let options = estimation::options(method, zero_injection, tol, max_iter, backend)?;
         // A copy, as reading the scenarios runs Python, which may use the model.
@@ -1454,7 +1459,7 @@ pub struct PyPowerFlow {
     /// Node id to voltage angle, degrees.
     angle: Made<PyDict>,
     /// Nodes in service without a connection to a source: they have no voltage.
-    unsupplied: Vec<String>,
+    unsupplied: Made<PyList>,
     /// Id to `((p, q), (p, q))`: MW and MVAr into it at `from` and at `to`.
     lines: Made<PyDict>,
     transformers: Made<PyDict>,
@@ -1477,65 +1482,125 @@ pub struct PyPowerFlow {
     /// `position` and the one `before`, and the `outcome`: `"in_deadband"`, `"at_limit"`,
     /// `"closest"` where no position comes closer, `"insensitive"` where it has no influence on
     /// what it is to hold, `"hunting"` or `"unfinished"`.
-    taps: Vec<Py<PyDict>>,
+    taps: Made<PyList>,
     /// A dict for each generator or converter that holds the voltage of another node: its
     /// `machine`, the `node` it holds, the `target` and what it `reached` there, kV, the
     /// `setpoint` it holds at its own node for it, kV, how often it `moves`, and the `outcome`:
     /// `"held"`, `"insensitive"` where it barely moves that voltage, `"unfinished"`, or
     /// `"at_reactive_limit"`.
-    remote: Vec<Py<PyDict>>,
+    remote: Made<PyList>,
     /// A dict for each part of the grid that nothing joins to the rest: its `status`,
     /// `"converged"`, `"no_reference"` where it has no source, or `"several_references"`; its
     /// `nodes` and the `references` among them; the `mismatch` the solution leaves, MW or MVAr;
     /// and what its generators were moved by together, `shared`, MW, where the imbalance was
     /// shared out.
-    islands: Vec<Py<PyDict>>,
+    islands: Made<PyList>,
     /// The nodes whose machines reached a reactive limit and stopped holding their voltage, in the
     /// order they did.
-    q_limited: Vec<String>,
+    q_limited: Made<PyList>,
     /// What was decided for the model where it left something open.
-    notes: Vec<PyNote>,
+    notes: Made<PyList>,
+}
+
+/// What a power flow found, worked out when it is read.
+trait Found: Send + Sync + 'static {
+    type Value: Phased;
+    /// Whether it converged, and in how many iterations.
+    fn ended(&self) -> (bool, usize);
+    fn voltages(&self) -> &Table<Voltage<Self::Value>>;
+    fn unsupplied(&self) -> Vec<String>;
+    fn flow(&self) -> Result<&PowerFlow<Self::Value>, ModelError>;
+}
+
+impl Found for LazyPowerFlow {
+    type Value = f64;
+
+    fn ended(&self) -> (bool, usize) {
+        (self.converged, self.iterations)
+    }
+
+    fn voltages(&self) -> &Table<Voltage<f64>> {
+        self.voltages()
+    }
+
+    fn unsupplied(&self) -> Vec<String> {
+        self.unsupplied()
+    }
+
+    fn flow(&self) -> Result<&PowerFlow<f64>, ModelError> {
+        self.flow()
+    }
+}
+
+/// The nodes a three-phase power flow was solved with, and all it found.
+struct OfPhases(Table<Node>, PowerFlow<[f64; 3]>);
+
+impl Found for OfPhases {
+    type Value = [f64; 3];
+
+    fn ended(&self) -> (bool, usize) {
+        (self.1.converged, self.1.iterations)
+    }
+
+    fn voltages(&self) -> &Table<Voltage<[f64; 3]>> {
+        &self.1.voltages
+    }
+
+    fn unsupplied(&self) -> Vec<String> {
+        crate::model::unsupplied(&self.0, &self.1.voltages)
+    }
+
+    fn flow(&self) -> Result<&PowerFlow<[f64; 3]>, ModelError> {
+        Ok(&self.1)
+    }
+}
+
+/// A list of what `item` makes of each.
+fn list<T>(
+    py: Python<'_>,
+    of: &[T],
+    item: impl Fn(Python<'_>, &T) -> PyResult<Py<PyDict>>,
+) -> PyResult<Py<PyList>> {
+    let items: Vec<_> = of.iter().map(|i| item(py, i)).collect::<PyResult<_>>()?;
+    Ok(PyList::new(py, items)?.unbind())
 }
 
 impl PyPowerFlow {
-    fn new<T: Phased>(py: Python<'_>, model: &Shared, r: PowerFlow<T>) -> PyResult<Self> {
-        if !r.converged {
+    fn new<F: Found>(found: F) -> PyResult<Self> {
+        let (converged, iterations) = found.ended();
+        if !converged {
             return Err(PyRuntimeError::new_err(format!(
-                "the power flow did not converge in {} iterations",
-                r.iterations
+                "the power flow did not converge in {iterations} iterations"
             )));
         }
-        let unsupplied = lock(model)
-            .nodes
-            .iter()
-            .filter(|(id, node)| node.in_service && !r.voltages.contains(id))
-            .map(|(id, _)| id.to_string())
-            .collect();
-        let r = Arc::new(r);
+        let r = Arc::new(found);
+        /// `make` of the whole result.
+        fn of<F: Found, T>(
+            r: &Arc<F>,
+            make: impl Fn(Python<'_>, &PowerFlow<F::Value>) -> PyResult<Py<T>> + Send + Sync + 'static,
+        ) -> Made<T> {
+            Made::of(r, move |py, r| make(py, r.flow().map_err(analysis_error)?))
+        }
         Ok(Self {
-            iterations: r.iterations,
-            v_pu: Made::of(&r, |py, r| voltage(py, &r.voltages, |v| v.pu)),
-            v_kv: Made::of(&r, |py, r| voltage(py, &r.voltages, |v| v.kv)),
-            angle: Made::of(&r, |py, r| voltage(py, &r.voltages, |v| v.angle)),
-            unsupplied,
-            lines: Made::of(&r, |py, r| flows(py, &r.lines)),
-            transformers: Made::of(&r, |py, r| flows(py, &r.transformers)),
-            transformers3: Made::of(&r, |py, r| flows(py, &r.transformers3)),
-            generators: Made::of(&r, |py, r| by_id(py, &r.generators, flow)),
-            external_grids: Made::of(&r, |py, r| by_id(py, &r.external_grids, flow)),
-            converters: Made::of(&r, |py, r| by_id(py, &r.converters, converter)),
-            dc_voltages: Made::of(&r, |py, r| by_id(py, &r.dc_voltages, |py, v| v.to_py(py))),
-            dc_lines: Made::of(&r, |py, r| by_id(py, &r.dc_lines, |py, v| v.to_py(py))),
-            areas: Made::of(&r, |py, r| by_id(py, &r.areas, |py, v| v.to_py(py))),
-            taps: r.taps.iter().map(|t| tap(py, t)).collect::<PyResult<_>>()?,
-            remote: (r.remote.iter())
-                .map(|r| remote(py, r))
-                .collect::<PyResult<_>>()?,
-            islands: (r.islands.iter())
-                .map(|i| island(py, i))
-                .collect::<PyResult<_>>()?,
-            q_limited: r.q_limited.clone(),
-            notes: notes(&r.notes),
+            iterations,
+            v_pu: Made::of(&r, |py, r| voltage(py, r.voltages(), |v| v.pu)),
+            v_kv: Made::of(&r, |py, r| voltage(py, r.voltages(), |v| v.kv)),
+            angle: Made::of(&r, |py, r| voltage(py, r.voltages(), |v| v.angle)),
+            unsupplied: Made::of(&r, |py, r| Ok(PyList::new(py, r.unsupplied())?.unbind())),
+            lines: of(&r, |py, r| flows(py, &r.lines)),
+            transformers: of(&r, |py, r| flows(py, &r.transformers)),
+            transformers3: of(&r, |py, r| flows(py, &r.transformers3)),
+            generators: of(&r, |py, r| by_id(py, &r.generators, flow)),
+            external_grids: of(&r, |py, r| by_id(py, &r.external_grids, flow)),
+            converters: of(&r, |py, r| by_id(py, &r.converters, converter)),
+            dc_voltages: of(&r, |py, r| by_id(py, &r.dc_voltages, |py, v| v.to_py(py))),
+            dc_lines: of(&r, |py, r| by_id(py, &r.dc_lines, |py, v| v.to_py(py))),
+            areas: of(&r, |py, r| by_id(py, &r.areas, |py, v| v.to_py(py))),
+            taps: of(&r, |py, r| list(py, &r.taps, tap)),
+            remote: of(&r, |py, r| list(py, &r.remote, remote)),
+            islands: of(&r, |py, r| list(py, &r.islands, island)),
+            q_limited: of(&r, |py, r| Ok(PyList::new(py, &r.q_limited)?.unbind())),
+            notes: of(&r, |py, r| Ok(PyList::new(py, notes(&r.notes))?.unbind())),
         })
     }
 }

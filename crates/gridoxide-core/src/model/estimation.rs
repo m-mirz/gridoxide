@@ -10,8 +10,8 @@ use std::sync::Arc;
 use num_complex::Complex;
 
 use super::{
-    BalancedNetwork, Flow, MeasuredAt, Measurement, Model, ModelError, Note, Reading, Revision,
-    Table, Topology, UnbalancedNetwork, Voltage, lock,
+    BalancedNetwork, Flow, LazyEstimation, MeasuredAt, Measurement, Model, ModelError, Note,
+    Reading, Revision, Table, Topology, UnbalancedNetwork, Voltage, lock,
 };
 use crate::network::Bus;
 use crate::network::branch_flow::{Terminal, bus_voltages};
@@ -137,7 +137,7 @@ pub struct StateEstimation<T> {
 }
 
 /// One value, or one per phase.
-pub trait PerPhase: Copy {
+pub trait PerPhase: Copy + Send + Sync + 'static {
     const PHASES: usize;
     fn each(of: impl Fn(usize) -> f64) -> Self;
 }
@@ -182,6 +182,12 @@ pub struct EstimationNetwork {
 
 /// What a model keeps of its last state estimation.
 pub(super) type KeptEstimation = Option<Prepared>;
+
+/// How an estimate ended (its status, iterations and objective), and what works out the rest.
+type Unread<T> = (
+    (SeStatus, usize, f64),
+    Box<dyn FnOnce() -> StateEstimation<T> + Send>,
+);
 
 /// What each row of the estimator measures, and where.
 type Measured = Vec<(MeasurementKind, Target)>;
@@ -837,36 +843,57 @@ impl EstimationNetwork {
         mut self,
         model: &Model,
         options: &EstimationOptions,
-    ) -> Result<StateEstimation<T>, ModelError> {
+    ) -> Result<Unread<T>, ModelError> {
         let mut rows = self.rows(model)?;
         some(&rows)?;
         let mut buses = self.buses.clone();
         let mut known = self.network.energized.clone();
-        {
-            let part = observability::observable_part(
-                &rows.rows,
-                &buses,
-                &self.network,
-                &StateLayout::new(&buses, &rows.rows, &self.network),
-                &Constraints::new(&self.network),
-            );
-            for unknown in &part.undetermined {
-                known[unknown.bus] = false;
-            }
-            if !part.undetermined.is_empty() {
-                rows.keep(model, &part.kept);
-                some(&rows)?;
-                part.restrict(&mut self.network);
-            }
+        let part = observability::observable_part(
+            &rows.rows,
+            &buses,
+            &self.network,
+            &StateLayout::new(&buses, &rows.rows, &self.network),
+            &Constraints::new(&self.network),
+        );
+        for unknown in &part.undetermined {
+            known[unknown.bus] = false;
+        }
+        if !part.undetermined.is_empty() {
+            rows.keep(model, &part.kept);
+            some(&rows)?;
+            part.restrict(&mut self.network);
         }
         let report = estimate_from_starts(&rows.rows, &mut buses, &self.network, &options.solver);
-        Ok(self.assessed(model, &rows, &buses, &report, &known, options))
+        Ok(Arc::new(self).later(model, rows, buses, report, known, options))
+    }
+
+    /// [`assessed`](Self::assessed) when it is read, of the model as it is now.
+    fn later<T: PerPhase>(
+        self: Arc<Self>,
+        model: &Model,
+        rows: EstimationRows,
+        buses: Vec<Bus>,
+        report: SeReport,
+        known: Vec<bool>,
+        options: &EstimationOptions,
+    ) -> Unread<T> {
+        let ended = (report.status, report.iterations, report.objective);
+        let (measured, model, options) = (
+            model.measurements.shared_ids(),
+            model.for_results(),
+            *options,
+        );
+        let read =
+            move || self.assessed(&model, &measured, &rows, &buses, &report, &known, &options);
+        (ended, Box::new(read))
     }
 
     /// [`result`](Self::result), with how well the measurements fit it.
+    #[allow(clippy::too_many_arguments)]
     fn assessed<T: PerPhase>(
         &self,
         model: &Model,
+        measured: &[String],
         rows: &EstimationRows,
         buses: &[Bus],
         report: &SeReport,
@@ -874,7 +901,7 @@ impl EstimationNetwork {
         options: &EstimationOptions,
     ) -> StateEstimation<T> {
         let network = &self.network;
-        let mut result = self.result(model, rows, buses, report, known);
+        let mut result = self.result(model, measured, rows, buses, report, known);
         if report.status == SeStatus::Converged {
             let bad = bad_data::analyze(
                 &rows.rows,
@@ -941,6 +968,7 @@ impl EstimationNetwork {
     fn result<T: PerPhase>(
         &self,
         model: &Model,
+        measured: &[String],
         rows: &EstimationRows,
         buses: &[Bus],
         report: &SeReport,
@@ -1039,9 +1067,8 @@ impl EstimationNetwork {
                     }
                     _ => base,
                 };
-                let ids = model.measurements.ids();
                 Residual {
-                    measurements: of.iter().map(|&k| ids[k].clone()).collect(),
+                    measurements: of.iter().map(|&k| measured[k].clone()).collect(),
                     kind: row.kind,
                     phase: (n == 3).then_some(at % 3),
                     value: row.value * unit,
@@ -1088,7 +1115,7 @@ impl EstimationRows {
 }
 
 /// What flows in at each element's ends, of those where all of it is known.
-fn known_flows<E, T, const N: usize>(
+fn known_flows<E, T: Clone, const N: usize>(
     table: &Table<E>,
     ends: &[[End; N]],
     flow: impl Fn(End) -> Option<Flow<T>>,
@@ -1127,7 +1154,8 @@ impl Model {
         &self,
         options: &EstimationOptions,
     ) -> Result<StateEstimation<f64>, ModelError> {
-        self.estimate(options)
+        let (_, state) = self.estimate(options)?;
+        Ok(state())
     }
 
     /// As [`state_estimation`](Self::state_estimation), of phases a, b and c. A reading of the phases
@@ -1137,15 +1165,23 @@ impl Model {
         &self,
         options: &EstimationOptions,
     ) -> Result<StateEstimation<[f64; 3]>, ModelError> {
-        self.estimate(options)
+        let (_, state) = self.estimate(options)?;
+        Ok(state())
+    }
+
+    /// The estimate, of `f64` for a balanced grid or `[f64; 3]` for its phases, with the result
+    /// worked out when it is read.
+    pub fn state_estimation_lazy<T: PerPhase>(
+        &self,
+        options: &EstimationOptions,
+    ) -> Result<LazyEstimation<T>, ModelError> {
+        let (ended, state) = self.estimate(options)?;
+        Ok(LazyEstimation::new(ended, state))
     }
 
     /// The network, its start and the estimator stay with the model for the next estimate: new
     /// readings of the same meters change none of them.
-    fn estimate<T: PerPhase>(
-        &self,
-        options: &EstimationOptions,
-    ) -> Result<StateEstimation<T>, ModelError> {
+    fn estimate<T: PerPhase>(&self, options: &EstimationOptions) -> Result<Unread<T>, ModelError> {
         if options.partial {
             let network = match T::PHASES {
                 1 => EstimationNetwork::balanced(self, options.zero_injection)?,
@@ -1160,8 +1196,8 @@ impl Model {
             some(&rows)?;
             let mut buses = network.buses.clone();
             let report = kept.estimate(&rows.rows, &mut buses, options.solver);
-            let known = &network.network.energized;
-            Ok(network.assessed(self, &rows, &buses, &report, known, options))
+            let known = network.network.energized.clone();
+            Ok((network.clone()).later(self, rows, buses, report, known, options))
         });
         *lock(&self.kept.estimation) = Some(kept);
         solved
@@ -1253,9 +1289,15 @@ impl Model {
                 .collect();
             let own = rows.rows.iter().map(|row| of_all[&(row.kind, row.target)]);
             one.report.residuals = own.collect();
-            model.measurements = measurements;
             let known = &network.network.energized;
-            results.push(network.result(&model, &rows, &one.buses, &one.report, known));
+            results.push(network.result(
+                &model,
+                measurements.ids(),
+                &rows,
+                &one.buses,
+                &one.report,
+                known,
+            ));
         }
         Ok(results)
     }
