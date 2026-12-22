@@ -39,11 +39,11 @@ fn outcome(outcome: Outcome) -> &'static str {
 /// grew past bounds.
 ///
 /// The session keeps cuDSS's analysis and the device's buffers for `capacity` scenarios, so every
-/// solve after the first costs no analysis; more scenarios than that are solved in chunks of it.
+/// solve after the first costs no analysis; more scenarios than that take turns in its slots.
 /// Every scenario stops at its own convergence. `reuse_below` (for example 0.1) keeps a scenario
 /// on its last factors while its mismatch falls more than that factor per step: fewer
 /// factorizations, and an end point anywhere within the tolerance rather than the CPU's.
-/// `cpu_handoff` finishes the last few active scenarios of each chunk on the CPU. Both are off by
+/// `cpu_handoff` finishes the last few active scenarios of a call on the CPU. Both are off by
 /// default.
 #[pyclass(unsendable, module = "gridoxide")]
 pub(super) struct GpuBatchSolver {
@@ -130,7 +130,7 @@ impl GpuBatchSolver {
         })
     }
 
-    /// Scenarios per chunk.
+    /// Scenarios at a time.
     #[getter]
     fn capacity(&self) -> usize {
         self.session.capacity()

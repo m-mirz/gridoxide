@@ -988,8 +988,9 @@ same steps, solve in ms:
 | case9241pegase, 1024 | 925 | 772 |
 | case9241pegase, 10000 | 7911 | 6437 |
 
-A chunk of fewer than 32 scenarios, a scenario that sets a voltage, N-1 and
-factor reuse keep the batch's own first step.
+A sweep of fewer than 32 scenarios or on fewer than 32 slots, a sweep with a
+scenario that sets a voltage, N-1 and factor reuse keep the batch's own first
+step.
 
 `BatchOptions::chord_steps` takes further steps on those factors, each a column
 of the same solve, then Newton's: a chord method, linear where Newton is

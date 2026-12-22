@@ -72,7 +72,8 @@ pub struct BatchOptions {
     /// against its last factors. `None` refactors every active scenario
     /// every step, as Newton-Raphson does.
     pub reuse_below: Option<f64>,
-    /// Once this few scenarios remain active, finish them on the CPU.
+    /// Once this few scenarios remain active, and none is waiting for a slot,
+    /// finish them on the CPU.
     pub cpu_handoff: Option<usize>,
     /// On the GPU, where a sweep shares its first step: up to this many more
     /// steps on that step's factors, a chord method, before Newton's. They
@@ -328,9 +329,9 @@ pub(crate) fn contingencies(
     let ybus = intact_ybus(n, lines, transformers, shunts);
     let intact_components = structural_component_count(n, lines, transformers, &[]);
     // A single outage splits the network exactly when its branch is a
-    // bridge: one search for them all, where counting the network's
-    // components for every outage was 0.67 ms an outage on case9241pegase,
-    // 9.6 s of its full N-1's 22. Outages of several branches still count.
+    // bridge, and one search finds them all. Counting the network's
+    // components takes 0.67 ms an outage on case9241pegase, so only outages
+    // of several branches, which bridges do not decide, are counted.
     let bridge = bridges(n, lines, transformers);
     let splits = |sc: &Scenario| match sc.branch_outages.as_slice() {
         [] => false,
@@ -855,8 +856,7 @@ mod bridge_tests {
         }
     }
 
-    /// Against a count of the network's parts with each branch out, the test
-    /// the bridges replace.
+    /// Against a count of the network's parts with each branch out.
     fn check(n: usize, lines: &[Line]) {
         let got = bridges(n, lines, &[]);
         let intact = structural_component_count(n, lines, &[], &[]);

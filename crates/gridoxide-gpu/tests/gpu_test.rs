@@ -109,7 +109,8 @@ fn assert_same_steps(gpu: &BatchReport, cpu: &BatchReport, rough: &[usize], what
     }
 }
 
-/// Sweeps in one chunk and in three (the last padded), adaptive and fixed.
+/// Sweeps in one chunk and through fewer slots than scenarios, adaptive and
+/// fixed.
 #[test]
 fn sweeps_match_the_cpu_loop() {
     for case in ["matpower/case1354pegase.m", "generated/mvlv1004.m"] {
@@ -158,7 +159,7 @@ fn a_shared_first_step_factorizes_once() {
     };
     let want = cpu(&base, &ybus, &scenarios, &opts).unwrap();
     let mut gpu = GpuBatchSolver::new(&base, &ybus, 32).unwrap();
-    // Through 32 slots, each refilled as its scenario ends: all 70 share it.
+    // In chunks of 32, 32 and 6: all 70 share it, the short last chunk too.
     let got = gpu.solve_sweep(&scenarios, &opts).unwrap();
     assert_same(&got, &want, &[], "first solve");
     assert_eq!(
@@ -259,7 +260,7 @@ fn fixed_steps_take_no_chord_steps() {
     );
 }
 
-/// A scenario that sets a voltage starts elsewhere, so its chunk's first step
+/// A scenario that sets a voltage starts elsewhere, so its sweep's first step
 /// is not shared; the session's factors would have been the wrong matrix.
 #[test]
 fn a_voltage_setpoint_keeps_the_first_step_apart() {

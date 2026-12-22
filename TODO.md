@@ -50,19 +50,11 @@ solves case9241_pegase and case30000_goc, which that does not.
 
 Every scenario accepted, which no other GPU tool manages. Sweeps lead
 gpusim2grid everywhere; case9241pegase's 10k takes 0.59 ms a scenario, 0.47 of
-it the solve. N-1 is the weak spot: 0.54-0.70x gridoxide's CPU on 200 outages.
-On `#n1-full`, 0.90-1.01x in grid-bench; since its outages' preparation
-finds the network's bridges once and builds the deltas in parallel (it was
-9.6 s of case9241pegase's 22), and slots refill as outages end: 10.65 s
-against the CPU's 21.1 on case9241pegase and 0.85 against 1.36 on
-case2869pegase, through the adapter outside its container.
+it the solve. N-1 is the weak spot on few outages: 0.54-0.70x gridoxide's CPU
+on 200. Every outage of case9241pegase takes 21.3 s against the CPU's 31.3,
+through the Python bindings on an A100 and 30 threads, 2026-12-22, with the
+outages that split the network, which the CPU solves, in both.
 
-- [x] **N-1's tail:** a slot whose outage ends takes the next one, where a
-  chunk ran at its slowest outage's pace (12 steps on case9241pegase against
-  a mean of 3.8), a masked step at 13-16% of a full one. case9241pegase's
-  every outage 11.4 s to 9.4 in `gpu_bench`, 13.0 to 10.65 through the
-  adapter. Sweeps on the shared first step keep their chunks: refilled, they
-  were 17-35% slower.
 - [ ] **N-1's voltages:** 1.6 s of case9241pegase's `#n1-full` is the copy to
   Python, 2.1 GB.
 - [ ] **Mixed precision:** factor in FP32, mismatch in FP64, if the oracle
@@ -101,6 +93,8 @@ Measured; not to be retried without a reason.
 
 - **The batch's cuDSS settings on the AC-OPF:** no gain, or 5-21% slower.
 - **Factor reuse in the batch:** 3-12% slower than none.
+- **Refilling slots in a sweep on the shared first step:** 17-35% slower than
+  chunks.
 - **cuDSS 0.8.0:** cheaper, but NaN in a uniform batch.
 - **DC sweeps on the GPU:** 3x slower than `DcBatchSolver` on 30 threads.
 - **The batch's host round trip and own kernels:** not the bottleneck.

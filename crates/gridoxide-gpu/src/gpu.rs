@@ -13,9 +13,10 @@
 //! A solver is a session for one network: the cuDSS analysis and the device
 //! buffers are made once for `capacity` scenarios and kept, so that solving
 //! another set of scenarios costs no analysis. A set larger than the
-//! capacity streams through its slots: a slot whose scenario ends takes the
-//! next one, so the batch stays full until the last scenarios; an empty slot
-//! is masked out of every kernel and every cuDSS call.
+//! capacity goes through its slots. A slot whose scenario ends takes the next
+//! one, so the batch stays full until the last scenarios. A sweep on the
+//! shared first step goes chunk by chunk instead, each ending before the next
+//! starts. An empty slot is masked out of every kernel and every cuDSS call.
 //!
 //! The options are [`BatchOptions`]'s, with the CPU loop's meaning:
 //! adaptive or fixed steps, factor reuse, and the CPU hand-off of the last
@@ -299,7 +300,7 @@ impl GpuBatchSolver {
         }
     }
 
-    /// Whether every scenario of a chunk has the session's Jacobian at the
+    /// Whether every one of `scenarios` has the session's Jacobian at the
     /// first step: `start`'s voltages on the intact network. `solve_single`
     /// starts elsewhere, and is below [`MIN_SHARED`].
     fn shares_first_step(scenarios: &[Scenario], deltas: &[Delta], opts: &BatchOptions) -> bool {
@@ -314,6 +315,7 @@ impl GpuBatchSolver {
     /// A step on the session's first-step factors, for the `active`
     /// scenarios: the solve into the update buffer, after the session's one
     /// factorization, which reads a first step's Jacobian.
+    ///
     /// The session's factorization is made, if it is not yet, from a slot of
     /// `fresh`: one still at the start, whose Jacobian is the shared one.
     fn shared_step(&mut self, active: &[bool], fresh: &[bool]) -> Result<(), BatchError> {
@@ -379,11 +381,12 @@ impl GpuBatchSolver {
         let mut slot: Vec<Option<usize>> = (0..batch).map(|k| (k < first).then_some(k)).collect();
         let mut next = first;
         let shared = Self::shares_first_step(scenarios, deltas, opts) && batch >= MIN_SHARED;
-        // A sweep on the shared first step moves through its steps nearly in
-        // step, and refilled slots would cost every step both solves (case9241
-        // pegase's 10k: 6.29 s against 4.65): there a chunk ends before the
-        // next starts. Elsewhere (N-1) slots refill: 11.4 s to 9.4 on
-        // case9241pegase's every outage.
+        // The scenarios of a sweep on the shared first step need nearly the
+        // same number of steps, and refilled slots would cost every step both
+        // solves (case9241pegase's 10k: 6.29 s refilled, 4.65 in chunks): there
+        // a chunk ends before the next starts. Elsewhere, as in N-1, the step
+        // counts are uneven and slots refill (case9241pegase's every outage:
+        // 9.4 s refilled, 11.4 in chunks).
         let refill = !shared;
         let mut on_shared = vec![shared; batch];
         let mut steps = vec![0usize; batch];
