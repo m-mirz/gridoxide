@@ -379,11 +379,16 @@ impl GpuDcSolver {
     ) -> PyResult<(Float64Buffer, Float64Buffer, Vec<bool>)> {
         let ids: Vec<&str> = branches.iter().map(String::as_str).collect();
         let places = self.dc.branch_places(&ids).map_err(analysis_error)?;
-        let out = (self.session.solve_contingencies(&self.buses, &places)).map_err(gpu_error)?;
-        let (angles, flows) = self.dc.by_outage(out.angles, out.flows);
+        let units = crate::gpu::Units {
+            angle: 1f64.to_degrees(),
+            flow: self.dc.base_mva(),
+        };
+        let out = (self.session)
+            .solve_contingencies_in(&self.buses, &places, units)
+            .map_err(gpu_error)?;
         Ok((
-            Float64Buffer::new(angles),
-            Float64Buffer::new(flows),
+            Float64Buffer::new(self.dc.nodes_of_outages(out.angles)),
+            Float64Buffer::new(out.flows),
             out.solved,
         ))
     }

@@ -503,6 +503,19 @@ impl GpuDcSolver {
         buses: &[Bus],
         outages: &[usize],
     ) -> Result<DcContingencies, BatchError> {
+        self.solve_contingencies_in(buses, outages, Units::default())
+    }
+
+    /// [`solve_contingencies`](Self::solve_contingencies) with its angles and
+    /// flows in `units`: converted while they are copied from the device's
+    /// buffers, as a pass of its own over all outages' takes about a fifth as
+    /// long as the solve.
+    pub fn solve_contingencies_in(
+        &mut self,
+        buses: &[Bus],
+        outages: &[usize],
+        units: Units,
+    ) -> Result<DcContingencies, BatchError> {
         if let Some(&branch) = outages.iter().find(|&&b| b >= self.n_br) {
             return Err(BatchError::BranchOutOfRange {
                 scenario: outages.iter().position(|&b| b == branch).unwrap(),
@@ -511,15 +524,16 @@ impl GpuDcSolver {
             });
         }
         self.upload_base(buses)?;
-        let (angles, flows, solved) = self.pipelined(outages.len(), true, |first, k, slot| {
-            let out_br: Vec<u32> = outages[first..first + k]
-                .iter()
-                .map(|&b| b as u32)
-                .collect();
-            // SAFETY: `out_br` holds `capacity` values, at least `k`.
-            unsafe { crate::cuda::copy_to_device(self.out_br.ptr, &out_br, self.stream.0)? };
-            self.run_chunk(k, slot)
-        })?;
+        let (angles, flows, solved) =
+            self.pipelined(outages.len(), true, units, |first, k, slot| {
+                let out_br: Vec<u32> = outages[first..first + k]
+                    .iter()
+                    .map(|&b| b as u32)
+                    .collect();
+                // SAFETY: `out_br` holds `capacity` values, at least `k`.
+                unsafe { crate::cuda::copy_to_device(self.out_br.ptr, &out_br, self.stream.0)? };
+                self.run_chunk(k, slot)
+            })?;
         Ok(DcContingencies::from_parts(
             self.n_bus, self.n_br, angles, flows, solved,
         ))
@@ -619,25 +633,30 @@ impl GpuDcSolver {
             self.injections = InjectionBuffers::new(most)?;
         }
 
-        let (angles, flows, _) = self.pipelined(scenarios.len(), false, |first, k, slot| {
-            let (a, b) = (inj.start[first], inj.start[first + k]);
-            let col: Vec<u32> = inj.col[a..b].iter().map(|&c| c - first as u32).collect();
-            // SAFETY: the buffers hold `most` values, at least `b - a`.
-            unsafe {
-                crate::cuda::copy_to_device(self.injections.col.ptr, &col, self.stream.0)?;
-                crate::cuda::copy_to_device(
-                    self.injections.row.ptr,
-                    &inj.row[a..b],
-                    self.stream.0,
-                )?;
-                crate::cuda::copy_to_device(
-                    self.injections.val.ptr,
-                    &inj.val[a..b],
-                    self.stream.0,
-                )?;
-            }
-            self.run_sweep_chunk(k, b - a, slot)
-        })?;
+        let (angles, flows, _) = self.pipelined(
+            scenarios.len(),
+            false,
+            Units::default(),
+            |first, k, slot| {
+                let (a, b) = (inj.start[first], inj.start[first + k]);
+                let col: Vec<u32> = inj.col[a..b].iter().map(|&c| c - first as u32).collect();
+                // SAFETY: the buffers hold `most` values, at least `b - a`.
+                unsafe {
+                    crate::cuda::copy_to_device(self.injections.col.ptr, &col, self.stream.0)?;
+                    crate::cuda::copy_to_device(
+                        self.injections.row.ptr,
+                        &inj.row[a..b],
+                        self.stream.0,
+                    )?;
+                    crate::cuda::copy_to_device(
+                        self.injections.val.ptr,
+                        &inj.val[a..b],
+                        self.stream.0,
+                    )?;
+                }
+                self.run_sweep_chunk(k, b - a, slot)
+            },
+        )?;
         Ok(DcSweep {
             n_scenarios: scenarios.len(),
             n_buses: self.n_bus,
@@ -750,6 +769,7 @@ impl GpuDcSolver {
         &self,
         total: usize,
         with_solved: bool,
+        units: Units,
         mut compute: impl FnMut(usize, usize, &Slot) -> Result<(), BatchError>,
     ) -> Result<Rows, BatchError> {
         let (n_bus, n_br) = (self.n_bus, self.n_br);
@@ -812,8 +832,8 @@ impl GpuDcSolver {
                         unsafe { ffi::cudaEventSynchronize(copied.0) },
                         "cudaEventSynchronize",
                     )?;
-                    parallel_copy(dst_angles, host_angles.prefix(k * n_bus));
-                    parallel_copy(dst_flows, host_flows.prefix(k * n_br));
+                    parallel_copy(dst_angles, host_angles.prefix(k * n_bus), units.angle);
+                    parallel_copy(dst_flows, host_flows.prefix(k * n_br), units.flow);
                     if with_solved {
                         for (s, f) in dst_solved.iter_mut().zip(host_solved.prefix(k)) {
                             *s = *f != 0;
@@ -980,18 +1000,37 @@ fn dc_injection(bus: &Bus) -> f64 {
     bus.p_spec + bus.zip_terms.iter().map(|z| z.s_const.re).sum::<f64>()
 }
 
+/// What a result's angles, radians, and flows, per unit, are multiplied by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Units {
+    pub angle: f64,
+    pub flow: f64,
+}
+
+impl Default for Units {
+    fn default() -> Self {
+        Self {
+            angle: 1.0,
+            flow: 1.0,
+        }
+    }
+}
+
 fn launched(err: i32, what: &str) -> Result<(), LinearError> {
     cuda(err as ffi::cudaError_t, what)
 }
 
-/// `dst = src` on every core: the destination is freshly allocated, so its
+/// `dst = src * unit` on every core: the destination is freshly allocated, so its
 /// page faults are taken in parallel too.
-fn parallel_copy(dst: &mut [f64], src: &[f64]) {
+fn parallel_copy(dst: &mut [f64], src: &[f64], unit: f64) {
     use rayon::prelude::*;
     const CHUNK: usize = 1 << 16;
     dst.par_chunks_mut(CHUNK)
         .zip(src.par_chunks(CHUNK))
-        .for_each(|(d, s)| d.copy_from_slice(s));
+        .for_each(|(d, s)| match unit {
+            1.0 => d.copy_from_slice(s),
+            _ => d.iter_mut().zip(s).for_each(|(d, s)| *d = s * unit),
+        });
 }
 
 /// Queues a copy of `len` values from the device allocation `src` to the

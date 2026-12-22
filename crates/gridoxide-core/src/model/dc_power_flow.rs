@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use rayon::prelude::*;
+
 use super::topology::invalid;
 use super::{BalancedNetwork, Model, ModelError, Revision, lock};
 use crate::powerflow::linear::{
@@ -383,27 +385,34 @@ impl DcPowerFlow {
     /// as the solvers give them: each node's angle, degrees, and each branch's flow, MW. In
     /// parallel on the current rayon pool, and in place where every bus is one node: for all
     /// outages of a large grid it is gigabytes.
-    pub fn by_outage(&self, mut angles: Vec<f64>, mut flows: Vec<f64>) -> (Vec<f64>, Vec<f64>) {
-        use rayon::prelude::*;
-        let base = self.base_mva;
+    fn by_outage(&self, mut angles: Vec<f64>, mut flows: Vec<f64>) -> (Vec<f64>, Vec<f64>) {
         // Pieces far larger than what it takes to hand one to a worker.
         const PIECE: usize = 1 << 16;
-        (flows.par_chunks_mut(PIECE)).for_each(|piece| piece.iter_mut().for_each(|f| *f *= base));
+        let times = |values: &mut [f64], unit: f64| {
+            (values.par_chunks_mut(PIECE))
+                .for_each(|piece| piece.iter_mut().for_each(|x| *x *= unit));
+        };
+        times(&mut flows, self.base_mva);
+        times(&mut angles, 1f64.to_degrees());
+        (self.nodes_of_outages(angles), flows)
+    }
+
+    /// Of a value per bus for each outage, outage after outage, each node's: `per_bus` itself where
+    /// every bus is one node.
+    pub fn nodes_of_outages(&self, per_bus: Vec<f64>) -> Vec<f64> {
         let (buses, at) = (self.angles.len(), &self.ids.node_bus);
         if at.len() == buses && at.iter().enumerate().all(|(k, &at)| k == at) {
-            (angles.par_chunks_mut(PIECE))
-                .for_each(|piece| piece.iter_mut().for_each(|a| *a = a.to_degrees()));
-            return (angles, flows);
+            return per_bus;
         }
-        let outages = angles.len() / buses.max(1);
+        let outages = per_bus.len() / buses.max(1);
         let mut by_node = vec![0.0; outages * at.len()];
         (by_node.par_chunks_mut(at.len().max(1)))
-            .zip(angles.par_chunks(buses.max(1)))
+            .zip(per_bus.par_chunks(buses.max(1)))
             .for_each(|(to, from)| {
-                for (to, angle) in to.iter_mut().zip(self.node_angles(from)) {
-                    *to = angle;
+                for (to, &at) in to.iter_mut().zip(at) {
+                    *to = from[at];
                 }
             });
-        (by_node, flows)
+        by_node
     }
 }
