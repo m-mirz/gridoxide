@@ -115,3 +115,32 @@ def test_what_it_cannot_do_is_said():
     m.lines["a-b"].to = "nowhere"
     with pytest.raises(ValueError, match="nowhere"):
         m.arrays()
+
+
+def test_scenarios_name_what_they_change_in_any_order():
+    """Whether the ids of two scenarios are the same objects or only equal, and in what order."""
+    m = model()
+    m.loads.add("other", node="c", p=5, q=1)
+    ids = ["load", "other"]
+    values = {"load": (60.0, 15.0), "other": (9.0, 2.0)}
+
+    def scenarios():
+        yield {"loads": {i: (1.0, 1.0) for i in ids}, "generators": {"gen": 5.0}}
+        yield {"loads": {i: values[i] for i in ids}}
+        yield {"loads": {i: values[i] for i in reversed(ids)}}
+        yield {"loads": {"".join(list(i)): values[i] for i in ids}}
+        yield {"loads": {"other": values["other"]}, "generators": {"gen": 5.0}}
+
+    found = m.power_flows(scenarios(), tol=1e-10)
+    v = memoryview(found.v_pu)
+    n = len(found.nodes)
+    for k in (2, 3):
+        assert v[k * n:(k + 1) * n].tolist() == v[n:2 * n].tolist()
+    for k, scenario in enumerate(scenarios()):
+        alone = m.copy()
+        for i, (p, q) in scenario["loads"].items():
+            alone.loads[i].p, alone.loads[i].q = p, q
+        for i, p in scenario.get("generators", {}).items():
+            alone.generators[i].p = p
+        expected = alone.power_flow(tol=1e-10).v_pu
+        assert dict(zip(found.nodes, v[k * n:(k + 1) * n])) == pytest.approx(expected, abs=1e-9)

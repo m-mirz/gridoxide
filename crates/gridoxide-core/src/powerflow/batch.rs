@@ -161,6 +161,14 @@ impl BatchSolver {
         })
     }
 
+    /// Runs `f` on the workers of this solver: what rayon splits in it takes those.
+    pub(crate) fn install<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
+        match &self.pool {
+            Some(pool) => pool.install(f),
+            None => f(),
+        }
+    }
+
     /// Workers this solver will use for a batch.
     pub fn threads(&self) -> usize {
         match &self.pool {

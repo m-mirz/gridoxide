@@ -66,11 +66,13 @@ impl GpuBatchSolver {
     }
 
     fn found(&self, py: Python<'_>, input: &BatchInput, rows: Vec<Row>) -> PyResult<PyPowerFlows> {
-        let voltages = rows.iter().map(|r| (r.3.as_slice(), r.4.as_slice()));
+        let voltages: Vec<_> = (rows.iter())
+            .map(|r| (r.3.as_slice(), r.4.as_slice()))
+            .collect();
         PyPowerFlows::from_parts(
             py,
             input.nodes().to_vec(),
-            input.by_node(voltages),
+            py.detach(|| input.by_node(&voltages)),
             rows.iter().map(|r| r.0).collect(),
             rows.iter().map(|r| r.1).collect(),
             rows.iter().map(|r| r.2).collect(),

@@ -965,7 +965,7 @@ fn a_batch_is_the_power_flows_of_its_changes() {
             loads: (loads.iter())
                 .map(|id| {
                     let l = model.loads.get(id).unwrap();
-                    (id.clone(), l.p.total() * f, l.q.total() * f)
+                    (id.as_str().into(), l.p.total() * f, l.q.total() * f)
                 })
                 .collect(),
             ..Default::default()
@@ -976,7 +976,7 @@ fn a_batch_is_the_power_flows_of_its_changes() {
                 ..Default::default()
             },
             Change {
-                generators: vec![(generator.clone(), 20.0)],
+                generators: vec![(generator.as_str().into(), 20.0)],
                 out: vec![line.clone()],
                 ..Default::default()
             },
@@ -1019,6 +1019,26 @@ fn a_batch_is_the_power_flows_of_its_changes() {
             );
         }
     }
+
+    // Ids that are clones of one another, in the first scenario's order and in others.
+    let shared: Vec<std::sync::Arc<str>> = loads.iter().map(|id| id.as_str().into()).collect();
+    let mut again = scenarios.clone();
+    for change in &mut again {
+        for (at, id) in change.loads.iter_mut().zip(&shared) {
+            at.0 = id.clone();
+        }
+    }
+    let last = again[1].loads.len() - 1;
+    again[1].loads.swap(0, last);
+    again[2].loads.remove(0);
+    let mut own = again.clone();
+    for (id, ..) in own.iter_mut().flat_map(|c| &mut c.loads) {
+        *id = id.to_string().into();
+    }
+    let [a, b] = [&again, &own].map(|s| model.power_flows(s, batch).unwrap());
+    assert_eq!(a, b);
+    assert!((0..2 * n).all(|k| (a.v_pu[k] - found.v_pu[k]).abs() < 1e-9));
+    assert!((2 * n..3 * n).any(|k| (a.v_pu[k] - found.v_pu[k]).abs() > 1e-6));
 
     let one = BatchOptions {
         threads: Some(1),

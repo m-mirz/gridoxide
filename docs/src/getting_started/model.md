@@ -432,10 +432,11 @@ result, not an error. A node that a scenario cuts off from every source has a vo
 The model keeps the workers, `threads` of them, one per core by default, each with the factorization's
 pattern it worked out, for the next call with as many. An outage that leaves the grid in one piece is
 taken off each worker's copy of the matrix in place, so the whole sweep shares one pattern. The model
-keeps the matrix too, until it changes. On case1354pegase 200 single outages take 720 ms on one thread
-and 133 ms on 16. Reading the changes from their dicts takes Python's lock, so it does not run in
-parallel: on case9241pegase 64 scalings of every load and generator take 299 ms on 16 threads, 26 ms of
-it reading.
+keeps the matrix too, until it changes. On case1354pegase 200 single outages take 905 ms on one thread
+and 62 ms on 16. Reading the changes from their dicts takes Python's lock, so it does not run in
+parallel: on case9241pegase 64 scalings of every load and generator take 259 ms on 16 threads, 16 ms of
+it reading. It is fastest where the scenarios name the same loads and generators in the same order with
+the same strings, as a comprehension over one list of ids does.
 
 Built with the `gpu` feature, `GpuBatchSolver(m)` solves such scenarios on an NVIDIA GPU, and
 `GpuDcSolver(m)` the DC outages and sweeps of `dc_power_flow()`: see the GPU section of
