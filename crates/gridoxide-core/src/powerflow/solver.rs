@@ -177,6 +177,18 @@ pub struct IslandReport {
     pub max_mismatch: Option<f64>,
 }
 
+/// The largest of `mismatch` by magnitude, NaN if any of it is: `f64::max`
+/// alone skips a NaN, and a bus whose power is one would pass as converged.
+fn largest(mismatch: impl IntoIterator<Item = f64>) -> f64 {
+    mismatch.into_iter().fold(0.0, |most: f64, m| {
+        if most.is_nan() || m.is_nan() {
+            f64::NAN
+        } else {
+            most.max(m.abs())
+        }
+    })
+}
+
 /// Computes each still-undecided (`Solvable`-verdict) component's own P/Q
 /// mismatch against `tol`, using the same `power_injections`/
 /// `effective_injection` primitives — restricted to that component's own
@@ -202,9 +214,9 @@ fn resolve_pending(
                     continue;
                 }
                 let (p_eff, q_eff) = effective_injection(&buses[i]);
-                max_mis = max_mis.max((p_eff - p_calc[i]).abs());
+                max_mis = largest([max_mis, p_eff - p_calc[i]]);
                 if buses[i].bus_type == BusType::PQ {
-                    max_mis = max_mis.max((q_eff - q_calc[i]).abs());
+                    max_mis = largest([max_mis, q_eff - q_calc[i]]);
                 }
             }
             let status = if max_mis < tol {
@@ -635,7 +647,7 @@ fn newton_raphson_cached(
             mis_idx += 1;
         }
 
-        let max_mis = mismatch.iter().fold(0.0f64, |a, &b| a.max(b.abs()));
+        let max_mis = largest(mismatch.iter().copied());
         history.push(max_mis);
         if max_mis < tol {
             return SolveStats::from_loop(SolveStatus::Converged, history);
@@ -728,10 +740,7 @@ fn newton_raphson_block_cached(
             })
             .collect();
 
-        let max_mis = mismatch
-            .iter()
-            .flatten()
-            .fold(0.0f64, |a, &b| a.max(b.abs()));
+        let max_mis = largest(mismatch.iter().flatten().copied());
         history.push(max_mis);
         if max_mis < tol {
             return SolveStats::from_loop(SolveStatus::Converged, history);

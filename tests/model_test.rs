@@ -1179,7 +1179,32 @@ fn a_sweep_of_matrices_is_its_changes() {
     short.load_q.pop();
     let mut unknown = sweep.clone();
     unknown.generators[0] = "nothing".into();
+    // Gaps, as a time series has them: from the model's solution they would pass as solved.
+    let gap = |of: fn(&mut Sweep) -> &mut Vec<f64>, at: usize| {
+        let mut gap = sweep.clone();
+        of(&mut gap)[at] = f64::NAN;
+        gap
+    };
+    let n = loads.len();
+    let named = |kind: &str, id: &str, k: usize| {
+        format!("{kind} \"{id}\": NaN is not a value, in scenario {k}, counted from 0")
+    };
+    let (gap_p, no_p) = (
+        gap(|s| &mut s.load_p, 2 * n + 1),
+        named("load", &loads[1], 2),
+    );
+    let (gap_q, no_q) = (gap(|s| &mut s.load_q, n), named("load", &loads[0], 1));
+    let (gap_output, no_output) = (
+        gap(|s| &mut s.generator_p, 2),
+        named("generator", &generators[2], 0),
+    );
+    let mut endless = sweep.clone();
+    endless.load_p[0] = f64::INFINITY;
     for (wrong, why) in [
+        (gap_p, no_p.as_str()),
+        (gap_q, &no_q),
+        (gap_output, &no_output),
+        (endless, "inf is not a value"),
         (twice, "twice"),
         (short, "load q has"),
         (unknown, "no generator"),
@@ -1190,6 +1215,20 @@ fn a_sweep_of_matrices_is_its_changes() {
             "{why}"
         );
     }
+
+    // A change by itself is refused alike.
+    changes[2].loads[1].1 = f64::NAN;
+    let base = BatchOptions {
+        start: Start::Base,
+        ..Default::default()
+    };
+    let found = model.power_flows(&changes, base);
+    assert!(matches!(&found, Err(ModelError::Invalid(e)) if *e == no_p));
+    changes[2].loads.clear();
+    changes[3].generators[0].1 = f64::NAN;
+    let found = model.power_flows(&changes, base);
+    let no_output = named("generator", &generators[0], 3);
+    assert!(matches!(&found, Err(ModelError::Invalid(e)) if *e == no_output));
 }
 
 /// A tap changer that is a table of one equal step each is the one given by its step, and a table

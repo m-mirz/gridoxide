@@ -435,7 +435,7 @@ take both forms too.
 
 It is Newton's method alone, without reactive limits, tap changers or other outer loops, and a load or
 generator whose power follows the voltage cannot change in it. A scenario that does not converge is a
-result, not an error. A node that a scenario cuts off from every source has a voltage of zero.
+result, not an error; a power that is NaN or infinite, as a gap in a time series, is an error. A node that a scenario cuts off from every source has a voltage of zero.
 
 The model keeps the workers, `threads` of them, one per core by default, each with the factorization's
 pattern it worked out, for the next call with as many. An outage that leaves the grid in one piece is

@@ -51,8 +51,8 @@ pub struct Sweep {
 }
 
 impl Sweep {
-    /// That each matrix has a value per scenario and id, and no id is there twice: two values for
-    /// one load would both count, as differences from the model's.
+    /// That each matrix has a finite value per scenario and id, and no id is there twice: two values
+    /// for one load would both count, as differences from the model's.
     fn check(&self) -> Result<(), ModelError> {
         for (what, ids, values) in [
             ("load p", &self.loads, &self.load_p),
@@ -68,6 +68,16 @@ impl Sweep {
                 )));
             }
         }
+        for (kind, ids, values) in [
+            ("load", &self.loads, &self.load_p),
+            ("load", &self.loads, &self.load_q),
+            ("generator", &self.generators, &self.generator_p),
+        ] {
+            if let Some(at) = values.iter().position(|v| !v.is_finite()) {
+                let (scenario, column) = (at / ids.len(), at % ids.len());
+                return Err(missing(kind, &ids[column], scenario, values[at]));
+            }
+        }
         for (kind, ids) in [("load", &self.loads), ("generator", &self.generators)] {
             let mut seen = HashSet::with_capacity(ids.len());
             if let Some(id) = ids.iter().find(|id| !seen.insert(id.as_str())) {
@@ -76,6 +86,24 @@ impl Sweep {
         }
         Ok(())
     }
+}
+
+impl Change {
+    /// That each power of this change, the batch's `scenario`-th, is finite.
+    fn check(&self, scenario: usize) -> Result<(), ModelError> {
+        let loads = (self.loads.iter()).flat_map(|(id, p, q)| [("load", id, *p), ("load", id, *q)]);
+        let generators = self.generators.iter().map(|(id, p)| ("generator", id, *p));
+        match loads.chain(generators).find(|(.., v)| !v.is_finite()) {
+            Some((kind, id, v)) => Err(missing(kind, id, scenario, v)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The error for a power that is not a number, as a gap in a time series is.
+fn missing(kind: &str, id: &str, scenario: usize, value: f64) -> ModelError {
+    let what = format_args!("{value} is not a value, in scenario {scenario}, counted from 0");
+    invalid(kind, id, what)
 }
 
 /// Where each power flow of a batch starts.
@@ -383,8 +411,11 @@ impl BatchInput {
                 .map(|(id, _)| Ok((id.clone(), self.generator(model, id)?)))
                 .collect::<Result<_, ModelError>>()?,
         };
-        (changes.par_iter())
-            .map(|change| self.scenario(model, change, &first))
+        (changes.par_iter().enumerate())
+            .map(|(k, change)| {
+                change.check(k)?;
+                self.scenario(model, change, &first)
+            })
             .collect()
     }
 

@@ -58,6 +58,7 @@ def test_what_a_sweep_cannot_be():
         ({"loads": (["nothing"] + ids[1:], p, q)}, "no load"),
         ({"loads": (ids[:1] + ids[:-1], p, q)}, "twice"),
         ({"out": [["line 1"]]}, "not \"out\""),
+        ({"loads": (ids, np.where(np.arange(len(p))[:, None] == 3, np.nan, p), q)}, "NaN .* in scenario 3"),
     ]:
         with pytest.raises(ValueError, match=why):
             model.power_flows(wrong)
