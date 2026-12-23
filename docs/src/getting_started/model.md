@@ -430,16 +430,7 @@ found = m.power_flows(
 )
 ```
 
-`start="base"` solves the model's power flow first, from where `power_flow` starts by default. `init`
-sets another start for it, by the names `power_flow` has for them:
-
-```python
-found = m.power_flows(scenarios, start="base", init="flat")
-```
-
-The scenarios start from the solution either way.
-
-The results of a sweep are those of the same changes as a dict per scenario. `GpuBatchSolver` and `GpuDcSolver`
+The results are those of the same changes as a dict per scenario. `GpuBatchSolver` and `GpuDcSolver`
 take both forms too.
 
 It is Newton's method alone, without reactive limits, tap changers or other outer loops, and a load or
