@@ -420,6 +420,19 @@ found.nodes             # the nodes with supply, the columns of each row
 v = numpy.frombuffer(found.v_pu).reshape(len(found), -1)   # and found.angle, degrees
 ```
 
+A sweep that changes the same loads and generators in every scenario is better given as arrays: one dict,
+with the ids once and a float64 array of a row per scenario and a column per id.
+
+```python
+found = m.power_flows(
+    {"loads": (load_ids, p, q), "generators": (generator_ids, output)},   # MW, MVAr
+    start="base",
+)
+```
+
+The results are those of the same changes as a dict per scenario. `GpuBatchSolver` and `GpuDcSolver`
+take both forms too.
+
 It is Newton's method alone, without reactive limits, tap changers or other outer loops, and a load or
 generator whose power follows the voltage cannot change in it. A scenario that does not converge is a
 result, not an error. A node that a scenario cuts off from every source has a voltage of zero.

@@ -242,3 +242,26 @@ def test_a_single_dc_power_flow_on_the_device_matches_the_cpu():
     assert angles == pytest.approx(dc.angles, abs=1e-9)
     assert flows == pytest.approx(dc.flows, abs=1e-7)
     assert pickups == pytest.approx(dc.slack_pickup, abs=1e-7)
+
+
+@needs_case1354
+def test_a_sweep_as_arrays_is_the_dicts():
+    model = gridoxide.Model.load(str(CASE1354))
+    loads, generators = list(model.loads), list(model.generators)
+    scale = np.random.default_rng(1).uniform(0.9, 1.0, (4, len(loads)))
+    p = np.array([model.loads[i].p for i in loads]) * scale
+    q = np.array([model.loads[i].q for i in loads]) * scale
+    output = np.array([model.generators[i].p for i in generators]) * scale[:, :1]
+    arrays = {"loads": (loads, p, q), "generators": (generators, output)}
+    dicts = [
+        {"loads": dict(zip(loads, zip(a, b))), "generators": dict(zip(generators, c))}
+        for a, b, c in zip(p.tolist(), q.tolist(), output.tolist())
+    ]
+    ac = gridoxide.GpuBatchSolver(model, capacity=4, tol=TOL)
+    a, b = ac.solve_sweep(arrays), ac.solve_sweep(dicts)
+    assert a.status == b.status == ["converged"] * 4
+    for x, y in ((a.v_pu, b.v_pu), (a.angle, b.angle)):
+        assert np.abs(np.frombuffer(x) - np.frombuffer(y)).max() < DEG
+    dc = gridoxide.GpuDcSolver(model, capacity=4)
+    for x, y in zip(dc.solve_sweep(arrays), dc.solve_sweep(dicts)):
+        assert np.allclose(np.frombuffer(x), np.frombuffer(y), rtol=0, atol=1e-6)

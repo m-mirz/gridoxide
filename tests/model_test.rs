@@ -1129,6 +1129,69 @@ fn a_batch_is_the_power_flows_of_its_changes() {
     }
 }
 
+/// A sweep given as matrices has the results of the same changes one by one, to the last bit.
+#[test]
+fn a_sweep_of_matrices_is_its_changes() {
+    use gridoxide::model::{BatchOptions, Change, Start, Sweep};
+
+    let model = matpower::to_model(&case("matpower/case118.m")).unwrap();
+    // Not in the order of the buses.
+    let loads: Vec<String> = model.loads.ids().iter().rev().cloned().collect();
+    let generators: Vec<String> = model.generators.ids().iter().rev().cloned().collect();
+    let mut sweep = Sweep {
+        scenarios: 4,
+        loads: loads.clone(),
+        generators: generators.clone(),
+        ..Default::default()
+    };
+    let mut changes = Vec::new();
+    for k in 0..sweep.scenarios {
+        let mut change = Change::default();
+        for (j, id) in loads.iter().enumerate() {
+            let l = model.loads.get(id).unwrap();
+            let f = 0.9 + 0.03 * ((3 * k + j) % 7) as f64;
+            let (p, q) = (l.p.total() * f, l.q.total() * f);
+            sweep.load_p.push(p);
+            sweep.load_q.push(q);
+            change.loads.push((id.as_str().into(), p, q));
+        }
+        for (j, id) in generators.iter().enumerate() {
+            let p = model.generators.get(id).unwrap().p.total() * (1.0 + 0.01 * (k + j % 3) as f64);
+            sweep.generator_p.push(p);
+            change.generators.push((id.as_str().into(), p));
+        }
+        changes.push(change);
+    }
+    for start in [Start::Linear, Start::Base] {
+        let options = BatchOptions {
+            start,
+            threads: Some(2),
+            ..Default::default()
+        };
+        let found = model.power_flow_sweep(&sweep, options).unwrap();
+        assert_eq!(found, model.power_flows(&changes, options).unwrap());
+        assert_eq!(found.status.len(), 4);
+    }
+
+    let mut twice = sweep.clone();
+    twice.loads[1] = twice.loads[0].clone();
+    let mut short = sweep.clone();
+    short.load_q.pop();
+    let mut unknown = sweep.clone();
+    unknown.generators[0] = "nothing".into();
+    for (wrong, why) in [
+        (twice, "twice"),
+        (short, "load q has"),
+        (unknown, "no generator"),
+    ] {
+        let found = model.power_flow_sweep(&wrong, BatchOptions::default());
+        assert!(
+            matches!(&found, Err(ModelError::Invalid(e)) if e.contains(why)),
+            "{why}"
+        );
+    }
+}
+
 /// A tap changer that is a table of one equal step each is the one given by its step, and a table
 /// without a step per position is refused.
 #[test]

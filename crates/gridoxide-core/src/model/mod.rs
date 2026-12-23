@@ -51,7 +51,7 @@ mod topology;
 pub mod unbalanced;
 
 pub use balanced::{BalancedNetwork, Solved};
-pub use batch::{BatchInput, BatchOptions, Change, PowerFlows, Start};
+pub use batch::{BatchInput, BatchOptions, Change, PowerFlows, Start, Sweep};
 pub use dc::{DcGrid, DcPoint};
 pub use dc_power_flow::{DcContingencies, DcPowerFlow};
 pub use equipment::{

@@ -4,7 +4,7 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
 use super::Float64Buffer;
-use super::batch::{self, PyPowerFlows};
+use super::batch::{self, PyPowerFlows, Scenarios};
 use super::model::{PyModel, analysis_error};
 use crate::gpu::Outcome;
 use crate::model::{BatchInput, BatchOptions, Change, DcPowerFlow, Model, Start};
@@ -61,8 +61,8 @@ pub(super) struct GpuBatchSolver {
 
 impl GpuBatchSolver {
     fn scenarios(&self, scenarios: &Bound<'_, PyAny>) -> PyResult<Vec<Scenario>> {
-        let changes = batch::changes(scenarios)?;
-        (self.input.scenarios(&self.model, &changes)).map_err(analysis_error)
+        let read = Scenarios::read(scenarios)?;
+        read.of(&self.input, &self.model).map_err(analysis_error)
     }
 
     fn found(&self, py: Python<'_>, input: &BatchInput, rows: Vec<Row>) -> PyResult<PyPowerFlows> {
@@ -303,9 +303,8 @@ impl GpuDcSolver {
     /// shunts' conductance as load. A bus without supply is not in the solve, so its injection
     /// is not the network's in the AC batch's buses; it is here.
     fn scenarios(&self, scenarios: &Bound<'_, PyAny>) -> PyResult<Vec<Scenario>> {
-        let changes = batch::changes(scenarios)?;
-        let mut scenarios =
-            (self.input.scenarios(&self.model, &changes)).map_err(analysis_error)?;
+        let read = Scenarios::read(scenarios)?;
+        let mut scenarios = (read.of(&self.input, &self.model)).map_err(analysis_error)?;
         for scenario in &mut scenarios {
             for o in &mut scenario.bus_overrides {
                 let before = self.input.buses()[o.bus].p_spec;
