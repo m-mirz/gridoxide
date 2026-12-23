@@ -473,6 +473,18 @@ impl PyModel {
     }
 }
 
+/// Where Newton's method starts, by its name in Python.
+fn parse_init(init: &str) -> PyResult<PowerFlowInit> {
+    match init {
+        "flat" => Ok(PowerFlowInit::Flat),
+        "linear_impedance" => Ok(PowerFlowInit::LinearImpedance),
+        "dc" => Ok(PowerFlowInit::Dc),
+        other => Err(PyValueError::new_err(format!(
+            "unknown init '{other}', expected 'flat', 'linear_impedance' or 'dc'"
+        ))),
+    }
+}
+
 #[pymethods]
 impl PyModel {
     /// A model without equipment. `base_mva` is the base of its per-unit values.
@@ -707,16 +719,7 @@ impl PyModel {
                 )));
             }
         };
-        let init = match init {
-            "flat" => PowerFlowInit::Flat,
-            "linear_impedance" => PowerFlowInit::LinearImpedance,
-            "dc" => PowerFlowInit::Dc,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "unknown init '{other}', expected 'flat', 'linear_impedance' or 'dc'"
-                )));
-            }
-        };
+        let init = parse_init(init)?;
         let sharing: ImbalanceSharing = sharing.parse().map_err(PyValueError::new_err)?;
         let mut options = PowerFlowOptions {
             method,
@@ -758,21 +761,23 @@ impl PyModel {
     /// is much faster to make and to read.
     ///
     /// `start` is where each starts: `"linear"`, a linear solve of its own, or `"base"`, the model's
-    /// power flow, solved first, for changes around one operating point. `threads` is by default one
+    /// power flow, solved first, for changes around one operating point. `init` is where that power
+    /// flow starts, as `power_flow` takes it; only with `start="base"`. `threads` is by default one
     /// per core; the model keeps the workers, with the factorization's pattern each worked out, for
     /// the next call with as many. `backend` is how the Newton step is solved: `"klu_native"`,
     /// `"scalar"`, `"block"` or, built with the `klu` feature, `"klu"`.
     ///
-    /// Raises `ValueError` for an id the model does not have, and for a load or generator whose
-    /// power follows the voltage.
+    /// Raises `ValueError` for an id the model does not have, for a load or generator whose power
+    /// follows the voltage, and where the power flow to start from does not converge.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (scenarios, *, threads=None, start="linear", tol=None, max_iter=None, backend=None))]
+    #[pyo3(signature = (scenarios, *, threads=None, start="linear", init=None, tol=None, max_iter=None, backend=None))]
     fn power_flows(
         &self,
         py: Python<'_>,
         scenarios: &Bound<'_, PyAny>,
         threads: Option<usize>,
         start: &str,
+        init: Option<&str>,
         tol: Option<f64>,
         max_iter: Option<usize>,
         backend: Option<&str>,
@@ -791,6 +796,14 @@ impl PyModel {
                 )));
             }
         };
+        if let Some(init) = init {
+            if options.start != crate::model::Start::Base {
+                return Err(PyValueError::new_err(
+                    "init is where the model's power flow starts, which only start='base' solves",
+                ));
+            }
+            options.init = parse_init(init)?;
+        }
         options.tol = tol.unwrap_or(options.tol);
         options.max_iter = max_iter.unwrap_or(options.max_iter);
         if let Some(backend) = backend {
