@@ -1,7 +1,7 @@
 //! Many power flows of one model at once, each with changes of its own: by the model's ids, on
 //! [`BatchSolver`] and its threads.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use rayon::prelude::*;
@@ -31,6 +31,79 @@ pub struct Change {
     /// The branches out of service, named as [`DcPowerFlow::branches`](super::DcPowerFlow::branches)
     /// names them.
     pub out: Vec<String>,
+}
+
+/// The changes of a sweep, where every scenario changes the same loads and generators: their ids
+/// once, and their powers as matrices, one row per scenario after another, a column per id.
+///
+/// The same scenarios as a [`Change`] each, with the ids in this order, have the same results to
+/// the last bit. This form names an id once instead of once per scenario.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sweep {
+    pub scenarios: usize,
+    pub loads: Vec<String>,
+    /// Per scenario and load, MW and MVAr in place of the model's.
+    pub load_p: Vec<f64>,
+    pub load_q: Vec<f64>,
+    pub generators: Vec<String>,
+    /// Per scenario and generator, MW in place of the model's.
+    pub generator_p: Vec<f64>,
+}
+
+impl Sweep {
+    /// That each matrix has a finite value per scenario and id, and no id is there twice: two values
+    /// for one load would both count, as differences from the model's.
+    fn check(&self) -> Result<(), ModelError> {
+        for (what, ids, values) in [
+            ("load p", &self.loads, &self.load_p),
+            ("load q", &self.loads, &self.load_q),
+            ("generator p", &self.generators, &self.generator_p),
+        ] {
+            if values.len() != self.scenarios * ids.len() {
+                return Err(ModelError::Invalid(format!(
+                    "{what} has {} values, not {} scenarios times {} ids",
+                    values.len(),
+                    self.scenarios,
+                    ids.len()
+                )));
+            }
+        }
+        for (kind, ids, values) in [
+            ("load", &self.loads, &self.load_p),
+            ("load", &self.loads, &self.load_q),
+            ("generator", &self.generators, &self.generator_p),
+        ] {
+            if let Some(at) = values.iter().position(|v| !v.is_finite()) {
+                let (scenario, column) = (at / ids.len(), at % ids.len());
+                return Err(missing(kind, &ids[column], scenario, values[at]));
+            }
+        }
+        for (kind, ids) in [("load", &self.loads), ("generator", &self.generators)] {
+            let mut seen = HashSet::with_capacity(ids.len());
+            if let Some(id) = ids.iter().find(|id| !seen.insert(id.as_str())) {
+                return Err(invalid(kind, id, "is in the sweep twice"));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Change {
+    /// That each power of this change, the batch's `scenario`-th, is finite.
+    fn check(&self, scenario: usize) -> Result<(), ModelError> {
+        let loads = (self.loads.iter()).flat_map(|(id, p, q)| [("load", id, *p), ("load", id, *q)]);
+        let generators = self.generators.iter().map(|(id, p)| ("generator", id, *p));
+        match loads.chain(generators).find(|(.., v)| !v.is_finite()) {
+            Some((kind, id, v)) => Err(missing(kind, id, scenario, v)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The error for a power that is not a number, as a gap in a time series is.
+fn missing(kind: &str, id: &str, scenario: usize, value: f64) -> ModelError {
+    let what = format_args!("{value} is not a value, in scenario {scenario}, counted from 0");
+    invalid(kind, id, what)
 }
 
 /// Where each power flow of a batch starts.
@@ -210,6 +283,24 @@ impl Model {
         scenarios: &[Change],
         options: BatchOptions,
     ) -> Result<PowerFlows, ModelError> {
+        self.solve_batch(options, |input| input.scenarios(self, scenarios))
+    }
+
+    /// As [`power_flows`](Self::power_flows), of a sweep given as matrices.
+    pub fn power_flow_sweep(
+        &self,
+        sweep: &Sweep,
+        options: BatchOptions,
+    ) -> Result<PowerFlows, ModelError> {
+        self.solve_batch(options, |input| input.sweep(self, sweep))
+    }
+
+    /// Solves the scenarios that `scenarios` makes, on the batch's workers, of its input.
+    fn solve_batch(
+        &self,
+        options: BatchOptions,
+        scenarios: impl FnOnce(&BatchInput) -> Result<Vec<Scenario>, ModelError> + Send,
+    ) -> Result<PowerFlows, ModelError> {
         let input = self.batch_input(&options)?;
         let threads = options
             .threads
@@ -223,7 +314,7 @@ impl Model {
         }
         let (_, _, batch) = kept.as_mut().expect("just made");
         batch.set_start(input.start);
-        let solved = batch.install(|| input.scenarios(self, scenarios))?;
+        let solved = batch.install(|| scenarios(&input))?;
         let network = input.network();
         let outages = solved.iter().any(|s| !s.branch_outages.is_empty());
         let found = match outages {
@@ -320,9 +411,60 @@ impl BatchInput {
                 .map(|(id, _)| Ok((id.clone(), self.generator(model, id)?)))
                 .collect::<Result<_, ModelError>>()?,
         };
-        (changes.par_iter())
-            .map(|change| self.scenario(model, change, &first))
+        (changes.par_iter().enumerate())
+            .map(|(k, change)| {
+                change.check(k)?;
+                self.scenario(model, change, &first)
+            })
             .collect()
+    }
+
+    /// As [`scenarios`](Self::scenarios), of a sweep given as matrices.
+    pub fn sweep(&self, model: &Model, sweep: &Sweep) -> Result<Vec<Scenario>, ModelError> {
+        sweep.check()?;
+        let base = model.base_mva;
+        let loads: Vec<Option<Place>> = (sweep.loads.iter())
+            .map(|id| self.load(model, id))
+            .collect::<Result<_, _>>()?;
+        let generators: Vec<Option<Place>> = (sweep.generators.iter())
+            .map(|id| self.generator(model, id))
+            .collect::<Result<_, _>>()?;
+        // The columns by bus, loads before generators, which is the order `scenario` adds them in.
+        // A generator's is after those of the loads.
+        let mut columns: Vec<(usize, usize, f64, f64)> = (loads.iter().chain(&generators))
+            .enumerate()
+            .filter_map(|(column, place)| place.map(|(at, p0, q0)| (at, column, p0, q0)))
+            .collect();
+        columns.sort_by_key(|&(at, ..)| at);
+        let by_bus: Vec<&[(usize, usize, f64, f64)]> =
+            columns.chunk_by(|a, b| a.0 == b.0).collect();
+        let (n, m) = (loads.len(), generators.len());
+        Ok((0..sweep.scenarios)
+            .into_par_iter()
+            .map(|k| {
+                let (p, q) = (&sweep.load_p[k * n..][..n], &sweep.load_q[k * n..][..n]);
+                let output = &sweep.generator_p[k * m..][..m];
+                let bus_overrides = (by_bus.iter())
+                    .map(|of_bus| {
+                        let (dp, dq) =
+                            (of_bus.iter()).fold((0.0, 0.0), |d, &(_, column, p0, q0)| {
+                                let (dp, dq) = match column.checked_sub(n) {
+                                    None => (-(p[column] - p0) / base, -(q[column] - q0) / base),
+                                    Some(generator) => ((output[generator] - p0) / base, 0.0),
+                                };
+                                (d.0 + dp, d.1 + dq)
+                            });
+                        let at = of_bus[0].0;
+                        let bus = &self.buses()[at];
+                        BusOverride::new(at).p(bus.p_spec + dp).q(bus.q_spec + dq)
+                    })
+                    .collect();
+                Scenario {
+                    bus_overrides,
+                    branch_outages: Vec::new(),
+                }
+            })
+            .collect())
     }
 
     /// The bus of a load, and the power the model has it at, MW and MVAr. `None` where it is not

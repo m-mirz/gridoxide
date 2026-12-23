@@ -10,7 +10,9 @@ use gridoxide::network::Bus;
 use gridoxide::network::NetworkData;
 use gridoxide::network::{YBusSparse, build_ybus, linear_initial_guess};
 use gridoxide::powerflow::batch::{BatchError, BatchSolver, BatchStart, BusOverride, Scenario};
-use gridoxide::powerflow::solver::{JacobianBackend, PersistentSolver, SolveStatus};
+use gridoxide::powerflow::solver::{
+    IslandReport, IslandStatus, JacobianBackend, PersistentSolver, SolveStatus,
+};
 
 fn load_network() -> (Vec<Bus>, YBusSparse) {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -203,6 +205,49 @@ fn divergent_scenario_does_not_poison_the_batch() {
                 x.voltage_ang, y.voltage_ang,
                 "scenario {k} bus {i} angle perturbed by its neighbor"
             );
+        }
+    }
+}
+
+/// Every other bus is at its solution, so only the NaN itself tells that this one is not solved.
+#[test]
+fn a_power_that_is_nan_does_not_pass_as_converged() {
+    let (template, ybus) = load_network();
+    for backend in [
+        JacobianBackend::Scalar,
+        JacobianBackend::KluNative,
+        JacobianBackend::Block,
+    ] {
+        let mut solver = PersistentSolver::new(backend);
+        let mut solved = template.clone();
+        linear_initial_guess(&mut solved, &ybus);
+        let solves = |islands: Vec<IslandReport>| {
+            (islands.iter()).all(|island| island.status == IslandStatus::Converged)
+        };
+        assert!(
+            solves(solver.solve(&mut solved, &ybus, 1e-6, 20)),
+            "{backend:?}"
+        );
+        let gaps = [
+            Scenario::new(vec![BusOverride::new(2).p(f64::NAN)]),
+            Scenario::new(vec![BusOverride::new(2).q(f64::NAN)]),
+        ];
+        for active in [true, false] {
+            let mut buses = solved.clone();
+            if active {
+                buses[2].p_spec = f64::NAN;
+            } else {
+                buses[2].q_spec = f64::NAN;
+            }
+            assert!(
+                !solves(solver.solve(&mut buses, &ybus, 1e-6, 20)),
+                "{backend:?}"
+            );
+        }
+        let mut batch = BatchSolver::with_threads(backend, 1).unwrap();
+        batch.set_start(BatchStart::Template);
+        for found in batch.solve(&solved, &ybus, &gaps, 1e-6, 20).unwrap() {
+            assert_ne!(found.stats.status, SolveStatus::Converged, "{backend:?}");
         }
     }
 }

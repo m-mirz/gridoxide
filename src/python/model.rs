@@ -752,6 +752,11 @@ impl PyModel {
     /// `"generators"`, generator id to `p` in MW; and `"out"`, the ids of branches out of service,
     /// named as `ModelDcPowerFlow.branches` names them. `{}` is the model as it is.
     ///
+    /// A sweep that changes the same loads and generators in every scenario can be one dict of
+    /// arrays instead: `{"loads": (ids, p, q), "generators": (ids, p)}`, each of `p` and `q` a
+    /// float64 array with a row per scenario and a column per id. The results are the same, and it
+    /// is much faster to make and to read.
+    ///
     /// `start` is where each starts: `"linear"`, a linear solve of its own, or `"base"`, the model's
     /// power flow, solved first, for changes around one operating point. `threads` is by default one
     /// per core; the model keeps the workers, with the factorization's pattern each worked out, for
@@ -772,7 +777,7 @@ impl PyModel {
         max_iter: Option<usize>,
         backend: Option<&str>,
     ) -> PyResult<PyPowerFlows> {
-        let changes = batch::changes(scenarios)?;
+        let changes = batch::Scenarios::read(scenarios)?;
         let mut options = crate::model::BatchOptions {
             threads,
             ..Default::default()
@@ -791,7 +796,7 @@ impl PyModel {
         if let Some(backend) = backend {
             options.backend = super::parse_backend(backend)?;
         }
-        let found = py.detach(|| lock(&self.model).power_flows(&changes, options));
+        let found = py.detach(|| changes.solve(&lock(&self.model), options));
         PyPowerFlows::new(py, found.map_err(analysis_error)?)
     }
 
