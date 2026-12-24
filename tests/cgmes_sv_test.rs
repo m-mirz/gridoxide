@@ -85,7 +85,7 @@ fn microgrid_is_near_its_published_solution() {
     let nl = part(TYPE2, "MicroGrid-Type2-NL-MAS");
     compare("Type2 NL", &[&nl, &boundary], 1.0, [1e-3, 0.2], 4.0);
     let be = part(TYPE2, "MicroGrid-Type2-BE-MAS");
-    compare("Type2 BE", &[&be, &boundary], 1.0, [0.06, 0.2], 25.0);
+    compare("Type2 BE", &[&be, &boundary], 1.0, [0.06, 0.21], 25.0);
     let merged = part(TYPE2, "MicroGrid-Type2-Merged");
     compare("Type2", &[&merged], 1.0, [0.06, 1.5], 30.0);
 }

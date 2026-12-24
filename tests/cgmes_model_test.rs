@@ -288,6 +288,30 @@ fn dc_links_are_in_their_published_state() {
     }
 }
 
+/// Most of what the converters between Espheim and Svedala lose depends on the current, which that of
+/// the other two links hardly does. The published loss is at the published current.
+#[test]
+fn a_converter_loses_what_is_published_at_its_current() {
+    let Some(ds) = relicapgrid(&["DC-Espheim-Svedala"]) else {
+        return;
+    };
+    let model = to_model(&ds, BusBranchFromTp).unwrap();
+    assert_eq!(model.converters.ids().len(), 2);
+    for (id, c) in model.converters.iter() {
+        let published = |key: &str| {
+            let value = ds.entries[id].get_f64(&format!("ACDCConverter.{key}"));
+            value.unwrap()
+        };
+        let ka = published("idc").abs() / 1e3;
+        let loss = c.loss_idle + c.loss_linear * ka + c.loss_quadratic * ka * ka;
+        let there = published("poleLossP");
+        assert!(
+            (loss - there).abs() < 1e-6,
+            "{id}: {loss}, published {there}"
+        );
+    }
+}
+
 /// ReliCapGrid's CO_UC7 and CO_UC8: without its converter or its line a link transfers nothing at
 /// either end.
 #[test]
