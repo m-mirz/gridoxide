@@ -22,7 +22,7 @@ use gridoxide::pgm::model::to_model;
 use gridoxide::pgm::{PgmInput, PgmNodeAsymOutput, PgmNodeOutput, PgmOutputData};
 use gridoxide::powerflow::linear::DcApproximation;
 use gridoxide::powerflow::outerloop::ControllerOutcome;
-use gridoxide::powerflow::{NetworkView, PowerFlowOptions, run_power_flow};
+use gridoxide::powerflow::{NetworkView, PowerFlowInit, PowerFlowOptions, run_power_flow};
 
 fn data(rel: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -63,6 +63,39 @@ fn difference(a: &PowerFlow<f64>, b: &PowerFlow<f64>) -> f64 {
         .zip(b.voltages.iter())
         .map(|((_, a), (_, b))| (a.pu - b.pu).abs().max((a.angle - b.angle).abs()))
         .fold(0.0, f64::max)
+}
+
+/// Only differences between angles have a meaning, so the angle the reference is given must not
+/// decide whether, or how fast, the solve gets there.
+#[test]
+fn the_reference_angle_only_turns_the_result() {
+    let model = matpower::to_model(&case("matpower/case118.m")).unwrap();
+    let mut turned = model.clone();
+    for id in model.nodes.ids() {
+        if let Some(angle) = &mut turned.nodes.get_mut(id).unwrap().reference {
+            *angle += 98.0;
+        }
+    }
+    for init in [
+        PowerFlowInit::Flat,
+        PowerFlowInit::LinearImpedance,
+        PowerFlowInit::Dc,
+    ] {
+        let solve = |model: &Model| {
+            let options = PowerFlowOptions { init, ..options() };
+            model.power_flow(options).unwrap()
+        };
+        let (a, b) = (solve(&model), solve(&turned));
+        assert!(a.converged && b.converged, "{init:?}");
+        assert_eq!(a.iterations, b.iterations, "{init:?}");
+        for ((id, a), (_, b)) in a.voltages.iter().zip(b.voltages.iter()) {
+            assert!((a.pu - b.pu).abs() < 1e-9, "{init:?} {id}");
+            assert!(
+                degrees_apart(a.angle + 98.0, b.angle) < 1e-7,
+                "{init:?} {id}"
+            );
+        }
+    }
 }
 
 /// Ratios, shifts, shunts, buses without a nominal voltage, branches and generators out of service,

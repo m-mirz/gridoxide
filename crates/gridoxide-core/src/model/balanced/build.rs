@@ -82,6 +82,7 @@ impl BalancedNetwork {
             changers,
             leg_of,
         } = windings;
+        start_at_reference(&mut buses, &lines, &transformers);
         Ok(Self {
             buses,
             lines,
@@ -102,6 +103,39 @@ impl BalancedNetwork {
             leg_of,
             notes,
         })
+    }
+}
+
+/// Gives each bus the angle of the reference that supplies it, to start from.
+///
+/// Newton's method starts from these angles, and the linear solve that improves on them keeps
+/// those of the buses with a held voltage. A reference far from zero, as the 98 degrees of
+/// PSS/E's IEEE 30-bus case, would be that far from its neighbours, and the solve diverge.
+fn start_at_reference(buses: &mut [Bus], lines: &[Line], transformers: &[Transformer]) {
+    let references: Vec<(usize, f64)> = (buses.iter())
+        .filter(|b| b.bus_type == BusType::Slack)
+        .map(|b| (b.idx, b.voltage_ang))
+        .collect();
+    if references.iter().all(|(_, angle)| *angle == 0.0) {
+        return;
+    }
+    let mut islands = UnionFind::new(buses.len());
+    for l in lines {
+        islands.union(l.from, l.to);
+    }
+    for t in transformers {
+        if t.from_status != 0 && t.to_status != 0 {
+            islands.union(t.from, t.to);
+        }
+    }
+    let mut angle_of = HashMap::new();
+    for (at, angle) in references {
+        angle_of.entry(islands.find(at)).or_insert(angle);
+    }
+    for bus in buses.iter_mut().filter(|b| b.bus_type != BusType::Slack) {
+        if let Some(angle) = angle_of.get(&islands.find(bus.idx)) {
+            bus.voltage_ang = *angle;
+        }
     }
 }
 
