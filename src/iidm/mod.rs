@@ -146,6 +146,7 @@ impl RawTapChanger {
         const NOTHING: TapStep = TapStep {
             ratio: 1.0,
             angle: 0.0,
+            r: None,
             x: None,
         };
         usize::try_from(self.position - self.low)
@@ -623,6 +624,7 @@ impl Collected {
                     changer.steps.push(TapStep {
                         ratio: attrs.number("rho").filter(|rho| *rho > 0.0).unwrap_or(1.0),
                         angle: attrs.or_zero("alpha"),
+                        r: None,
                         x: None,
                     });
                 }
@@ -1016,6 +1018,7 @@ fn taps(
     let steps = changer.steps.iter().map(|step| TapStep {
         ratio: held.ratio * step.ratio,
         angle: held.angle + step.angle,
+        r: None,
         x: None,
     });
     transformer.tap = Some(TapChanger {

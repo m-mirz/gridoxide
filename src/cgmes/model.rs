@@ -33,14 +33,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::limits::{self, Bounds};
 use super::measurements::add_measurements;
-use super::taps::{TapChangerIndex, TapEffect};
+use super::taps::TapChangerIndex;
 use super::*;
 use crate::measurement_file::Place;
 use crate::model::dynamics::{EnergySource, GeneratorDynamics};
 use crate::model::{
     Area, Converter, ConverterControl, DcLine, DcNode, Ends, ExternalGrid, Generator, Infeed,
     InfeedLevel, Kind, Limit, Line, Load, Model, Node, Note, Shunt, Switch, TapChanger, TapControl,
-    TapStep, Topology, Transformer, Transformer3, Winding, ZeroSequence,
+    Topology, Transformer, Transformer3, Winding, ZeroSequence,
 };
 use crate::network::topology::UnionFind;
 
@@ -903,25 +903,18 @@ impl<'a> Reader<'a> {
         let rated_two = two
             .get_f64("PowerTransformerEnd.ratedU")
             .unwrap_or_else(|| nominal(&from));
+        let (r, x) = (value("r").unwrap_or(0.0), value("x").unwrap_or(0.0));
         let tap = match (
-            self.changer(changers, one, 1, rated)?,
-            self.changer(changers, two, 0, rated_two)?,
+            self.changer(changers, one, 1, rated, [r, x], true)?,
+            self.changer(changers, two, 0, rated_two, [r, x], false)?,
         ) {
             (Some(_), Some(_)) => {
                 return Err(unsupported(
                     "tap changers on both ends of a 2-winding transformer aren't supported",
                 ));
             }
-            (None, Some(mut tap)) => {
-                // Its reactance is of an end that has none.
-                for step in tap.table.iter_mut().flatten() {
-                    step.x = None;
-                }
-                Some(tap)
-            }
-            (tap, None) => tap,
+            (tap, None) | (None, tap) => tap,
         };
-        let (r, x) = (value("r").unwrap_or(0.0), value("x").unwrap_or(0.0));
         if r == 0.0 && x == 0.0 {
             return Err(unsupported(
                 "end 1 has zero series impedance (expected all series impedance on end 1)",
@@ -995,8 +988,9 @@ impl<'a> Reader<'a> {
                 t.nodes[w] = node.clone();
                 t.in_service.0[w] = self.terminals.is_connected(terminal);
                 // Off the network, the SSH has no reason to give the changer a position.
-                t.taps
-                    .extend(self.changer(changers, ends[w], w, t.rated_kv[w])?);
+                let z = [t.r[w], t.x[w]];
+                let tap = self.changer(changers, ends[w], w, t.rated_kv[w], z, true)?;
+                t.taps.extend(tap);
             } else {
                 // The other two still couple through the star point.
                 let id = format!("{terminal} (no node)");
@@ -1012,21 +1006,20 @@ impl<'a> Reader<'a> {
 
     /// The tap changer on this end. Where a ratio and a phase tap changer share it, the positions
     /// are the phase changer's, with the ratio at its present step in each.
+    ///
+    /// `z` is the resistance and reactance it changes, which are of this end if `own` says so.
     fn changer(
         &self,
         changers: &TapChangerIndex,
         end: &Element,
         winding: usize,
         rated_kv: f64,
+        z: [f64; 2],
+        own: bool,
     ) -> Result<Option<TapChanger>, CgmesError> {
         let x = end.get_f64("PowerTransformerEnd.x").unwrap_or(0.0);
         let Some(now) = changers.effect_for_end(self.ds, end.mrid(), x)? else {
             return Ok(None);
-        };
-        let step = |effect: &TapEffect| TapStep {
-            ratio: effect.tap.norm(),
-            angle: effect.tap.arg().to_degrees(),
-            x: effect.x_override,
         };
         let on_load = (changers.ratio.get(end.mrid()))
             .and_then(|id| get(self.ds, id, "RatioTapChanger"))
@@ -1054,7 +1047,7 @@ impl<'a> Reader<'a> {
                 if usize::try_from(table.position - table.low)
                     .ok()
                     .and_then(|at| table.effects.get(at))
-                    .is_some_and(|e| e.tap == now.tap && e.x_override == now.x_override) =>
+                    .is_some_and(|e| *e == now) =>
             {
                 let percent = equal_steps.map(|e| {
                     e.get_f64("RatioTapChanger.stepVoltageIncrement")
@@ -1069,7 +1062,7 @@ impl<'a> Reader<'a> {
                     step_kv: percent.map_or(0.0, |percent| percent / 100.0 * rated_kv),
                     table: match percent {
                         Some(_) => None,
-                        None => Some(table.effects.iter().map(step).collect()),
+                        None => Some(table.effects.iter().map(|e| e.step(z, own)).collect()),
                     },
                     control: None,
                     on_load,
@@ -1082,7 +1075,7 @@ impl<'a> Reader<'a> {
                 high: 0,
                 neutral: 0,
                 step_kv: 0.0,
-                table: Some(vec![step(&now)]),
+                table: Some(vec![now.step(z, own)]),
                 control: None,
                 on_load,
             },

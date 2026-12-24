@@ -249,7 +249,9 @@ pub struct TapStep {
     /// How far the winding's voltage is turned ahead, degrees.
     #[serde(default)]
     pub angle: f64,
-    /// The reactance at this position, ohm, instead of the transformer's `x`.
+    /// The resistance and the reactance at this position, ohm, instead of the transformer's `r` and
+    /// `x`; of three windings, instead of those of the winding the changer is on.
+    pub r: Option<f64>,
     pub x: Option<f64>,
 }
 
@@ -327,6 +329,7 @@ impl TapChanger {
             None => Some(TapStep {
                 ratio: 1.0 + f64::from(position - self.neutral) * self.step_kv / rated_kv,
                 angle: 0.0,
+                r: None,
                 x: None,
             }),
             Some(table) if table.len() as i64 == i64::from(high) - i64::from(low) + 1 => {

@@ -328,7 +328,8 @@ impl Branches {
             let (kv_from, kv_to) = (topology.kv[from], topology.kv[to]);
             let base = base_ohm(kv_to);
             let at = |w: [Tapped; 2]| {
-                let y_series = one / pu(t.r, w[0].x.or(w[1].x).unwrap_or(t.x), base);
+                let (r, x) = (w[0].r.or(w[1].r), w[0].x.or(w[1].x));
+                let y_series = one / pu(r.unwrap_or(t.r), x.unwrap_or(t.x), base);
                 let tap = Complex::from_polar(
                     (w[0].kv * kv_to) / (w[1].kv * kv_from),
                     (t.shift + w[0].angle - w[1].angle).to_radians(),
@@ -401,7 +402,8 @@ impl Branches {
                 };
                 let base = base_ohm(topology.kv[bus]);
                 let at = |winding: Tapped| {
-                    let y_series = one / pu(t.r[w], winding.x.unwrap_or(t.x[w]), base);
+                    let (r, x) = (winding.r.unwrap_or(t.r[w]), winding.x.unwrap_or(t.x[w]));
+                    let y_series = one / pu(r, x, base);
                     let tap = Complex::from_polar(
                         (t.rated_kv[first] * topology.kv[bus]) / (winding.kv * kv_star),
                         (shift - winding.angle).to_radians(),
@@ -447,6 +449,7 @@ impl Branches {
 struct Tapped {
     kv: f64,
     angle: f64,
+    r: Option<f64>,
     x: Option<f64>,
 }
 
@@ -466,6 +469,7 @@ fn tapped<'a, const N: usize>(
     let mut windings = rated_kv.map(|kv| Tapped {
         kv,
         angle: 0.0,
+        r: None,
         x: None,
     });
     let mut has = [false; N];
@@ -498,7 +502,11 @@ fn winding_at(
         let what = "the tap changer's table does not have one step per position";
         return Err(invalid(kind, id, what));
     };
-    finite(kind, id, &[step.angle, step.x.unwrap_or(0.0)])?;
+    finite(
+        kind,
+        id,
+        &[step.angle, step.r.unwrap_or(0.0), step.x.unwrap_or(0.0)],
+    )?;
     let kv = rated_kv * step.ratio;
     if !(kv > 0.0 && kv.is_finite()) {
         return Err(invalid(kind, id, format_args!("a winding is at {kv} kV")));
@@ -506,6 +514,7 @@ fn winding_at(
     Ok(Tapped {
         kv,
         angle: step.angle,
+        r: step.r,
         x: step.x,
     })
 }

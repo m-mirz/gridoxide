@@ -769,6 +769,7 @@ fn regulate(transformer: &mut Transformer, id: &str, regulation: &RawRegulation)
     let step = |by: Complex<f64>| TapStep {
         ratio: by.norm(),
         angle: by.arg().to_degrees(),
+        r: None,
         x: None,
     };
     let held =
