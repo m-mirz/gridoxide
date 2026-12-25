@@ -124,18 +124,18 @@ def test_the_base_case_of_a_batch_starts_where_init_says():
     """`init` is `power_flow`'s: with every limit on the iterations, the base
     case of a batch converges where that power flow does, and the scenarios
     start from the same solution."""
-    model = gridoxide.Model.load(CASE14.with_name("case118.m"))
+    model = gridoxide.Model.load(CASE14.with_name("case1354pegase.m"))
     needed = {}
     for init in ("flat", "linear_impedance", "dc"):
-        needed[init] = model.power_flow(init=init, tol=1e-10).iterations
+        needed[init] = model.power_flow(init=init, tol=1e-8).iterations
         for max_iter in range(1, needed[init] + 1):
             try:
-                model.power_flow(init=init, tol=1e-10, max_iter=max_iter)
+                model.power_flow(init=init, tol=1e-8, max_iter=max_iter)
             except RuntimeError:
                 with pytest.raises(ValueError, match="does not converge"):
-                    model.power_flows([{}], start="base", init=init, tol=1e-10, max_iter=max_iter)
+                    model.power_flows([{}], start="base", init=init, tol=1e-8, max_iter=max_iter)
             else:
-                found = model.power_flows([{}], start="base", init=init, tol=1e-10, max_iter=max_iter)
+                found = model.power_flows([{}], start="base", init=init, tol=1e-8, max_iter=max_iter)
                 assert found.status == ["converged"] and found.iterations == [1]
     assert needed["flat"] != needed["linear_impedance"]   # or the limits above tell nothing
 
