@@ -120,6 +120,38 @@ def test_a_batch_starts_from_the_solved_base_case():
 
 
 @needs_case14
+def test_the_base_case_of_a_batch_starts_where_init_says():
+    """`init` is `power_flow`'s: with every limit on the iterations, the base
+    case of a batch converges where that power flow does, and the scenarios
+    start from the same solution."""
+    model = gridoxide.Model.load(CASE14.with_name("case118.m"))
+    needed = {}
+    for init in ("flat", "linear_impedance", "dc"):
+        needed[init] = model.power_flow(init=init, tol=1e-10).iterations
+        for max_iter in range(1, needed[init] + 1):
+            try:
+                model.power_flow(init=init, tol=1e-10, max_iter=max_iter)
+            except RuntimeError:
+                with pytest.raises(ValueError, match="does not converge"):
+                    model.power_flows([{}], start="base", init=init, tol=1e-10, max_iter=max_iter)
+            else:
+                found = model.power_flows([{}], start="base", init=init, tol=1e-10, max_iter=max_iter)
+                assert found.status == ["converged"] and found.iterations == [1]
+    assert needed["flat"] != needed["linear_impedance"]   # or the limits above tell nothing
+
+    default, linear, flat = (
+        memoryview(model.power_flows([{}], start="base", tol=1e-10, **init).v_pu).tolist()
+        for init in ({}, {"init": "linear_impedance"}, {"init": "flat"})
+    )
+    assert default == linear
+    assert flat != linear and flat == pytest.approx(linear, abs=1e-9)
+    with pytest.raises(ValueError, match="unknown init"):
+        model.power_flows([{}], start="base", init="last")
+    with pytest.raises(ValueError, match="only start='base'"):
+        model.power_flows([{}], init="flat")
+
+
+@needs_case14
 def test_an_outage_is_named_after_its_row():
     """Every branch in service is named after its row of `mpc.branch`, so an N-1 sweep by row
     reaches the right branch."""

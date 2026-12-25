@@ -5,7 +5,7 @@ use pyo3::prelude::*;
 
 use super::Float64Buffer;
 use super::batch::{self, PyPowerFlows, Scenarios};
-use super::model::{PyModel, analysis_error};
+use super::model::{PyModel, analysis_error, parse_init};
 use crate::gpu::Outcome;
 use crate::model::{BatchInput, BatchOptions, Change, DcPowerFlow, Model, Start};
 use crate::network::{Bus, linear_initial_guess};
@@ -32,11 +32,12 @@ fn outcome(outcome: Outcome) -> &'static str {
 /// made. See `gridoxide::gpu::GpuBatchSolver`.
 ///
 /// `GpuBatchSolver(model, capacity=1024, reuse_below=None, cpu_handoff=None, chord_steps=0,
-/// chord_below=0.5, tol=1e-6, max_iter=20)` solves the model's power flow on the CPU, which every
-/// scenario starts from, as `Model.power_flows(start="base")` starts them; the device has no
-/// linear start of its own. Scenarios are those of `Model.power_flows`, and so are the results:
-/// a `ModelPowerFlows`, whose `status` can also be `"diverged"`, a mismatch that is not finite or
-/// grew past bounds.
+/// chord_below=0.5, tol=1e-6, max_iter=20, init="linear_impedance")` solves the model's power flow
+/// on the CPU, which every scenario starts from, as `Model.power_flows(start="base")` starts them;
+/// the device has no linear start of its own. `init` is where that power flow starts, as
+/// `Model.power_flow` takes it; where it does not converge, `ValueError` is raised. Scenarios are
+/// those of `Model.power_flows`, and so are the results: a `ModelPowerFlows`, whose `status` can
+/// also be `"diverged"`, a mismatch that is not finite or grew past bounds.
 ///
 /// The session keeps cuDSS's analysis and the device's buffers for `capacity` scenarios, so every
 /// solve after the first costs no analysis; more scenarios than that take turns in its slots.
@@ -84,7 +85,7 @@ impl GpuBatchSolver {
 impl GpuBatchSolver {
     #[new]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (model, capacity=1024, reuse_below=None, cpu_handoff=None, chord_steps=0, chord_below=0.5, tol=1e-6, max_iter=20))]
+    #[pyo3(signature = (model, capacity=1024, reuse_below=None, cpu_handoff=None, chord_steps=0, chord_below=0.5, tol=1e-6, max_iter=20, init="linear_impedance"))]
     fn new(
         model: PyRef<'_, PyModel>,
         capacity: usize,
@@ -94,8 +95,10 @@ impl GpuBatchSolver {
         chord_below: f64,
         tol: f64,
         max_iter: usize,
+        init: &str,
     ) -> PyResult<Self> {
         let options = BatchOptions {
+            init: parse_init(init)?,
             tol,
             max_iter,
             start: Start::Base,

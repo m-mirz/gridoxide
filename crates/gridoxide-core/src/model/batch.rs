@@ -10,10 +10,10 @@ use super::topology::invalid;
 use super::{BalancedNetwork, Model, ModelError, lock};
 use crate::network::Bus;
 use crate::network::{YBusSparse, ZipKind, without_supply};
-use crate::powerflow::PowerFlowOptions;
 use crate::powerflow::batch::{BatchSolver, BatchStart};
 use crate::powerflow::scenario::{BusOverride, Scenario};
 use crate::powerflow::solver::{JacobianBackend, SolveStatus};
+use crate::powerflow::{PowerFlowInit, PowerFlowOptions};
 
 /// What one power flow of a batch changes of the model. Each scenario starts from the model as it
 /// is, not from the one before.
@@ -124,6 +124,8 @@ pub struct BatchOptions {
     pub max_iter: usize,
     pub backend: JacobianBackend,
     pub start: Start,
+    /// Where the model's power flow starts, for [`Start::Base`]; no scenario starts there.
+    pub init: PowerFlowInit,
     /// Workers; `None` for one per core. The model keeps them, with what each has worked out of
     /// the network, for the next batch with as many.
     pub threads: Option<usize>,
@@ -137,6 +139,7 @@ impl Default for BatchOptions {
             max_iter: pf.max_iter,
             backend: pf.backend,
             start: Start::default(),
+            init: pf.init,
             threads: None,
         }
     }
@@ -231,7 +234,7 @@ impl Model {
     }
 
     /// The batch as the solvers take it, for `options.start`: from the model's power flow, solved
-    /// here with `options`' tolerance and backend, for [`Start::Base`].
+    /// here with `options`' start, tolerance and backend, for [`Start::Base`].
     pub fn batch_input(&self, options: &BatchOptions) -> Result<BatchInput, ModelError> {
         let prepared = self.prepared()?;
         let (solved, start) = match options.start {
@@ -244,6 +247,7 @@ impl Model {
                     ybus,
                     solver,
                     PowerFlowOptions {
+                        init: options.init,
                         tol: options.tol,
                         max_iter: options.max_iter,
                         backend: options.backend,

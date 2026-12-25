@@ -999,6 +999,7 @@ fn a_dc_power_flow_names_the_legs_of_a_three_winding_transformer() {
 #[test]
 fn a_batch_is_the_power_flows_of_its_changes() {
     use gridoxide::model::{BatchOptions, Change, Start};
+    use gridoxide::powerflow::PowerFlowInit;
     use gridoxide::powerflow::solver::SolveStatus;
 
     let model = matpower::to_model(&case("matpower/case118.m")).unwrap();
@@ -1096,6 +1097,14 @@ fn a_batch_is_the_power_flows_of_its_changes() {
     };
     let from_base = model.power_flows(&scenarios, one).unwrap();
     for (a, b) in found.v_pu.iter().zip(&from_base.v_pu) {
+        assert!((a - b).abs() < 1e-8);
+    }
+    let flat = BatchOptions {
+        init: PowerFlowInit::Flat,
+        ..one
+    };
+    let from_flat = model.power_flows(&scenarios, flat).unwrap();
+    for (a, b) in found.v_pu.iter().zip(&from_flat.v_pu) {
         assert!((a - b).abs() < 1e-8);
     }
     let unchanged = model.power_flows(&[Change::default()], one).unwrap();
