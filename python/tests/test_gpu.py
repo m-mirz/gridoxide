@@ -74,6 +74,33 @@ def test_a_sweep_matches_the_cpu_scenario_for_scenario():
 
 
 @needs_case1354
+def test_the_base_case_of_a_session_starts_where_init_says():
+    """With every limit on the iterations, a session can be made where
+    `Model.power_flow` converges from the same `init`, and its scenarios match
+    the CPU's from there."""
+    model = gridoxide.Model.load(CASE1354)
+    needed = {}
+    for init in ("flat", "linear_impedance"):
+        needed[init] = model.power_flow(init=init, tol=TOL).iterations
+        for max_iter in range(1, needed[init] + 1):
+            try:
+                model.power_flow(init=init, tol=TOL, max_iter=max_iter)
+            except RuntimeError:
+                with pytest.raises(ValueError, match="does not converge"):
+                    gridoxide.GpuBatchSolver(model, capacity=1, tol=TOL, max_iter=max_iter, init=init)
+            else:
+                gridoxide.GpuBatchSolver(model, capacity=1, tol=TOL, max_iter=max_iter, init=init)
+    assert needed["flat"] != needed["linear_impedance"]   # or the limits above tell nothing
+
+    scenarios = sweep(model, 20, seed=4)
+    cpu = model.power_flows(scenarios, start="base", init="flat", tol=TOL)
+    gpu = gridoxide.GpuBatchSolver(model, capacity=20, tol=TOL, init="flat").solve_sweep(scenarios)
+    assert_same_batch(gpu, cpu)
+    with pytest.raises(ValueError, match="unknown init"):
+        gridoxide.GpuBatchSolver(model, init="last")
+
+
+@needs_case1354
 def test_a_session_solves_in_chunks_and_again():
     """More scenarios than the capacity are solved in chunks of it, the last
     one short; a second call on the same session reuses its analysis and

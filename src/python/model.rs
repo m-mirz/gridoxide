@@ -474,7 +474,7 @@ impl PyModel {
 }
 
 /// Where Newton's method starts, by its name in Python.
-fn parse_init(init: &str) -> PyResult<PowerFlowInit> {
+pub(super) fn parse_init(init: &str) -> PyResult<PowerFlowInit> {
     match init {
         "flat" => Ok(PowerFlowInit::Flat),
         "linear_impedance" => Ok(PowerFlowInit::LinearImpedance),
