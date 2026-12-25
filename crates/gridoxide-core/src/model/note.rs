@@ -128,8 +128,6 @@ pub enum Kind {
     VoltageBases,
     /// A converter at a node without supply, its DC side solved as if it had one.
     ConverterUnsupplied,
-    /// Converter losses of which only the idle part counts.
-    ConverterLosses,
     /// Tap changers read at their normal step.
     NormalStep,
     /// Machines whose limits are taken otherwise than stated.
@@ -227,7 +225,6 @@ impl Kind {
             | AreaFollows
             | VoltageBases
             | ConverterUnsupplied
-            | ConverterLosses
             | NormalStep
             | MachineLimits
             | NoReactiveLimits

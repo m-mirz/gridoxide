@@ -1384,32 +1384,11 @@ impl<'a> Reader<'a> {
                     loss_idle: value("idleLoss").unwrap_or(0.0),
                     ..Converter::new(node, *plus, *minus, control)
                 };
-                // The coefficients are for the current over the one at the base power and the rated
-                // voltage, which is kA as MVA over kV.
+                // MW per A, and ohms: with the current in kA, MW per kA and per kA squared. The schema
+                // says the first is relative to baseS, but the published losses are not.
+                converter.loss_linear = value("switchingLoss").unwrap_or(0.0) * 1e3;
+                converter.loss_quadratic = value("resistiveLoss").unwrap_or(0.0);
                 let positive = |v: Option<f64>| v.filter(|v| *v > 0.0);
-                let rated = (positive(value("baseS")))
-                    .zip(positive(value("ratedUdc")))
-                    .map(|(s, u)| s / u)
-                    .or(positive(e.get_f64("CsConverter.ratedIdc")).map(|amps| amps / 1e3));
-                let switching = value("switchingLoss").unwrap_or(0.0);
-                let resistive = value("resistiveLoss").unwrap_or(0.0);
-                match rated {
-                    Some(rated) => {
-                        converter.loss_linear = switching / rated;
-                        converter.loss_quadratic = resistive / (rated * rated);
-                    }
-                    None if switching != 0.0 || resistive != 0.0 => {
-                        self.model.notes.push(Note::on(
-                            Kind::ConverterLosses,
-                            id.to_string(),
-                            format!(
-                                "converter \"{id}\" has no baseS or no ratedUdc, so of its losses \
-                                 only the idle one counts"
-                            ),
-                        ));
-                    }
-                    None => {}
-                }
                 let holds = (e.get_ref("VsConverter.qPccControl"))
                     .is_some_and(|mode| mode.ends_with(".voltagePcc"));
                 if holds && let Some(kv) = positive(e.get_f64("VsConverter.targetUpcc")) {

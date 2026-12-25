@@ -390,7 +390,7 @@ fn security_analysis_of_the_cgm() {
     for (sharing, solved, stalled, base, after) in [
         (ImbalanceSharing::Capability, 301, 22, 11, 3364),
         (ImbalanceSharing::Reference, 310, 13, 17, 5168),
-        (ImbalanceSharing::Equal, 285, 38, 19, 5390),
+        (ImbalanceSharing::Equal, 285, 38, 19, 5387),
     ] {
         let options = SecurityOptions {
             sharing,
