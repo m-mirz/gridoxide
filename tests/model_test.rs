@@ -1308,6 +1308,7 @@ fn a_tap_table_is_equal_steps_written_out() {
     let row = |k: i32| TapStep {
         ratio: 1.0 + 0.01 * f64::from(k),
         angle: 0.0,
+        r: None,
         x: None,
     };
     let mut table = TapChanger {
@@ -1317,7 +1318,11 @@ fn a_tap_table_is_equal_steps_written_out() {
     assert!((kv(table.clone()).unwrap() - equal).abs() < 1e-9);
     // The reactance of the position it is at counts, instead of the transformer's.
     table.table.as_mut().unwrap()[8].x = Some(2.4);
-    assert!(kv(table.clone()).unwrap() < equal - 0.1);
+    let reactance = kv(table.clone()).unwrap();
+    assert!(reactance < equal - 0.1);
+    // And its resistance.
+    table.table.as_mut().unwrap()[8].r = Some(0.5);
+    assert!(kv(table.clone()).unwrap() < reactance - 0.01);
     table.table.as_mut().unwrap().pop();
     let error = kv(table).unwrap_err().to_string();
     assert!(error.contains("one step per position"), "{error}");
@@ -1447,6 +1452,7 @@ fn a_phase_shifter_holds_the_power_into_a_line() {
     let row = |k: i32| TapStep {
         ratio: 1.0,
         angle: f64::from(k),
+        r: None,
         x: None,
     };
     let control = |branch: &str, end| TapControl::ActivePower {

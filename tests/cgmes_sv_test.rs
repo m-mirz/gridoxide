@@ -1,6 +1,8 @@
 //! The power flow of CGMES grids against the solution published with them, the SV profile: every
 //! node's voltage, and what the generators feed in.
 
+use std::collections::HashMap;
+
 use gridoxide::cgmes::CgmesTopologyMode::{BusBranchFromTp, NodeBreakerFromEq};
 use gridoxide::cgmes::model::to_model;
 use gridoxide::powerflow::PowerFlowOptions;
@@ -91,13 +93,51 @@ fn microgrid_is_near_its_published_solution() {
 }
 
 /// SmallGrid, Svedala and RealGrid, of which 99% of the nodes are compared: a few transformers of
-/// RealGrid have other data than the published state was made with.
+/// RealGrid have other data than the published state was made with. Svedala's tables state the changed
+/// reactance in ohm where its deviation in percent belongs, 18.56 for 16 and 16%.
 #[test]
 fn large_grids_are_near_their_published_solutions() {
     let grid = |name: &str| format!("{name}/{name}-Merged");
     compare("SmallGrid", &[&grid("SmallGrid")], 1.0, [5e-3, 0.7], 22.0);
-    compare("Svedala", &[&grid("Svedala")], 0.99, [0.02, 1.4], 210.0);
+    compare("Svedala", &[&grid("Svedala")], 0.99, [0.02, 2.4], 210.0);
     compare("RealGrid", &[&grid("RealGrid")], 0.99, [6e-3, 0.08], 10.0);
+}
+
+/// RealGrid's phase shifters whose table is at end 2, while the impedance it changes, by 3% to 72% at
+/// their steps, is at end 1.
+#[test]
+fn a_table_changes_the_impedance_of_the_other_end() {
+    let Some(ds) = conformity(&["RealGrid/RealGrid-Merged"]) else {
+        return;
+    };
+    let model = to_model(&ds, BusBranchFromTp).unwrap();
+    // With the reactive limits, as the published state has them.
+    let options = PowerFlowOptions {
+        enforce_q_limits: true,
+        max_outer_iter: 60,
+        ..Default::default()
+    };
+    let flow = model.power_flow(options).unwrap();
+    let published: HashMap<&str, f64> = (ds.by_type["SvVoltage"].iter())
+        .map(|id| {
+            let sv = &ds.entries[id];
+            let node = sv.get_ref("SvVoltage.TopologicalNode").unwrap();
+            (node, sv.get_f64("SvVoltage.angle").unwrap())
+        })
+        .collect();
+    let mut compared = 0;
+    for (id, t) in model.transformers.iter() {
+        let at_end_2 = (t.tap.as_ref()).is_some_and(|tap| tap.winding == 0 && tap.table.is_some());
+        if !at_end_2 || t.in_service.0 != [true; 2] {
+            continue;
+        }
+        let angle = |node: &str| flow.voltages.get(node).unwrap().angle;
+        let here = angle(&t.from) - angle(&t.to);
+        let there = published[t.from.as_str()] - published[t.to.as_str()];
+        assert!((here - there).abs() < 0.005, "{id}: {here}, not {there}");
+        compared += 1;
+    }
+    assert_eq!(compared, 4);
 }
 
 /// SmallGrid has five lines out of service with nothing behind them. The SV has a voltage there, and

@@ -45,34 +45,19 @@ directly.
 
 ## Where this fits in gridoxide today
 
-`ratio_tap_table` (`src/cgmes.rs`) implements concept 1's precedence rule, with concept 3's single-step
-lookup (gridoxide only ever needs *this* step's effect, since it neither exports step tables nor moves
-taps — see the [PhaseTapChangerLinear](./phase_tap_changer_linear.md) page for the latter):
+`ratio_tap_table` (`src/cgmes/taps.rs`) looks up the point of one step. It returns `None` where the
+table or the point is missing, and the caller falls back to the linear formula, as concept 1 has it. A
+missing point of a `PhaseTapChangerTabular` is an error instead. All steps from `lowStep` to `highStep`
+are read, so that a control or a remedial action can move the tap.
 
-```rust
-fn ratio_tap_table(ds: &CimDataset, table_mrid: &str, step: i64, xtx: f64) -> Option<TapEffect> {
-    for pt_mrid in by_type(ds, "RatioTapChangerTablePoint") {
-        let pt = get(ds, pt_mrid, "RatioTapChangerTablePoint")?;
-        let Some(owner) = pt.get_ref("RatioTapChangerTablePoint.RatioTapChangerTable") else { continue };
-        if owner != table_mrid || pt.get_i64("TapChangerTablePoint.step") != Some(step) {
-            continue;
-        }
-        let ratio = pt.get_f64("TapChangerTablePoint.ratio").unwrap_or(1.0);
-        let x_pct = pt.get_f64("TapChangerTablePoint.x").unwrap_or(0.0);
-        return Some(TapEffect { tap: Complex::new(ratio, 0.0), x_override: Some(xtx * (1.0 + x_pct / 100.0)) });
-    }
-    None
-}
-```
+Of concept 2, `ratio`, `r` and `x` are read; `g` and `b` are not. The deviations are percentages of the
+nominal values of "the associated power transformer end or ends". Of two windings the impedance is all at
+end 1, wherever the tap changer is, so a table at end 2 changes the impedance of end 1. A table on a
+winding of three changes that winding's own.
 
-Returning `None` (rather than an error) when the table or a matching point for the current step isn't
-found is the deliberate difference from `phase_tap_tabular`'s own hard-error behavior — exactly concept 1:
-the caller falls back to the linear `stepVoltageIncrement` formula instead of treating a missing/invalid
-table as a data error.
-
-On concept 2, gridoxide reads only `ratio` and `x`. `r`/`g`/`b` deviations have no representation in
-`TapEffect` at all (`{ tap: Complex<f64>, x_override: Option<f64> }` — no `r_override`, no `g`/`b`
-override). The same holds for every tap-changer conversion in this file.
+RealGrid has phase tap changers at end 2 whose tables change the impedance by up to 736%. Its published
+state is that of the changed impedance: with it, the angle across those in service is within 0.003° of
+the published one, and without it up to 0.14° off.
 
 ### Validated against Svedala, whose tables are linear
 
@@ -89,7 +74,7 @@ not that a table diverging from the linear formula is applied correctly.
 
 | Tool | Precedence (§1) | Fields read (§2) | Table scope (§3) |
 |---|---|---|---|
-| **gridoxide** | table first, linear formula on absent/missing point (`ratio_tap_table` returns `None`) | `ratio`, `x` | current SSH step only |
+| **gridoxide** | table first, linear formula on absent/missing point (`ratio_tap_table` returns `None`) | `ratio`, `r`, `x` | every step |
 | powsybl-core | table first, formula on absent/empty/invalid table — `CgmesRatioTapChangerBuilder.addSteps()` dispatches to `addStepsFromTable` or `addStepsFromLowHighIncrement`, with an explicit `isTableValid()` check between | `ratio`, `r`, `x`, `g`, `b` per row | full step table, materialized for export |
 
 Of the tools surveyed, only these two have a CGMES `RatioTapChangerTable` path at all: power-grid-model

@@ -98,8 +98,8 @@ nominal voltage is taken to be at 1 kV, so its voltages read as per unit.
 - **A generator's `voltage`** is what it holds, with the reactive power that takes. `None` means it
   feeds in `q`. It holds its own node's, or that of `voltage_node`.
 - **A tap changer** adds `step_kv` to its winding's voltage per position. Where the steps are not
-  equal or turn the voltage, `table` has a `ratio`, an `angle` and, where it changes, the reactance `x`
-  for each position from `low` to `high`.
+  equal or turn the voltage, `table` has a `ratio`, an `angle` and, where they change, the resistance `r`
+  and the reactance `x` for each position from `low` to `high`.
 - **Nodes joined by lines** are solved on one voltage base, also where their nominal voltages differ,
   as 380 and 400 kV do at a border: a line has no ratio, so 1.0 per unit has to be the same kV at both
   its ends. Results are per unit of each node's own nominal voltage.

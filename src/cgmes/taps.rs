@@ -4,29 +4,59 @@ use std::collections::HashMap;
 
 use num_complex::Complex;
 
+use crate::model::TapStep;
+
 use super::{CgmesError, CimDataset, Element, GetI64, by_type, get, missing, own};
 
-/// The result of resolving whichever tap changer (if any) is attached to a
-/// `PowerTransformerEnd`: the complex ratio it contributes at its own end,
-/// and — for phase tap changers only — the reactance at the current step
-/// (which supersedes `PowerTransformerEnd.x`, since CGMES documents the
-/// reactance as tap-position-dependent for phase-shifting transformers).
+/// What the tap changer on a `PowerTransformerEnd` does at one step.
+#[derive(PartialEq)]
 pub(super) struct TapEffect {
+    /// The ratio it adds at its own end.
     pub(super) tap: Complex<f64>,
+    /// The reactance of its own end, ohm, where a phase changer's `xMin` and `xMax` tell it.
     pub(super) x_override: Option<f64>,
+    /// What a table's step multiplies the transformer's resistance and reactance by. They need not
+    /// be given at the end the changer is on.
+    pub(super) scale: Option<[f64; 2]>,
 }
 
 /// A ratio and a phase tap changer on one end act together: CGMES allows both,
 /// and a UCTE transformer regulating ratio and angle is converted to exactly
-/// that. Their ratios multiply; a reactance the phase changer sets wins.
+/// that. Their ratios multiply; an impedance the phase changer sets wins.
 fn combine(ratio: Option<TapEffect>, phase: Option<TapEffect>) -> Option<TapEffect> {
     match (ratio, phase) {
-        (Some(r), Some(p)) => Some(TapEffect {
-            tap: r.tap * p.tap,
-            x_override: p.x_override.or(r.x_override),
-        }),
+        (Some(r), Some(p)) => Some(p.with(&r)),
         (r, p) => r.or(p),
     }
+}
+
+impl TapEffect {
+    /// A phase changer's, with the ratio changer's `held` on the same end.
+    fn with(self, held: &TapEffect) -> Self {
+        let own = self.x_override.is_some() || self.scale.is_some();
+        Self {
+            tap: self.tap * held.tap,
+            x_override: self.x_override,
+            scale: if own { self.scale } else { held.scale },
+        }
+    }
+
+    /// As a step of the model. `z` is the transformer's resistance and reactance, of this end if
+    /// `own` says so.
+    pub(super) fn step(&self, z: [f64; 2], own: bool) -> TapStep {
+        TapStep {
+            ratio: self.tap.norm(),
+            angle: self.tap.arg().to_degrees(),
+            r: self.scale.map(|[r, _]| z[0] * r),
+            x: (self.scale.map(|[_, x]| z[1] * x)).or(self.x_override.filter(|_| own)),
+        }
+    }
+}
+
+/// What a table's point multiplies the impedance by. It has the deviations in percent.
+fn scale(point: &Element) -> [f64; 2] {
+    ["TapChangerTablePoint.r", "TapChangerTablePoint.x"]
+        .map(|key| 1.0 + point.get_f64(key).unwrap_or(0.0) / 100.0)
 }
 
 /// The step a tap changer is at: the SSH's `step`, else the EQ's `normalStep`, as an equipment's
@@ -121,7 +151,7 @@ impl TapChangerIndex {
         end_mrid: &str,
         xtx: f64,
     ) -> Result<Option<TapEffect>, CgmesError> {
-        let ratio = self.ratio_effect(ds, end_mrid, xtx)?;
+        let ratio = self.ratio_effect(ds, end_mrid)?;
         let phase = self.phase_effect(ds, end_mrid, xtx)?;
         Ok(combine(ratio, phase))
     }
@@ -131,13 +161,12 @@ impl TapChangerIndex {
         &self,
         ds: &CimDataset,
         end_mrid: &str,
-        xtx: f64,
     ) -> Result<Option<TapEffect>, CgmesError> {
         if let Some(mrid) = self.ratio.get(end_mrid) {
             let rtc = own(ds, mrid, "RatioTapChanger")?;
             let step = step_of(rtc).ok_or_else(|| missing("RatioTapChanger", mrid, "step"))?;
             if let Some(table_ref) = rtc.get_ref("RatioTapChanger.RatioTapChangerTable") {
-                if let Some(effect) = ratio_tap_table(ds, table_ref, step.round() as i64, xtx) {
+                if let Some(effect) = ratio_tap_table(ds, table_ref, step.round() as i64) {
                     return Ok(Some(effect));
                 }
             }
@@ -149,6 +178,7 @@ impl TapChangerIndex {
             return Ok(Some(TapEffect {
                 tap: Complex::new(ratio, 0.0),
                 x_override: None,
+                scale: None,
             }));
         }
         Ok(None)
@@ -194,7 +224,6 @@ impl TapChangerIndex {
                 ptc_mrid,
                 table_mrid,
                 step.round() as i64,
-                xtx,
             )?));
         }
         Ok(None)
@@ -307,19 +336,17 @@ impl TapChangerIndex {
             }
             if let Some((ptc_mrid, table_mrid)) = self.phase_tabular.get(end_mrid) {
                 let ptc = own(ds, ptc_mrid, "PhaseTapChangerTabular")?;
-                let eval = |s: f64| {
-                    phase_tap_tabular(ds, ptc_mrid, table_mrid, s.round() as i64, xtx).ok()
-                };
+                let eval =
+                    |s: f64| phase_tap_tabular(ds, ptc_mrid, table_mrid, s.round() as i64).ok();
                 return Ok(build(ptc, &eval));
             }
             Ok(None)
         })()?;
         if let Some(mut table) = phase {
-            if let Some(held) = self.ratio_effect(ds, end_mrid, xtx)? {
-                for effect in &mut table.effects {
-                    effect.tap *= held.tap;
-                    effect.x_override = effect.x_override.or(held.x_override);
-                }
+            if let Some(held) = self.ratio_effect(ds, end_mrid)? {
+                table.effects = (table.effects.into_iter())
+                    .map(|effect| effect.with(&held))
+                    .collect();
             }
             return Ok(Some(table));
         }
@@ -334,13 +361,14 @@ impl TapChangerIndex {
                 .unwrap_or(0.0);
             let eval = |s: f64| -> Option<TapEffect> {
                 if let Some(t) = table.as_deref() {
-                    if let Some(effect) = ratio_tap_table(ds, t, s.round() as i64, xtx) {
+                    if let Some(effect) = ratio_tap_table(ds, t, s.round() as i64) {
                         return Some(effect);
                     }
                 }
                 Some(TapEffect {
                     tap: Complex::new(1.0 + (s - neutral) * inc / 100.0, 0.0),
                     x_override: None,
+                    scale: None,
                 })
             };
             return Ok(build(rtc, &eval));
@@ -354,8 +382,8 @@ impl TapChangerIndex {
 /// no formula, just a lookup. `TapChangerTablePoint.ratio` is documented as
 /// "the voltage at the tap step divided by rated voltage" (i.e. already the
 /// direct complex-magnitude tap ratio), while `.r`/`.x`/`.g`/`.b` are
-/// documented as *percentage deviations* from the transformer end's own
-/// nominal values (e.g. "calculated reactance = x(nominal) * (1 +
+/// documented as *percentage deviations* from the nominal values of "the
+/// associated power transformer end or ends" (e.g. "calculated reactance = x(nominal) * (1 +
 /// x(from this class)/100)") — matches `references/powsybl-core`'s own
 /// `x *= 1 + step.getX() / 100` treatment for tabular tap changers.
 fn phase_tap_tabular(
@@ -363,7 +391,6 @@ fn phase_tap_tabular(
     ptc_mrid: &str,
     table_mrid: &str,
     step: i64,
-    xtx: f64,
 ) -> Result<TapEffect, CgmesError> {
     for pt_mrid in by_type(ds, "PhaseTapChangerTablePoint") {
         let pt = own(ds, pt_mrid, "PhaseTapChangerTablePoint")?;
@@ -379,10 +406,10 @@ fn phase_tap_tabular(
             .unwrap_or(0.0)
             .to_radians();
         let tap = Complex::from_polar(ratio, angle_rad);
-        let x_pct = pt.get_f64("TapChangerTablePoint.x").unwrap_or(0.0);
         return Ok(TapEffect {
             tap,
-            x_override: Some(xtx * (1.0 + x_pct / 100.0)),
+            x_override: None,
+            scale: Some(scale(pt)),
         });
     }
     Err(CgmesError::UnresolvedReference {
@@ -402,10 +429,9 @@ fn phase_tap_tabular(
 /// `CgmesRatioTapChangerBuilder.addSteps`'s own
 /// `tablePoints.isEmpty()`/`isTableValid` fallback (simplified to a
 /// per-step lookup, since gridoxide only ever needs the *current* step's
-/// effect, not a full exported step table). Same caveat as
-/// `phase_tap_tabular`: only `ratio` and `x` are read — `r`/`g`/`b`
-/// deviations have no representation in `TapEffect`.
-fn ratio_tap_table(ds: &CimDataset, table_mrid: &str, step: i64, xtx: f64) -> Option<TapEffect> {
+/// effect, not a full exported step table). Of the deviations, those of `g`
+/// and `b` are not read, here or in `phase_tap_tabular`.
+fn ratio_tap_table(ds: &CimDataset, table_mrid: &str, step: i64) -> Option<TapEffect> {
     for pt_mrid in by_type(ds, "RatioTapChangerTablePoint") {
         let pt = get(ds, pt_mrid, "RatioTapChangerTablePoint")?;
         let Some(owner) = pt.get_ref("RatioTapChangerTablePoint.RatioTapChangerTable") else {
@@ -415,10 +441,10 @@ fn ratio_tap_table(ds: &CimDataset, table_mrid: &str, step: i64, xtx: f64) -> Op
             continue;
         }
         let ratio = pt.get_f64("TapChangerTablePoint.ratio").unwrap_or(1.0);
-        let x_pct = pt.get_f64("TapChangerTablePoint.x").unwrap_or(0.0);
         return Some(TapEffect {
             tap: Complex::new(ratio, 0.0),
-            x_override: Some(xtx * (1.0 + x_pct / 100.0)),
+            x_override: None,
+            scale: Some(scale(pt)),
         });
     }
     None
@@ -515,7 +541,11 @@ fn phase_tap_asymmetrical(
         (None, _) => None,
     };
 
-    Ok(TapEffect { tap, x_override })
+    Ok(TapEffect {
+        tap,
+        x_override,
+        scale: None,
+    })
 }
 
 /// `PhaseTapChangerSymmetrical`: cross-checked against powsybl-core's
@@ -572,7 +602,11 @@ fn phase_tap_symmetrical(
         (None, _) => None,
     };
 
-    Ok(TapEffect { tap, x_override })
+    Ok(TapEffect {
+        tap,
+        x_override,
+        scale: None,
+    })
 }
 
 /// `PhaseTapChangerLinear`: cross-checked against powsybl-core's
@@ -627,5 +661,9 @@ fn phase_tap_linear(
         (None, _) => None,
     };
 
-    Ok(TapEffect { tap, x_override })
+    Ok(TapEffect {
+        tap,
+        x_override,
+        scale: None,
+    })
 }
