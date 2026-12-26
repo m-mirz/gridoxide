@@ -229,7 +229,9 @@ load's exponents are those of its `LoadResponseCharacteristic`.
 
 **Saturation** comes as two factors per axis, at 1.0 and 1.2 per unit: by how much more field current
 than the air-gap line's the machine needs there, with no load. The model's `m·ψ^n` goes through both, so
-`m = S(1.0)` and `n = ln(S(1.2) / S(1.0)) / ln 1.2`. With load, programs differ in which flux they take
+`m = S(1.0)` and `n = ln(S(1.2) / S(1.0)) / ln 1.2`. In the quadrature axis of a round rotor, `m` is
+that times `(Xq − Xl) / (Xd − Xl)`, as in the block diagram of IEC 61970-302, and factors that are not
+given are the direct axis's. With load, programs differ in which flux they take
 for `ψ`. Here it is the one in the air gap, as in Dynawo.
 
 **What has no model here** is in the model's notes: every other machine, exciter and governor, all

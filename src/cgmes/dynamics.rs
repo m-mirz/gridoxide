@@ -309,10 +309,27 @@ fn machine_spec(sm: &Element, dy: &Element) -> Result<(MachineSpec, Vec<String>)
         factor("RotatingMachineDynamics.saturationFactor"),
         factor("RotatingMachineDynamics.saturationFactor120"),
     );
-    let q_axis = saturation(
-        factor("SynchronousMachineDetailed.saturationFactorQAxis"),
-        factor("SynchronousMachineDetailed.saturationFactor120QAxis"),
-    );
+    let q_factors = [
+        "SynchronousMachineDetailed.saturationFactorQAxis",
+        "SynchronousMachineDetailed.saturationFactor120QAxis",
+    ]
+    .map(|attr| dy.get_f64(attr));
+    let q_axis = if kind("rotorType") == Some("roundRotor") {
+        // IEC 61970-302 has a round rotor's saturation in the quadrature axis in the proportion
+        // of the magnetizing reactances, and its factors are the direct axis's if not given.
+        // `mq` is a share of the axis's own air-gap current, so the proportion goes into it.
+        let [d, q] = [of("xDirectSync")? - xl, of("xQuadSync")? - xl];
+        let share = if d > 0.0 { q.max(0.0) / d } else { 0.0 };
+        let [s1, s12] = q_factors;
+        saturation(
+            s1.unwrap_or(factor("RotatingMachineDynamics.saturationFactor")),
+            s12.unwrap_or(factor("RotatingMachineDynamics.saturationFactor120")),
+        )
+        .map(|(m, n)| (m * share, n))
+    } else {
+        let [s1, s12] = q_factors.map(|s| s.unwrap_or(0.0));
+        saturation(s1, s12)
+    };
     if d_axis.is_none() || q_axis.is_none() {
         simplified.push("its saturation factors give no curve, and are not used".into());
     }

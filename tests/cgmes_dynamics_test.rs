@@ -435,6 +435,47 @@ fn a_salient_pole_machine_is_of_the_fifth_order() {
     run_for(&mut dynamics, 1.0);
 }
 
+/// A round rotor saturates in the quadrature axis in the proportion of the magnetizing reactances,
+/// by the direct axis's factors where it has none of its own.
+#[test]
+fn a_round_rotor_saturates_in_proportion_across_the_pole() {
+    let mut ds = dataset("kundur13");
+    let data = named(&ds, "SynchronousMachineTimeConstantReactance", "SM");
+    let of = |ds: &CimDataset| {
+        let dynamics = system(ds, &dynawo());
+        let MachineSpec::GenRoundSaturated(round) = dynamics.units[0].dynamics.machine else {
+            panic!("{:?}", dynamics.units[0].dynamics.machine);
+        };
+        round.saturation
+    };
+    let share = (1.76 - 0.15) / (1.81 - 0.15);
+    let mut set = |field: &'static str, value: &str| {
+        edit(&mut ds, &data, field, FieldValue::Text(value.into()));
+    };
+    set("RotatingMachineDynamics.saturationFactor", "0.02");
+    set("RotatingMachineDynamics.saturationFactor120", "0.12");
+    set("SynchronousMachineDetailed.saturationFactorQAxis", "0.03");
+    set(
+        "SynchronousMachineDetailed.saturationFactor120QAxis",
+        "0.09",
+    );
+    let own = of(&ds);
+    assert_eq!(own.md, 0.02);
+    assert!((own.mq - 0.03 * share).abs() < 1e-12, "{own:?}");
+    assert!((own.mq * 1.2f64.powf(own.nq) - 0.09 * share).abs() < 1e-12);
+    let machine = ds.entries.get_mut(&data).unwrap();
+    for field in [
+        "SynchronousMachineDetailed.saturationFactorQAxis",
+        "SynchronousMachineDetailed.saturationFactor120QAxis",
+    ] {
+        let value = machine.get(field).unwrap().clone();
+        machine.remove_value(field, &value);
+    }
+    let same = of(&ds);
+    assert!((same.mq - 0.02 * share).abs() < 1e-12, "{same:?}");
+    assert_eq!(same.nq, same.nd);
+}
+
 /// The classical machine, whose reactance is where its class keeps it.
 #[test]
 fn a_simplified_machine_is_the_classical_one() {
