@@ -205,3 +205,66 @@ fn the_source_section_is_read_with_the_objects() {
         assert!(matpower.file.source.is_none());
     }
 }
+
+/// A machine at 220 kV and a transformer to 110 kV with a third winding, and nothing else.
+const FAULTS_RAW: &str = "0, 100.0, 33, 0, 0, 50.0
+FAULTS
+
+1,'ONE',220,3,1,1,1,1.0,0
+2,'TWO',110,1,1,1,1,1.0,0
+3,'THREE',10,1,1,1,1,1.0,0
+0 / BUS
+0 / LOAD
+0 / SHUNT
+1,'1',0,0,99,-99,1.0,0,100,0.01,0.2,0,0,1,1,100,100,0
+0 / GENERATOR
+0 / BRANCH
+1,2,3,'1',1,1,1
+0,0.1,100,0,0.1,100,0,0.1,100
+1
+1
+1
+0 / TRANSFORMER
+Q
+";
+
+/// The sequence data beside a file are read with it, and a fault to ground has the current that they
+/// give: `3 / (2 + Z0 / Z1)` of the three-phase one.
+#[test]
+fn a_fault_to_ground_has_the_current_of_the_sequence_data() {
+    use gridoxide::model::IecNetwork;
+    use gridoxide::shortcircuit::{FaultType, VoltageScaling};
+
+    let ratio = |name: &str, seq: &str, bus: &str| {
+        let dir = fresh(&format!("load-converted-seq-{name}"));
+        let path = dir.join("faults.raw");
+        std::fs::write(&path, FAULTS_RAW).unwrap();
+        std::fs::write(dir.join("faults.seq"), seq).unwrap();
+        let model = gridoxide::load::model(&[path], &ReadOptions::default()).unwrap();
+        let said = |n: &gridoxide::model::Note| n.text.contains("faults.seq");
+        assert!(model.notes.iter().any(said));
+        let node = model
+            .nodes
+            .iter()
+            .find(|(_, n)| n.name.as_deref() == Some(bus));
+        let (node, _) = node.unwrap_or_else(|| panic!("no node {bus}"));
+        let network = IecNetwork::new(&model, VoltageScaling::Maximum).unwrap();
+        let current = |kind| {
+            let currents = network.currents(&model, kind).unwrap();
+            *currents.get(node).unwrap()
+        };
+        current(FaultType::SinglePhaseToGround) / current(FaultType::ThreePhase)
+    };
+    // The machine's zero sequence alone, a quarter of the positive one: the transformer is open.
+    let machine = "0 / IC\n1,'1',0.01,0.2,,,0.01,0.2,0.0025,0.05\n0\n0\n0\n0\n";
+    let open = format!("{machine}1,2,3,'1',1,1,4,0,0,0,0.1,0,0,0,0.1,0,0,0,0.1\n0\n");
+    let found = ratio("machine", &open, "ONE");
+    assert!((found - 3.0 / 2.25).abs() < 1e-6, "{found}");
+
+    // Only the transformer has a way to ground, through its delta. That and the faulted winding are
+    // without an impedance in the star, which is as good as earthed.
+    let machine = machine.replace("0.0025,0.05", "0,999");
+    let through = format!("{machine}1,2,3,'1',1,1,2,0,0,0,0.1,0,0,0,0,0,0,0,0\n0\n");
+    let found = ratio("delta", &through, "TWO");
+    assert!((found - 1.5).abs() < 1e-3, "{found}");
+}

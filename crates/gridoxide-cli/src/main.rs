@@ -846,7 +846,9 @@ fn run_import(a: &args::ImportArgs) -> Result<(), String> {
         return Err(format!("{} has files in it", a.out));
     }
     let bytes = fs::read(path).map_err(|e| format!("reading {path}: {e}"))?;
-    let converted = cimimport::convert(path, &bytes, &cimimport::Options::default())
+    let added = gridoxide::load::beside(path.as_ref())?;
+    let added: Vec<_> = added.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
+    let converted = cimimport::convert_with(path, &bytes, &added, &Default::default())
         .map_err(|e| format!("{path}: {e}"))?;
     let mut files = converted.files;
     let mut notes = converted.notes;

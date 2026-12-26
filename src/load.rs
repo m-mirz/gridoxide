@@ -533,13 +533,28 @@ pub struct Converted {
     pub notes: Vec<Note>,
 }
 
+/// The files beside the one at `path` that add to it, with their contents: the sequence data (`.seq`)
+/// of a PSS/E case, by the same name.
+#[cfg(feature = "import")]
+pub fn beside(path: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let names = cimimport::beside(&path.to_string_lossy(), |name| Path::new(name).is_file());
+    let read = |name: String| match std::fs::read(&name) {
+        Ok(bytes) => Ok((name, bytes)),
+        Err(e) => Err(format!("{name}: {e}")),
+    };
+    names.into_iter().map(read).collect()
+}
+
 /// Converts the PSS/E (`.raw`, `.rawx`), PowerFactory (`.dgs`), MATPOWER (`.m`) or UCTE-DEF (`.uct`)
-/// file at `path` to a CGMES model, without writing one.
+/// file at `path` to a CGMES model, without writing one, with what is [`beside`] it.
 #[cfg(feature = "import")]
 pub fn converted(path: &Path) -> Result<Converted, String> {
     let of_path = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     let bytes = std::fs::read(path).map_err(|e| of_path(&e))?;
-    let read = cimimport::read(&path.to_string_lossy(), &bytes, &Default::default())
+    let added = beside(path)?;
+    let added: Vec<_> = added.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
+    let name = path.to_string_lossy();
+    let read = cimimport::read_with(&name, &bytes, &added, &Default::default())
         .map_err(|e| of_path(&e))?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let (file, unread) =

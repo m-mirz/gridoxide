@@ -15,6 +15,17 @@ as well. In Rust it is `gridoxide::load::model`, behind the `import` feature, or
 `gridoxide::load::converted` for the CGMES objects and, as a
 [`source` section](../cgmes/gridox_json.md#what-a-conversion-left-out), what CGMES cannot hold of the file.
 
+## Sequence data
+
+What PSS/E knows of the negative and the zero sequence is in a file of its own, `.seq`. One beside
+`grid.raw` and called `grid.seq` is read with it, which a note says. Without it the
+[short-circuit currents](../short_circuit/iec60909.md) of faults to ground rest on assumptions, and the
+result lists them.
+
+A transformer's connection code is read as the paths it gives the zero sequence current. Codes 1 to 5
+and those of a digit per winding (`113`) are; the notes count transformers with others, whose windings
+are then open in the zero sequence.
+
 ## Ids
 
 The ids are the mRIDs of the converted objects, and `name` is what the file calls them. An mRID is a
