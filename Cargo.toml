@@ -107,7 +107,7 @@ serde_json = "1.0"
 # decoder as `cimoxide-model`, whose library is named `cimmodel`; `package =`
 # makes the dependency's name match. It replaced 0.3's `cimoxide-decoder` and
 # `cimoxide-structs` — see docs/src/reference/provenance.md.
-cimmodel = { package = "cimoxide-model", version = "0.8.0", optional = true }
+cimmodel = { package = "cimoxide-model", version = "0.9.0", optional = true }
 
 [build-dependencies]
 bindgen = { version = "0.72", optional = true }
@@ -302,7 +302,7 @@ capi = ["dep:cbindgen"]
 [dev-dependencies]
 # The MATPOWER and UCTE → CGMES converters, for tests/matpower_via_cgmes_test.rs
 # and tests/ucte_via_cgmes_test.rs.
-cimimport = { package = "cimoxide-import", version = "0.8.0" }
+cimimport = { package = "cimoxide-import", version = "0.9.0" }
 
 [[test]]
 name = "all"
