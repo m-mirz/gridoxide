@@ -34,14 +34,15 @@ are then open in the zero sequence.
 
 | | |
 |---|---|
-| Exciters | `SEXS`, `SCRX`, `EXPIC1`, `ESST4B`, `ESAC1A`, `ESAC6A`, `ESST1A`, `ESST3A`, `EXST1`, `ESDC1A`, `ESDC2A` |
+| Exciters | `SEXS`, `SCRX`, `EXPIC1`, `ESST4B`, `ESAC1A`, `ESAC6A`, `ESST1A`, `ESST3A`, `EXST1`, `ESDC1A`, `ESDC2A`, `EXAC2`, `IEEEX1`, `IEEET1` |
 | Governors | `TGOV1`, `GAST`, `HYGOV`, `IEEEG1`, `IEESGO`, `GGOV1` |
 | Stabilizers | `IEEEST`, `ST2CUT`, `STAB2A` |
 
-Other records are in the `source` section, by the machine they are of. So are those of `ESDC1A` and
-`ESDC2A` with a `VRMAX` of 0, which PSS/E computes, and stabilizers whose exciter is not converted. The simulation has models for
-`SEXS` and `TGOV1` of these. A machine with another exciter or governor keeps its field voltage or its
-mechanical power, which the model's notes say.
+Other records are in the `source` section, by the machine they are of. So are DC exciters
+(`ESDC1A`, `ESDC2A`, `IEEEX1`, `IEEET1`) with a `VRMAX` of 0, which PSS/E computes, and stabilizers
+whose exciter is not converted. The simulation has models for `SEXS` and `TGOV1` of these. A machine
+with another exciter or governor keeps its field voltage or its mechanical power, which the model's
+notes say.
 
 A `GENCLS` without inertia, PSS/E's infinite bus, has one of 10⁶ s.
 
