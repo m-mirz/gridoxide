@@ -101,3 +101,22 @@ Largest differences from Dynawo's own curves after it, read from CGMES and from 
 
 CGMES cannot state a regulator or governor that acts at once: their classes require time constants
 above zero, and the case has 1 ms. With 10 ms, the voltages are up to 2.5e-3 off.
+
+## A round rotor against PSS/E, from its own files
+
+[PowerSimulationsDynamics.jl](https://github.com/NREL-Sienna/PowerSimulationsDynamics.jl) has rotor
+angles that PSS/E computed for a machine, an infinite bus and a load on three buses, where the line
+between the two trips at 1 s. The `.raw` and the `.dyr` are read as a user's would be, so this
+compares the reading as well as the machine. Largest difference of the angle over 20 s:
+
+| Machine | Difference |
+|---|---|
+| `GENROU`, saturation from 1.0 per unit on | 0.09° of 66° |
+| `GENROU`, saturated | 2.5° of 57° |
+| `GENROU`, strongly saturated | 0.8° of 49° |
+| `GENSAL`, saturated | 3.3° of 36° |
+
+The first has a saturation factor of 0 at 1.0 per unit, which no power of the flux gives, and is
+simulated without. The others are apart from the start, by what the saturation curve makes of the same
+two points: PSS/E's is quadratic and gridoxide's a power, and with salient poles PSS/E saturates by the
+transient voltage and gridoxide by the flux in the air gap.

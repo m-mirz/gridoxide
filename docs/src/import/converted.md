@@ -26,6 +26,24 @@ A transformer's connection code is read as the paths it gives the zero sequence 
 and those of a digit per winding (`113`) are; the notes count transformers with others, whose windings
 are then open in the zero sequence.
 
+## Dynamic data
+
+`grid.dyr` beside `grid.raw` is read with it too, and the model can be
+[simulated](../dynamics/index.md) as one from CGMES with a DY profile. Converted are the machines
+(`GENCLS`, `GENROU`, `GENROE`, `GENSAL`, `GENSAE`) and the controls whose blocks a CGMES class has:
+
+| | |
+|---|---|
+| Exciters | `SEXS`, `SCRX`, `EXPIC1`, `ESST4B`, `ESAC1A`, `ESST1A`, `ESDC1A` |
+| Governors | `TGOV1`, `GAST`, `HYGOV`, `IEEEG1`, `IEESGO`, `GGOV1` |
+| Stabilizers | `IEEEST` with a filter of second order, `ST2CUT`, `STAB2A` |
+
+Other records are in the `source` section, by the machine they are of. The simulation has models for
+`SEXS` and `TGOV1` of these. A machine with another exciter or governor keeps its field voltage or its
+mechanical power, which the model's notes say.
+
+A `GENCLS` without inertia, PSS/E's infinite bus, has one of 10⁶ s.
+
 ## Ids
 
 The ids are the mRIDs of the converted objects, and `name` is what the file calls them. An mRID is a

@@ -534,7 +534,7 @@ pub struct Converted {
 }
 
 /// The files beside the one at `path` that add to it, with their contents: the sequence data (`.seq`)
-/// of a PSS/E case, by the same name.
+/// and the dynamic data (`.dyr`) of a PSS/E case, by the same name.
 #[cfg(feature = "import")]
 pub fn beside(path: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let names = cimimport::beside(&path.to_string_lossy(), |name| Path::new(name).is_file());

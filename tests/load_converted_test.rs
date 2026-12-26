@@ -268,3 +268,46 @@ fn a_fault_to_ground_has_the_current_of_the_sequence_data() {
     let found = ratio("delta", &through, "TWO");
     assert!((found - 1.5).abs() < 1e-3, "{found}");
 }
+
+/// The dynamic data beside a file are read with it, and are what the reader of `.dyr` files makes of
+/// them with the machine's base and resistance from the power flow data.
+#[cfg(feature = "dynamics")]
+#[test]
+fn dynamic_data_are_those_of_the_dyr_reader() {
+    use gridoxide::dynamics::dyr::{self, MachineData};
+    use gridoxide::model::dynamics::GeneratorDynamics;
+    use std::collections::HashMap;
+
+    const DYR: &str = "1 'GENROU' 1 8 0.03 0.4 0.05 5 1 1.8 1.7 0.3 0.55 0.22 0.15 0 0 /
+        1 'SEXS' 1 0.1 1 200 0.05 -4 5 /
+        1 'TGOV1' 1 0.05 0.5 1.1 0.1 1 5 0.2 /";
+    let dir = fresh("load-converted-dyr");
+    let path = dir.join("faults.raw");
+    std::fs::write(&path, FAULTS_RAW).unwrap();
+    std::fs::write(dir.join("faults.dyr"), DYR).unwrap();
+    let read = model(&[path], &ReadOptions::default()).unwrap();
+    let units: Vec<_> = (read.generators.iter())
+        .filter_map(|(_, g)| match &g.dynamics {
+            Some(GeneratorDynamics::SynchronousMachine(unit)) => Some(unit),
+            _ => None,
+        })
+        .collect();
+    let [unit] = units[..] else {
+        panic!("{units:?}");
+    };
+
+    let key = (1, "1".to_string());
+    let data = MachineData {
+        mbase: 100.0,
+        ra: 0.01,
+    };
+    let (own, _) = dyr::to_units(
+        &dyr::parse(DYR).unwrap(),
+        &HashMap::from([(1, 0)]),
+        &HashMap::from([(key, (data, 0.2))]),
+    )
+    .unwrap();
+    assert_eq!(unit.machine, own[0].machine);
+    assert_eq!(unit.avr, own[0].avr);
+    assert_eq!(unit.gov, own[0].gov);
+}

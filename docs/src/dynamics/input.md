@@ -77,6 +77,10 @@ Free-format records terminated by `/`, spanning any number of lines:
      1 'SEXS'   '1 '  0.10  1.00  200.0  0.05  -5.0  5.0  /
 ```
 
+A case with its power flow data is read as one: `grid.dyr` beside `grid.raw` goes with it into
+`gridoxide::load::model`, [converted to CGMES in memory](../import/converted.md#dynamic-data). What
+follows is of the reader of the `.dyr` alone, for a network that comes from elsewhere.
+
 **A `.dyr` cannot stand alone.** Two things every machine model needs are simply not in it — the MVA
 rating and the armature resistance, which are the `.raw`'s `MBASE` and `ZSORCE` — and neither is the
 bus numbering. All three are demanded from the caller rather than invented, and the error message
