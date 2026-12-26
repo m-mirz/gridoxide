@@ -1,0 +1,155 @@
+//! PSS/E and PowerFactory files, which `load::model` converts to CGMES in memory: the model is the one
+//! read from the CGMES files the same conversion writes.
+
+use std::path::{Path, PathBuf};
+
+use gridoxide::load::{Buses, Format, ReadOptions, detect, load, model};
+use gridoxide::model::{Kind, Model};
+
+const TWO_RAW: &str = "0, 100.0, 33, 0, 0, 50.0
+TWO
+
+1,'ONE',110,3,1,1,1,1.02,0
+2,'TWO',110,1,1,1,1,0.98,-3
+0 / BUS
+2,'1',1,1,1,30,10
+0 / LOAD
+0 / SHUNT
+1,'1',50,10,99,-99,1.02,0,100,0,1,0,0,1,1,100,80,10
+0 / GENERATOR
+1,2,'1',0.01,0.1,0.02
+0 / BRANCH
+Q
+";
+
+const TWO_DGS: &str = "$$General;ID(a:40);Descr(a:40);Val(a:40)
+1;Version;5.0
+$$ElmNet;ID(a:40);loc_name(a:40);fold_id(p);frnom(r)
+2;Net;;50
+$$ElmTerm;ID(a:40);loc_name(a:40);fold_id(p);iUsage(i);uknom(r);outserv(i)
+10;ONE;2;0;110;0
+11;TWO;2;0;110;0
+$$StaCubic;ID(a:40);loc_name(a:40);fold_id(p);obj_bus(i);obj_id(p)
+20;C1;10;0;30
+21;C2;11;1;30
+22;C3;10;0;32
+23;C4;11;0;33
+$$ElmLne;ID(a:40);loc_name(a:40);fold_id(p);typ_id(p);dline(r);fline(r);nlnum(i);outserv(i)
+30;L1;2;60;10;1;1;0
+$$TypLne;ID(a:40);loc_name(a:40);sline(r);rline(r);xline(r);cline(r)
+60;AC;0.6;0.1;0.4;0.01
+$$ElmXnet;ID(a:40);loc_name(a:40);fold_id(p);bustp(a:2);usetp(r);phiini(r);outserv(i)
+32;Grid;2;SL;1.02;0;0
+$$ElmLod;ID(a:40);loc_name(a:40);fold_id(p);mode_inp(a:3);plini(r);qlini(r);scale0(r);outserv(i)
+33;D1;2;PQ;30;10;1;0
+";
+
+/// An empty directory for the test `name`.
+fn fresh(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The file `name` read as it is, and through the CGMES files it is converted to.
+fn both(dir: &Path, name: &str, text: &str, options: &ReadOptions) -> [Model; 2] {
+    let file = dir.join(name);
+    std::fs::write(&file, text).unwrap();
+    let cgmes = dir.join("cgmes");
+    std::fs::create_dir_all(&cgmes).unwrap();
+    let written = cimimport::convert(name, text.as_bytes(), &Default::default()).unwrap();
+    for (name, xml) in &written.files {
+        std::fs::write(cgmes.join(name), xml).unwrap();
+    }
+    let direct = model(&[file], options).unwrap();
+    let said: Vec<&String> = (direct.notes.iter())
+        .filter(|n| n.kind == Kind::Conversion)
+        .map(|n| &n.text)
+        .collect();
+    assert_eq!(said, written.notes.iter().collect::<Vec<_>>(), "{name}");
+    [direct, model(&[cgmes], options).unwrap()]
+}
+
+/// All a model says, without its tables' lookups by id, which a hash map prints in any order, and
+/// the count of its changes.
+fn content(model: &Model) -> Vec<String> {
+    let all = format!("{model:#?}");
+    let lookup = |line: &str| line.contains("\": ") && line.starts_with('"');
+    let own = |line: &str| lookup(line) || line.starts_with("revision: ");
+    let lines = all.lines().filter(|line| !own(line.trim_start()));
+    lines.map(str::to_string).collect()
+}
+
+#[test]
+fn a_file_is_the_model_of_the_cgmes_it_is_converted_to() {
+    for (name, text) in [("two.raw", TWO_RAW), ("two.dgs", TWO_DGS)] {
+        for buses in [Buses::Switches, Buses::Reported] {
+            let options = ReadOptions {
+                buses,
+                ..Default::default()
+            };
+            let dir = fresh(&format!("load-converted-{name}"));
+            let [mut direct, mut through_files] = both(&dir, name, text, &options);
+            // Named after the file and the directory, and the conversion's notes are the file's.
+            direct.name.clear();
+            through_files.name.clear();
+            direct.notes.retain(|n| n.kind != Kind::Conversion);
+            let (direct, through_files) = (content(&direct), content(&through_files));
+            for (ours, theirs) in direct.iter().zip(&through_files) {
+                assert_eq!(ours, theirs, "{name}, {buses:?}");
+            }
+            assert_eq!(direct.len(), through_files.len(), "{name}, {buses:?}");
+        }
+    }
+}
+
+#[test]
+fn the_format_is_told_by_the_extension() {
+    let dir = fresh("load-converted-format");
+    for (name, text, format) in [
+        ("two.raw", TWO_RAW, Format::Psse),
+        ("TWO.RAW", TWO_RAW, Format::Psse),
+        ("two.dgs", TWO_DGS, Format::Dgs),
+    ] {
+        let file = dir.join(name);
+        std::fs::write(&file, text).unwrap();
+        assert_eq!(detect(&file), Some(format));
+        let network = load(file.to_str().unwrap()).unwrap();
+        assert_eq!(network.format, format);
+        let mut labels = network.labels.clone();
+        labels.sort();
+        assert_eq!(labels, ["ONE", "TWO"], "{name}");
+        assert!(network.solve(&Default::default()).unwrap().converged());
+    }
+}
+
+#[test]
+fn measurements_refer_to_the_converted_objects() {
+    let dir = fresh("load-converted-measured");
+    let [direct, _] = both(&dir, "two.raw", TWO_RAW, &Default::default());
+    let options = |id: &str| {
+        let list = format!(
+            r#"{{"measurements": [{{"kind": "vm", "node": "{id}", "value": 1.02, "sigma": 0.01}}]}}"#
+        );
+        let path = dir.join("meters.json");
+        std::fs::write(&path, list).unwrap();
+        ReadOptions {
+            measurements: Some(path),
+            buses: Buses::Reported,
+            ..Default::default()
+        }
+    };
+    let file = [dir.join("two.raw")];
+    let reported = ReadOptions {
+        buses: Buses::Reported,
+        ..Default::default()
+    };
+    let nodes = model(&file, &reported).unwrap().nodes;
+    let measured = model(&file, &options(&nodes.ids()[0])).unwrap();
+    assert_eq!(
+        (direct.measurements.len(), measured.measurements.len()),
+        (0, 1)
+    );
+    model(&file, &options("no-such-node")).unwrap_err();
+}

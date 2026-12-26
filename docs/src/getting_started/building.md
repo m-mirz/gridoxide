@@ -49,10 +49,11 @@ each GitHub release carries it for Linux, Windows and macOS.
 
 `gridox --help` prints the full argument list. `solve`, `dc`, `sensitivity`, `qv` and
 `continuation` read any network: a [power-grid-model JSON](../cgmes/index.md) document (`.json`),
-MATPOWER (`.m`), UCTE-DEF (`.uct`), IIDM (`.xiidm`) or CGMES, each format behind its importer
+MATPOWER (`.m`), UCTE-DEF (`.uct`), IIDM (`.xiidm`), [PSS/E or PowerFactory](../import/converted.md)
+(`.raw`, `.rawx`, `.dgs`) or CGMES, each format behind its importer
 feature. `estimate` reads power-grid-model JSON with its sensors, and CGMES and MATPOWER with a
 [measurement file](../state_estimation/index.md#from-a-matpower-case). `opf case.m` solves what `runopf` would, from the case's own `gencost`
-and limits. `short-circuit` reads power-grid-model JSON, MATPOWER and
+and limits. `short-circuit` reads power-grid-model JSON, MATPOWER, PSS/E, PowerFactory and
 CGMES. The DC `opf` reads power-grid-model JSON alone, with its companion costs; `switches` reads CGMES profiles.
 
 | Command | What it does |

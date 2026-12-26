@@ -78,6 +78,7 @@
 - [Reading UCTE-DEF Input](./import/ucte.md)
 - [Reading IIDM Input](./import/iidm.md)
 - [Reading MATPOWER Input](./import/matpower.md)
+- [Reading PSS/E and PowerFactory Input](./import/converted.md)
 
 # CGMES Data Model
 

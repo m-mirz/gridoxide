@@ -43,7 +43,7 @@ const PUBLISHED: &[(&str, f64, f64)] = &[
     ("pglib_opf_case1354_pegase", 1.2182e6, 1.2588e6),
 ];
 
-fn converted(name: &str) -> (MatpowerCase, CimDataset) {
+fn converted(name: &str) -> (MatpowerCase, CimDataset, GridoxFile) {
     let variant = name.rsplit_once("__").map_or("", |(_, v)| v);
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/benchmark-grids/pglib")
@@ -72,14 +72,28 @@ fn converted(name: &str) -> (MatpowerCase, CimDataset) {
         .collect();
     let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
     let ds = load_profiles(&refs).expect("decode the converted profiles");
-    (matpower::parse(&text).unwrap(), ds)
+    let case = matpower::parse(&text).unwrap();
+    let file = gridox_file(&model);
+    assert_eq!(file.costs.len(), case.gens.len());
+    (case, ds, file)
+}
+
+/// The case's `.gridox.json` with what its conversion left out and no more.
+fn unread(converted: &cimimport::Converted) -> GridoxFile {
+    GridoxFile {
+        models: converted.models.clone(),
+        source: Some(serde_json::from_str(&converted.source.to_json("case.m")).unwrap()),
+        ..Default::default()
+    }
 }
 
 /// The case's `.gridox.json`, as it is kept: written, and read back.
-fn gridox_file(case: &MatpowerCase, ds: &CimDataset) -> GridoxFile {
-    let file = matpower::gridox_file(case, ds).unwrap();
-    assert_eq!(file.costs.len(), case.gens.len());
-    GridoxFile::parse(&file.to_json()).unwrap()
+fn gridox_file(converted: &cimimport::Converted) -> GridoxFile {
+    let mut file = unread(converted);
+    matpower::take_from_source(&mut file).unwrap();
+    let read = GridoxFile::parse(&file.to_json()).unwrap();
+    assert_eq!(read, file);
+    read
 }
 
 fn model(ds: &CimDataset, costs: &GridoxFile) -> Model {
@@ -196,8 +210,8 @@ fn compare(large: bool) {
         .iter()
         .filter(|(name, ..)| (*name == "pglib_opf_case1354_pegase") == large)
     {
-        let (case, ds) = converted(name);
-        let through = model(&ds, &gridox_file(&case, &ds));
+        let (case, ds, file) = converted(name);
+        let through = model(&ds, &file);
         let through_ac = network(&through, RatedQuantity::ApparentPower);
         let through_dc = from_model::dc_problem(&through, DcApproximation::IgnoreG)
             .unwrap()
@@ -243,8 +257,8 @@ fn compare(large: bool) {
 #[test]
 fn current_ratings_are_held_in_amperes() {
     for name in ["pglib_opf_case30_ieee", "pglib_opf_case118_ieee"] {
-        let (case, ds) = converted(name);
-        let model = model(&ds, &gridox_file(&case, &ds));
+        let (_, ds, file) = converted(name);
+        let model = model(&ds, &file);
         let amperes = network(&model, RatedQuantity::Current);
         let result = ac(amperes.clone(), AcOpfFormulation::default());
 
@@ -302,8 +316,8 @@ fn current_ratings_are_held_in_amperes() {
 /// Where every voltage is 1, a current rating and an MVA rating are one limit.
 #[test]
 fn the_two_readings_of_a_rating_meet_at_nominal_voltage() {
-    let (case, ds) = converted("pglib_opf_case14_ieee");
-    let model = model(&ds, &gridox_file(&case, &ds));
+    let (_, ds, file) = converted("pglib_opf_case14_ieee");
+    let model = model(&ds, &file);
     let slack = |ratings, volts: f64| {
         let network = network(&model, ratings);
         let (n, limits) = (network.n_buses, network.end_limits.len());
@@ -332,8 +346,8 @@ fn the_two_readings_of_a_rating_meet_at_nominal_voltage() {
 /// The analytic Jacobian and Hessian of a current rating, against central differences.
 #[test]
 fn the_derivatives_of_a_current_rating_are_its_own() {
-    let (case, ds) = converted("pglib_opf_case14_ieee");
-    let model = model(&ds, &gridox_file(&case, &ds));
+    let (_, ds, file) = converted("pglib_opf_case14_ieee");
+    let model = model(&ds, &file);
     let network = network(&model, RatedQuantity::Current);
     for formulation in [AcOpfFormulation::BusInjection, AcOpfFormulation::BranchFlow] {
         let model = AcOpf::build(
@@ -404,8 +418,8 @@ fn the_derivatives_of_a_current_rating_are_its_own() {
 /// A rating's price is what relaxing it saves, in both readings of it.
 #[test]
 fn the_price_of_a_rating_is_what_more_of_it_saves() {
-    let (case, ds) = converted("pglib_opf_case30_ieee");
-    let model = model(&ds, &gridox_file(&case, &ds));
+    let (_, ds, file) = converted("pglib_opf_case30_ieee");
+    let model = model(&ds, &file);
     for ratings in [RatedQuantity::Current, RatedQuantity::ApparentPower] {
         let network = network(&model, ratings);
         let result = ac(network.clone(), AcOpfFormulation::default());
@@ -440,28 +454,86 @@ fn the_price_of_a_rating_is_what_more_of_it_saves() {
 /// The file names the model it was made from, and a case without costs still gives its limits.
 #[test]
 fn the_file_belongs_to_the_converted_model() {
-    let (mut case, ds) = converted("pglib_opf_case14_ieee");
+    let (case, ds, file) = converted("pglib_opf_case14_ieee");
     let fit = |file: &GridoxFile| gridoxide::cgmes::gridox::fit(file, &ds).1;
-    let file = gridox_file(&case, &ds);
     assert_eq!(file.currency.as_deref(), Some("USD"));
     assert_eq!(fit(&file).same_model, Some(true));
     assert!(fit(&file).missing.is_empty());
 
-    let limits = file.angle_limits;
-    assert_eq!(limits.len(), case.branch.len());
-    // Another model has none of the generators.
-    let error = matpower::gridox_file(&case, &CimDataset::default()).unwrap_err();
-    assert!(error.to_string().contains("none of the case's generators"));
-    case.gencost = None;
-    let file = matpower::gridox_file(&case, &ds).unwrap();
-    assert!(file.costs.is_empty() && file.currency.is_none());
-    assert_eq!(file.angle_limits, limits);
+    assert_eq!(file.angle_limits.len(), case.branch.len());
+    // Nothing is in two places.
+    assert_eq!(file.source, None);
+}
+
+const TWO: &str = "function mpc = two
+mpc.version = '2';
+mpc.baseMVA = 100;
+mpc.bus = [1 3 0 0 0 0 1 1 0 110 1 1.1 0.9; 2 1 50 10 0 0 1 0.98 -2 220 1 1.1 0.9];
+mpc.gen = [1 50 10 99 -99 1 100 1 100 0; 2 0 0 9 -9 1 100 1 10 0];
+mpc.branch = [1 2 0.01 0.1 0 100 0 0 1 0 1 -20 30];
+";
+
+/// What of a case is not moved stays, and is not lost with what is.
+#[test]
+fn only_what_is_read_is_moved_out_of_the_source() {
+    let of = |gencost: &str| {
+        let text = format!("{TWO}mpc.gencost = [{gencost}];\n");
+        let converted = cimimport::matpower("two", &text, &Default::default()).unwrap();
+        let mut file = unread(&converted);
+        let error = matpower::take_from_source(&mut file).err();
+        assert_eq!(GridoxFile::parse(&file.to_json()).unwrap(), file);
+        // The bus of the higher voltage is the second, where the converter puts end 1.
+        let [limit] = &file.angle_limits[..] else {
+            panic!("{file:?}");
+        };
+        assert_eq!((limit.min, limit.max), (Some(-30.0), Some(20.0)));
+        (file, error.map(|e| e.to_string()))
+    };
+    let tables = |file: &GridoxFile| -> Vec<(String, String)> {
+        let records = file.source.iter().flat_map(|s| &s.records);
+        records.map(|r| (r.table.clone(), r.key.clone())).collect()
+    };
+    let at = |table: &str, key: &str| (table.to_string(), key.to_string());
+
+    // Starting costs something, and reactive power has costs of its own.
+    let active = "2 7 0 2 5 1 0; 2 0 0 2 8 0 0";
+    let (file, error) = of(&format!("{active}; 2 0 0 2 1 0 0; 2 0 0 2 2 0 0"));
+    assert_eq!((error, file.costs.len()), (None, 2));
+    assert_eq!(
+        tables(&file),
+        [
+            at("gencost", "1"),
+            at("gencost_q", "1"),
+            at("gencost_q", "2")
+        ]
+    );
+    let start = &file.source.as_ref().unwrap().records[0].fields;
+    assert_eq!(serde_json::json!(start), serde_json::json!({"STARTUP": 7}));
+
+    // One cost that cannot be read leaves all where they are.
+    for (gencost, why) in [
+        (
+            "2 0 0 4 1 1 5 1; 2 0 0 2 8 0 0 0",
+            "row 1: a polynomial cost of degree 3",
+        ),
+        (
+            "2 0 0 2 8 0 0 0; 1 0 0 2 5 0 5 9",
+            "row 2: the points' outputs do not rise",
+        ),
+        ("2 0 0 2 8 0", "another number of rows"),
+    ] {
+        let (file, error) = of(gencost);
+        let error = error.unwrap();
+        assert!(error.contains(why), "{gencost}: {error}");
+        assert!(file.costs.is_empty() && file.currency.is_none());
+        assert_eq!(tables(&file).len(), gencost.split(';').count());
+    }
 }
 
 #[test]
 fn a_model_without_usable_costs_is_refused() {
-    let (case, ds) = converted("pglib_opf_case14_ieee");
-    let mut foreign = gridox_file(&case, &ds);
+    let (_, ds, file) = converted("pglib_opf_case14_ieee");
+    let mut foreign = file;
     for c in &mut foreign.costs {
         c.machine = format!("{}x", c.machine);
     }
@@ -474,8 +546,8 @@ fn a_model_without_usable_costs_is_refused() {
 /// A machine without a cost stays at its SSH's P, and the rest is dispatched around it.
 #[test]
 fn a_machine_without_a_cost_is_held() {
-    let (case, ds) = converted("pglib_opf_case14_ieee");
-    let all = gridox_file(&case, &ds);
+    let (_, ds, file) = converted("pglib_opf_case14_ieee");
+    let all = file;
     let mut costs = all.clone();
     // The smaller of the two that have a range: the others could not meet the demand without
     // the larger.
@@ -502,8 +574,8 @@ fn a_machine_without_a_cost_is_held() {
 /// optimal voltages, arrives at the optimum's state and overloads nothing.
 #[test]
 fn a_power_flow_on_the_optimal_dispatch_overloads_nothing() {
-    let (case, ds) = converted("pglib_opf_case118_ieee");
-    let mut model = model(&ds, &gridox_file(&case, &ds));
+    let (_, ds, file) = converted("pglib_opf_case118_ieee");
+    let mut model = model(&ds, &file);
     let optimum = from_model::solve(&model, AcOpfOptions::default()).unwrap();
     assert_eq!(optimum.status, OptStatus::Optimal);
     for (id, output) in optimum.generators.iter() {
@@ -554,8 +626,8 @@ fn the_optima_with_current_ratings_are_the_recorded_ones() {
         ("pglib_opf_case118_ieee__sad", 105137.023398),
         ("pglib_opf_case300_ieee", 559798.449944),
     ] {
-        let (case, ds) = converted(name);
-        let model = model(&ds, &gridox_file(&case, &ds));
+        let (_, ds, file) = converted(name);
+        let model = model(&ds, &file);
         let result = from_model::solve(&model, AcOpfOptions::default()).unwrap();
         assert_eq!(result.status, OptStatus::Optimal, "{name}");
         let apart = gap(result.cost, cost);

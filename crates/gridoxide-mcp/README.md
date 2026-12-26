@@ -5,7 +5,8 @@ networks, built on [gridoxide](https://github.com/m-mirz/gridoxide). It lets an 
 questions about a network: how big it is, whether it solves, which buses sit furthest from
 nominal voltage and which branches carry the most.
 
-It reads MATPOWER cases (`.m`), UCTE-DEF (`.uct`), PowSyBl IIDM (`.xiidm`) and directories of
+It reads MATPOWER cases (`.m`), UCTE-DEF (`.uct`), PowSyBl IIDM (`.xiidm`), PSS/E (`.raw`,
+`.rawx`), PowerFactory (`.dgs`) and directories of
 CGMES profiles. Every tool reads; none writes a file.
 
 | Tool | |

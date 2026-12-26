@@ -130,6 +130,9 @@ mod injection_hessian_test;
 mod klu_jacobian_test;
 #[path = "klu_native_jacobian_test.rs"]
 mod klu_native_jacobian_test;
+#[cfg(feature = "import")]
+#[path = "load_converted_test.rs"]
+mod load_converted_test;
 #[cfg(all(feature = "matpower", feature = "opf"))]
 #[path = "matpower_opf_test.rs"]
 mod matpower_opf_test;

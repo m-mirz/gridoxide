@@ -70,7 +70,7 @@ exclude = [
 # always-compiled file into a feature-gated module is unresolved without that
 # feature, which is what `cargo doc` with no features reports and what it should.
 [package.metadata.docs.rs]
-features = ["cgmes", "ucte", "iidm", "opf", "rao", "dynamics", "capi", "python"]
+features = ["cgmes", "ucte", "iidm", "import", "opf", "rao", "dynamics", "capi", "python"]
 
 [lib]
 crate-type = ["cdylib", "rlib", "staticlib"]
@@ -108,6 +108,8 @@ serde_json = "1.0"
 # makes the dependency's name match. It replaced 0.3's `cimoxide-decoder` and
 # `cimoxide-structs` — see docs/src/reference/provenance.md.
 cimmodel = { package = "cimoxide-model", version = "0.9.0", optional = true }
+# cimoxide's converters of other formats to CGMES; see the `import` feature.
+cimimport = { package = "cimoxide-import", version = "0.9.0", optional = true }
 
 [build-dependencies]
 bindgen = { version = "0.72", optional = true }
@@ -150,6 +152,9 @@ python = ["dep:pyo3", "matpower"]
 # PGM-JSON input and shouldn't pay for cimmodel's own dependency tree or
 # build time.
 cgmes = ["dep:cimmodel"]
+# Reads PSS/E (`.raw`, `.rawx`) and PowerFactory (`.dgs`) files by converting them to a CGMES
+# model in memory (`load::converted`), with cimoxide's `cimoxide-import`. Pure Rust.
+import = ["cgmes", "dep:cimimport"]
 # Reads UCTE-DEF network files (src/ucte.rs) — the fixed-column format the
 # continental-European TSOs exchanged snapshots in before CGMES, and the one
 # most published remedial-action test material is still written in.

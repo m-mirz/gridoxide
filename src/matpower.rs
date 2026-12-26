@@ -694,7 +694,7 @@ pub fn to_model(case: &MatpowerCase) -> Result<crate::model::Model, MatpowerErro
         let (r, x, b) = (br[BR_R] * ohm, br[BR_X] * ohm, br[BR_B] / ohm);
         let in_service = (br[BR_STATUS] != 0.0).into();
         let rating_mva = limit(br, RATE_A).filter(|rate| *rate > 0.0);
-        let (angle_min, angle_max) = angle_range(br);
+        let (angle_min, angle_max) = angle_range(br.get(ANGMIN).copied(), br.get(ANGMAX).copied());
         if br[TAP] == 0.0 && br[SHIFT] == 0.0 && kv_from == kv_to {
             lines.insert(
                 id,
@@ -930,109 +930,103 @@ pub fn bus_of_id(id: &str) -> Option<u64> {
 
 /// A branch row's `ANGMIN` and `ANGMAX`, degrees, where they limit: a side that is 0 or at ±360
 /// degrees or beyond does not, as `makeAang` reads it.
-fn angle_range(br: &[f64]) -> (Option<f64>, Option<f64>) {
-    let side = |column: usize, limits: fn(f64) -> bool| {
-        br.get(column)
-            .copied()
-            .filter(|angle| *angle != 0.0 && limits(*angle))
-    };
-    (side(ANGMIN, |a| a > -360.0), side(ANGMAX, |a| a < 360.0))
+fn angle_range(min: Option<f64>, max: Option<f64>) -> (Option<f64>, Option<f64>) {
+    (
+        min.filter(|a| *a != 0.0 && *a > -360.0),
+        max.filter(|a| *a != 0.0 && *a < 360.0),
+    )
 }
 
-/// What the case says that its conversion to CGMES cannot, as the `.gridox.json` file that belongs
-/// to the converted model `ds`: `mpc.gencost`, and the limits on angle differences. Empty for a
-/// case with neither.
+/// Moves what an OPF reads out of the `source` section of a converted case's `.gridox.json` file
+/// into its own: `gencost` to [`costs`](crate::gridox_file::GridoxFile::costs), `ANGMIN` and
+/// `ANGMAX` to [`angle_limits`](crate::gridox_file::GridoxFile::angle_limits). The other fields of
+/// those rows, and a file of another format, stay as they are.
 ///
-/// The rows are found in the model by the descriptions its converter gives what they became:
-/// `MATPOWER gen 3` and `MATPOWER branch 3` by 1-based row, `MATPOWER bus 7` by number. A row
-/// without an object is left out.
-///
-/// Refused: costs that [`to_model`] does not read, and costs for a model with none of the
-/// case's generators.
-#[cfg(all(feature = "opf", feature = "cgmes"))]
-pub fn gridox_file(
-    case: &MatpowerCase,
-    ds: &crate::cgmes::CimDataset,
-) -> Result<crate::gridox_file::GridoxFile, MatpowerError> {
-    use crate::gridox_file::{BranchAngleLimit, GridoxFile, MachineCost};
+/// Costs move together or not at all: a grid priced in part has another optimum, and nothing to say
+/// so. An error is why they did not. The angle limits have moved all the same.
+#[cfg(feature = "opf")]
+pub fn take_from_source(file: &mut crate::gridox_file::GridoxFile) -> Result<(), MatpowerError> {
+    use crate::gridox_file::{BranchAngleLimit, MachineCost, Source, check_curve};
 
-    let of_class = |class: &str| ds.by_type.get(class).into_iter().flatten();
-    let mut file = GridoxFile {
-        models: of_class("FullModel").cloned().collect(),
-        ..Default::default()
+    let Some(source) = file.source.as_mut().filter(|s| s.format == "matpower") else {
+        return Ok(());
     };
-    if case.gencost.is_some() {
-        let machines: HashMap<usize, &String> = of_class("SynchronousMachine")
-            .filter_map(|id| Some((described(ds, id, "MATPOWER gen ")?, id)))
-            .collect();
-        for (k, cost) in active_costs(case)?.iter().enumerate() {
-            let cost = cost_curve(cost, k)?;
-            if let Some(machine) = machines.get(&(k + 1)) {
-                file.costs.push(MachineCost {
-                    machine: machine.to_string(),
-                    cost,
-                });
-            }
-        }
-        if file.costs.is_empty() && !case.gens.is_empty() {
-            return Err(MatpowerError::Unsupported(
-                "the model has none of the case's generators".into(),
-            ));
-        }
-        // MATPOWER's costs are in dollars.
-        file.currency = Some("USD".into());
-    }
-
-    // Each row's equipment, and the number of the bus its first terminal is at: the converter may
-    // have turned the branch round.
-    let mut branches: HashMap<usize, (&str, usize)> = HashMap::new();
-    for id in of_class("Terminal") {
-        let Some(terminal) = ds.entries.get(id) else {
+    for record in source.records.iter_mut().filter(|r| r.table == "branch") {
+        let [branch] = &record.objects[..] else {
             continue;
         };
-        if terminal.get_str("ACDCTerminal.sequenceNumber") != Some("1") {
-            continue;
-        }
-        let (Some(equipment), Some(node)) = (
-            terminal.get_ref("Terminal.ConductingEquipment"),
-            terminal.get_ref("Terminal.TopologicalNode"),
-        ) else {
-            continue;
-        };
-        if let (Some(row), Some(bus)) = (
-            described(ds, equipment, "MATPOWER branch "),
-            described(ds, node, "MATPOWER bus "),
-        ) {
-            branches.insert(row, (equipment, bus));
-        }
-    }
-    for (k, br) in case.branch.iter().enumerate() {
-        let Some((branch, first_bus)) = branches.get(&(k + 1)) else {
-            continue;
-        };
-        let reversed = br.first() != Some(&(*first_bus as f64));
-        let (min, max) = match angle_range(br) {
+        let given = |name: &str| record.fields.get(name).and_then(number);
+        let (min, max) = match angle_range(given("ANGMIN"), given("ANGMAX")) {
             (None, None) => continue,
-            (min, max) if reversed => (max.map(|a| -a), min.map(|a| -a)),
+            (Some(min), Some(max)) if min > max => continue,
+            (min, max) if record.reversed => (max.map(|a| -a), min.map(|a| -a)),
             range => range,
         };
         file.angle_limits.push(BranchAngleLimit {
-            branch: branch.to_string(),
+            branch: branch.clone(),
             min,
             max,
         });
+        record.fields.remove("ANGMIN");
+        record.fields.remove("ANGMAX");
     }
-    Ok(file)
+
+    let costs = |source: &Source| {
+        let rows = source.records.iter().filter(|r| r.table == "gencost");
+        rows.enumerate()
+            .map(|(k, record)| {
+                let [machine] = &record.objects[..] else {
+                    return Err(MatpowerError::Unsupported(
+                        "mpc.gencost has another number of rows than one or two per generator"
+                            .into(),
+                    ));
+                };
+                let of = |name: &str| record.fields.get(name).and_then(number);
+                let mut row: Vec<f64> = ["MODEL", "STARTUP", "SHUTDOWN", "NCOST"]
+                    .into_iter()
+                    .map_while(of)
+                    .collect();
+                if let Some(serde_json::Value::Array(cost)) = record.fields.get("COST") {
+                    row.extend(cost.iter().map_while(number));
+                }
+                check_columns("gencost", std::slice::from_ref(&row), COST)?;
+                let cost = cost_curve(&row, k)?;
+                check_curve(&cost).map_err(|e| {
+                    MatpowerError::Unsupported(format!("mpc.gencost row {}: {e}", k + 1))
+                })?;
+                Ok(MachineCost {
+                    machine: machine.clone(),
+                    cost,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let costs = costs(source);
+    if let Ok(costs) = &costs
+        && !costs.is_empty()
+    {
+        file.costs.extend(costs.iter().cloned());
+        // MATPOWER's costs are in dollars.
+        file.currency = Some("USD".into());
+        for record in source.records.iter_mut().filter(|r| r.table == "gencost") {
+            for name in ["MODEL", "NCOST", "COST"] {
+                record.fields.remove(name);
+            }
+            // Of starting and stopping, only what costs anything.
+            record.fields.retain(|_, v| number(v) != Some(0.0));
+        }
+    }
+    source.records.retain(|r| !r.fields.is_empty());
+    if source.records.is_empty() {
+        file.source = None;
+    }
+    costs.map(|_| ())
 }
 
-/// The number the description of the object `id` ends in, after `what`.
-#[cfg(all(feature = "opf", feature = "cgmes"))]
-fn described(ds: &crate::cgmes::CimDataset, id: &str, what: &str) -> Option<usize> {
-    let description = ds
-        .entries
-        .get(id)?
-        .get_str("IdentifiedObject.description")?;
-    description.strip_prefix(what)?.parse().ok()
+/// A field of a source record as a number; those JSON has not are text.
+#[cfg(feature = "opf")]
+fn number(value: &serde_json::Value) -> Option<f64> {
+    value.as_f64().or_else(|| value.as_str()?.parse().ok())
 }
 
 /// `mpc.gencost`, its rows checked to be one active-power cost per generator.

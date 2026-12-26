@@ -20,6 +20,10 @@ pub enum Format {
     Ucte,
     Iidm,
     Matpower,
+    /// Read by converting it to CGMES.
+    Psse,
+    /// Read by converting it to CGMES.
+    Dgs,
 }
 
 impl Format {
@@ -29,6 +33,8 @@ impl Format {
             Format::Ucte => "UCTE-DEF",
             Format::Iidm => "IIDM",
             Format::Matpower => "MATPOWER",
+            Format::Psse => "PSS/E",
+            Format::Dgs => "PowerFactory DGS",
         }
     }
 }
@@ -48,11 +54,18 @@ pub fn detect(path: &Path) -> Option<Format> {
         });
         return (cfg!(feature = "cgmes") && has_xml).then_some(Format::Cgmes);
     }
+    of_file(path)
+}
+
+/// The format of a file by its extension, where it is not CGMES.
+fn of_file(path: &Path) -> Option<Format> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
         "m" if cfg!(feature = "matpower") => Some(Format::Matpower),
         "uct" | "ucte" if cfg!(feature = "ucte") => Some(Format::Ucte),
         "xiidm" if cfg!(feature = "iidm") => Some(Format::Iidm),
+        "raw" | "rawx" if cfg!(feature = "import") => Some(Format::Psse),
+        "dgs" if cfg!(feature = "import") => Some(Format::Dgs),
         _ => None,
     }
 }
@@ -306,21 +319,18 @@ fn from_to(lines: &[Line], transformers: &[Transformer], labels: &[String]) -> V
     .collect()
 }
 
-/// Reads the network at `path` into a [`Model`](crate::model::Model): a `.m`, `.uct` or `.xiidm` file,
-/// or a directory of CGMES profiles (or one of them, standing for its directory), by the buses
+/// Reads the network at `path` into a [`Model`](crate::model::Model): a `.m`, `.uct`, `.xiidm`,
+/// `.raw`, `.rawx` or `.dgs` file, or a directory of CGMES profiles (or one of them, standing for its directory), by the buses
 /// other programs report.
 pub fn open(path: &str) -> Result<(crate::model::Model, Format), String> {
     let path = Path::new(path);
-    let extension = path.extension().and_then(|e| e.to_str());
-    let format = match extension.map(str::to_ascii_lowercase).as_deref() {
-        Some("m") if cfg!(feature = "matpower") => Format::Matpower,
-        Some("uct" | "ucte") if cfg!(feature = "ucte") => Format::Ucte,
-        Some("xiidm") if cfg!(feature = "iidm") => Format::Iidm,
-        _ if cfg!(feature = "cgmes") => Format::Cgmes,
-        _ => {
+    let format = match of_file(path) {
+        Some(format) => format,
+        None if cfg!(feature = "cgmes") => Format::Cgmes,
+        None => {
             return Err(format!(
-                "cannot tell what `{}` is; expected a .uct, .xiidm, .m, or a directory of CGMES \
-                 profiles",
+                "cannot tell what `{}` is; expected a .uct, .xiidm, .m, .raw, .rawx, .dgs, or a \
+                 directory of CGMES profiles",
                 path.display()
             ));
         }
@@ -466,14 +476,8 @@ fn cgmes(
     profiles: &[std::path::PathBuf],
     options: &ReadOptions,
 ) -> Result<crate::model::Model, String> {
-    use crate::cgmes::CgmesTopologyMode;
     let refs: Vec<&Path> = profiles.iter().map(|p| p.as_path()).collect();
     let ds = crate::cgmes::load_profiles(&refs).map_err(|e| e.to_string())?;
-    let mode = match options.buses {
-        Buses::Reported => reported_buses(&ds),
-        Buses::Switches => CgmesTopologyMode::Auto,
-    };
-    let mut model = crate::cgmes::model::to_model(&ds, mode).map_err(|e| e.to_string())?;
     let mut dirs: Vec<&Path> = refs.iter().filter_map(|p| p.parent()).collect();
     dirs.sort();
     dirs.dedup();
@@ -481,12 +485,30 @@ fn cgmes(
         [dir] => gridox_file(dir)?,
         _ => None,
     };
+    if let (Some(file), Some(_)) = (&mut beside, &options.measurements) {
+        // Those of the options replace them.
+        file.measurements = Default::default();
+    }
+    let mut model = of_dataset(&ds, options)?;
+    if let Some(file) = beside {
+        crate::cgmes::model::add_gridox(&mut model, &ds, &file);
+    }
+    Ok(model)
+}
+
+/// The model of `ds`, with the measurements `options` name.
+#[cfg(feature = "cgmes")]
+fn of_dataset(
+    ds: &crate::cgmes::CimDataset,
+    options: &ReadOptions,
+) -> Result<crate::model::Model, String> {
+    let mode = match options.buses {
+        Buses::Reported => reported_buses(ds),
+        Buses::Switches => crate::cgmes::CgmesTopologyMode::Auto,
+    };
+    let mut model = crate::cgmes::model::to_model(ds, mode).map_err(|e| e.to_string())?;
     if let Some(path) = &options.measurements {
-        // They replace those of the file beside the profiles.
-        if let Some(file) = &mut beside {
-            file.measurements = Default::default();
-        }
-        let (file, fit) = crate::cgmes::gridox::fit(&measurements(path)?, &ds);
+        let (file, fit) = crate::cgmes::gridox::fit(&measurements(path)?, ds);
         if fit.same_model == Some(false) {
             let path = path.display();
             (model.notes).push(Note::about(
@@ -494,13 +516,24 @@ fn cgmes(
                 format!("{path} was made for another model than this one"),
             ));
         }
-        crate::cgmes::measurements::add_measurements(&mut model, &ds, &file.measurements)
+        crate::cgmes::measurements::add_measurements(&mut model, ds, &file.measurements)
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    if let Some(file) = beside {
-        crate::cgmes::model::add_gridox(&mut model, &ds, &file);
-    }
     Ok(model)
+}
+
+/// A PSS/E (`.raw`, `.rawx`) or PowerFactory (`.dgs`) file as the objects of a CGMES model, and what
+/// the conversion decided or left out. No CGMES file is written. The mRIDs are those `gridox import`
+/// gives.
+#[cfg(feature = "import")]
+pub fn converted(path: &Path) -> Result<(crate::cgmes::CimDataset, Vec<Note>), String> {
+    let of_path = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let bytes = std::fs::read(path).map_err(|e| of_path(&e))?;
+    let read = cimimport::read(&path.to_string_lossy(), &bytes, &Default::default())
+        .map_err(|e| of_path(&e))?;
+    let notes = read.notes.into_iter();
+    let notes = notes.map(|text| Note::about(Kind::Conversion, text));
+    Ok((read.ds, notes.collect()))
 }
 
 /// What a file of measurements has: a `.gridox.json` file, or the list alone.
@@ -565,9 +598,9 @@ pub enum Buses {
 pub struct ReadOptions {
     /// What a power-grid-model document's capacitances are taken at, Hz.
     pub frequency: f64,
-    /// For CGMES.
+    /// For CGMES, and what is converted to it.
     pub buses: Buses,
-    /// A file of measurements for a CGMES model or a MATPOWER case: see
+    /// A file of measurements for a CGMES model, a file converted to one, or a MATPOWER case: see
     /// [`measurement_file`](crate::measurement_file). A power-grid-model document has its own.
     pub measurements: Option<std::path::PathBuf>,
 }
@@ -583,8 +616,9 @@ impl Default for ReadOptions {
 }
 
 /// Reads a grid into a [`Model`](crate::model::Model): a MATPOWER case (`.m`), a UCTE-DEF (`.uct`) or
-/// IIDM (`.xiidm`) file, a power-grid-model input document (`.json`), or CGMES profiles, as a directory of them or file by file, with the
-/// costs, angle limits and measurements of the `.gridox.json` file beside them.
+/// IIDM (`.xiidm`) file, PSS/E (`.raw`, `.rawx`) or PowerFactory (`.dgs`) data, a power-grid-model
+/// input document (`.json`), or CGMES profiles, as a directory of them or file by file, with the costs,
+/// angle limits and measurements of the `.gridox.json` file beside them.
 pub fn model(
     paths: &[std::path::PathBuf],
     options: &ReadOptions,
@@ -632,6 +666,13 @@ pub fn model(
         Some("uct" | "ucte") => crate::ucte::read(path).map_err(|e| of_path(&e))?,
         #[cfg(feature = "iidm")]
         Some("xiidm") => crate::iidm::read(path).map_err(|e| of_path(&e))?,
+        #[cfg(feature = "import")]
+        Some("raw" | "rawx" | "dgs") => {
+            let (ds, notes) = converted(path)?;
+            let mut model = of_dataset(&ds, options).map_err(|e| of_path(&e))?;
+            model.notes.splice(0..0, notes);
+            model
+        }
         Some("json") => {
             if options.measurements.is_some() {
                 return Err(of_path(
@@ -646,7 +687,7 @@ pub fn model(
         _ => {
             return Err(of_path(
                 &"a model is read from a MATPOWER case (.m), a UCTE-DEF (.uct) or IIDM (.xiidm) file, \
-                  a power-grid-model input (.json) or CGMES profiles, a directory or a list of them",
+                  PSS/E (.raw, .rawx) or PowerFactory (.dgs) data, a power-grid-model input (.json) or CGMES profiles, a directory or a list of them",
             ));
         }
     };

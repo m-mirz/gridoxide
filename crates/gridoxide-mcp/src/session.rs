@@ -1,7 +1,7 @@
 //! Networks, read once and kept until a file of theirs changes, with the
 //! last power flow solved over each.
 //!
-//! A network is one file (`.m`, `.uct`, `.xiidm`) or a directory of CGMES
+//! A network is one file (`.m`, `.uct`, `.xiidm`, `.raw`, `.rawx`, `.dgs`) or a directory of CGMES
 //! profiles; a single CGMES profile stands for its directory, as
 //! `gridox solve` reads it.
 
@@ -66,7 +66,7 @@ impl Session {
     /// The network `path` names, read if new or changed since.
     pub fn network(&mut self, path: &str) -> Result<&mut Loaded, String> {
         if path.trim().is_empty() {
-            return Err("`path` names the network: a .m, .uct or .xiidm file, or a directory of CGMES profiles (list_networks finds them)".into());
+            return Err("`path` names the network: a .m, .uct, .xiidm, .raw, .rawx or .dgs file, or a directory of CGMES profiles (list_networks finds them)".into());
         }
         let full = self.resolve(Some(path));
         if !full.exists() {
@@ -84,7 +84,7 @@ impl Session {
         };
         if load::detect(&key).is_none() {
             return Err(format!(
-                "{} is not a network gridmcp reads: a MATPOWER .m, UCTE .uct, IIDM .xiidm, or a directory of CGMES profile .xml files",
+                "{} is not a network gridmcp reads: a MATPOWER .m, UCTE .uct, IIDM .xiidm, PSS/E .raw or .rawx, PowerFactory .dgs, or a directory of CGMES profile .xml files",
                 self.relative(&full)
             ));
         }
@@ -154,6 +154,13 @@ fn head(path: &Path, len: usize) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
+/// Whether a file that starts with `head` can be PSS/E's: its first record, a comment before it, or
+/// the JSON of a `.rawx`. Pictures and sound have the extension `.raw` too.
+fn is_psse(head: &str) -> bool {
+    let first = head.trim_start().chars().next();
+    first.is_some_and(|c| c.is_ascii_digit() || c == '@' || c == '{') && !head.contains('\0')
+}
+
 /// A network found on disk: where, in which format, and how many files.
 pub struct Found {
     pub path: PathBuf,
@@ -166,7 +173,8 @@ pub struct Found {
 /// order. Hidden directories, `node_modules` and `target` are skipped.
 ///
 /// Stricter than [`load::detect`], which goes by extension alone: a `.m`
-/// must read like a MATPOWER case (`function mpc`, `mpc.`) rather than any MATLAB script,
+/// must read like a MATPOWER case (`function mpc`, `mpc.`) rather than any MATLAB script, a `.raw`
+/// like PSS/E data,
 /// and a directory's `.xml` files must include a CIM one.
 pub fn find_networks(root: &Path, depth: usize) -> Vec<Found> {
     let mut out = Vec::new();
@@ -209,6 +217,9 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<Found>) {
             Some(Format::Matpower) => head(&path, 1 << 16)
                 .is_some_and(|h| h.contains("function mpc") || h.contains("mpc."))
                 .then_some(Format::Matpower),
+            Some(Format::Psse) => head(&path, 1 << 10)
+                .is_some_and(|h| is_psse(&h))
+                .then_some(Format::Psse),
             other => other,
         };
         if let Some(format) = format {

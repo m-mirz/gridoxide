@@ -26,7 +26,8 @@ const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "\
 Tools over power networks, solved by gridoxide. A network is a MATPOWER case (`.m`), a UCTE-DEF \
-file (`.uct`), a PowSyBl IIDM file (`.xiidm`) or a directory of CGMES profiles (EQ, SSH, TP, SV, … \
+file (`.uct`), a PowSyBl IIDM file (`.xiidm`), a PSS/E (`.raw`, `.rawx`) or \
+PowerFactory (`.dgs`) file, or a directory of CGMES profiles (EQ, SSH, TP, SV, … \
 of one model); `path` names it, relative to the workspace. Start with `list_networks` when you do \
 not know where the data is, then `summary`.
 - Buses and branches carry the file's own names: MATPOWER bus numbers, UCTE node codes, IIDM ids, \

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::session::{self, Session};
 
-const PATH_DOC: &str = "The network, relative to the workspace: a MATPOWER `.m`, UCTE-DEF `.uct` or IIDM `.xiidm` file, \
+const PATH_DOC: &str = "The network, relative to the workspace: a MATPOWER `.m`, UCTE-DEF `.uct`, IIDM `.xiidm`, PSS/E `.raw` or `.rawx`, or PowerFactory `.dgs` file, \
 or a directory of CGMES profile `.xml` files (one profile file stands for its directory).";
 
 pub fn definitions() -> Value {
@@ -26,7 +26,7 @@ pub fn definitions() -> Value {
         {
             "name": "list_networks",
             "title": "List networks",
-            "description": "Find the power networks below a directory: MATPOWER cases, UCTE-DEF and IIDM files, and directories of CGMES profiles.",
+            "description": "Find the power networks below a directory: MATPOWER cases, UCTE-DEF, IIDM, PSS/E and PowerFactory DGS files, and directories of CGMES profiles.",
             "inputSchema": { "type": "object", "properties": {
                 "root": { "type": "string", "description": "Directory to search, relative to the workspace (default: the workspace)." },
                 "depth": { "type": "integer", "minimum": 0, "description": "How many directory levels to descend (default 6)." },
@@ -129,7 +129,7 @@ fn list_networks(session: &mut Session, args: &Value) -> Result<String, String> 
     let found = session::find_networks(&root, depth);
     if found.is_empty() {
         return Ok(format!(
-            "No networks in {} ({} levels down). gridmcp reads MATPOWER .m, UCTE-DEF .uct, IIDM .xiidm and directories of CGMES profiles.",
+            "No networks in {} ({} levels down). gridmcp reads MATPOWER .m, UCTE-DEF .uct, IIDM .xiidm, PSS/E .raw and .rawx, PowerFactory .dgs and directories of CGMES profiles.",
             session.relative(&root),
             depth
         ));
