@@ -138,6 +138,9 @@ pub enum Kind {
     ReactiveCurve,
     /// Motors without a rated power, feeding nothing into a short circuit.
     NoRatedPower,
+    /// Machines whose sequence impedances are not in the unit the format has them in, or do not
+    /// tell it.
+    SequenceUnits,
     /// Buses without voltage limits, held within the defaults.
     DefaultVoltageLimits,
     /// Buses without a nominal voltage, taken at one.
@@ -230,6 +233,7 @@ impl Kind {
             | NoReactiveLimits
             | ReactiveCurve
             | NoRatedPower
+            | SequenceUnits
             | DefaultVoltageLimits
             | DefaultNominalVoltage
             | BusType

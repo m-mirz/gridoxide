@@ -614,6 +614,7 @@ impl<'a> Reader<'a> {
             }
         }
         self.model.notes.extend(data.notes());
+        self.sequence_units();
         for (note, machines) in assumed {
             let text = format!("{} machine(s): {note}", machines.len());
             self.model
@@ -621,6 +622,89 @@ impl<'a> Reader<'a> {
                 .push(Note::new(Kind::MachineLimits, machines, text));
         }
         Ok(())
+    }
+
+    /// Brings the machines' `r2`, `x2`, `r0` and `x0` to per unit.
+    ///
+    /// CGMES 3.0 has them in ohm and 2.4.15 had them in per unit, which many 3.0 files still do,
+    /// ENTSO-E's own among them. The subtransient reactance is per unit in both, and `x2` is close
+    /// to it, so the unit is the one that brings them closer. Where the two units are nearly the
+    /// same the machine says little, and goes with the others.
+    fn sequence_units(&mut self) {
+        /// How much closer, as a factor, one unit has to bring a machine for it to decide.
+        const CLEAR: f64 = 1.5;
+
+        let mut machines = Vec::new();
+        for (id, g) in self.model.generators.iter() {
+            let Some(Infeed::SynchronousMachine {
+                rated_mva,
+                x,
+                rated_kv,
+                negative,
+                zero,
+                ..
+            }) = &g.infeed
+            else {
+                continue;
+            };
+            if !(negative.iter().chain(zero).flatten()).any(|v| *v != 0.0) {
+                continue;
+            }
+            // Without either voltage its node is out of service, and the values are of no use.
+            let Some(kv) = rated_kv
+                .or_else(|| self.model.nodes.get(&g.node).map(|n| n.kv))
+                .filter(|kv| *kv > 0.0)
+            else {
+                continue;
+            };
+            let base = kv * kv / rated_mva;
+            // Positive for per unit, negative for ohm.
+            let score = negative.map_or(0.0, |[_, x2]| {
+                let apart = |x2: f64| (x2 / x).abs().ln().abs();
+                apart(x2 / base) - apart(x2)
+            });
+            machines.push((id.to_string(), base, score));
+        }
+
+        let together: f64 = machines.iter().map(|(_, _, score)| score).sum();
+        let (mut per_unit, mut unknown) = (Vec::new(), Vec::new());
+        for (id, base, score) in machines {
+            let deciding = if score.abs() > CLEAR.ln() {
+                score
+            } else {
+                together
+            };
+            if deciding > 0.0 {
+                per_unit.push(id);
+                continue;
+            }
+            if let Some(Infeed::SynchronousMachine { negative, zero, .. }) =
+                (self.model.generators.get_mut(&id)).and_then(|g| g.infeed.as_mut())
+            {
+                for v in negative.iter_mut().chain(zero).flatten() {
+                    *v /= base;
+                }
+            }
+            if deciding == 0.0 {
+                unknown.push(id);
+            }
+        }
+        if !per_unit.is_empty() {
+            let text = format!(
+                "{} synchronous machine(s) have r2, x2, r0 and x0 in per unit, by their subtransient \
+                 reactance, and not in ohm as CGMES 3.0 has them: read as per unit",
+                per_unit.len()
+            );
+            (self.model.notes).push(Note::new(Kind::SequenceUnits, per_unit, text));
+        }
+        if !unknown.is_empty() {
+            let text = format!(
+                "{} synchronous machine(s) do not tell the unit of their r2, x2, r0 and x0: read in \
+                 ohm, as CGMES 3.0 has them",
+                unknown.len()
+            );
+            (self.model.notes).push(Note::new(Kind::SequenceUnits, unknown, text));
+        }
     }
 
     /// The node whose voltage the equipment holds, and that voltage in kV.
@@ -1921,6 +2005,7 @@ fn neutral(end: &Element) -> [f64; 2] {
     ["rground", "xground"].map(|key| end.get_f64(&format!("TransformerEnd.{key}")).unwrap_or(0.0))
 }
 
+/// `negative` and `zero` are as the file has them, for [`Reader::sequence_units`].
 fn synchronous(e: &Element) -> Option<Infeed> {
     let own = |key: &str| {
         e.get_f64(&format!("SynchronousMachine.{key}"))

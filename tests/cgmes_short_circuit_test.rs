@@ -24,9 +24,10 @@
 
 use std::path::Path;
 
+use cimmodel::base::FieldValue;
 use gridoxide::cgmes::model::to_model;
 use gridoxide::cgmes::{CgmesTopologyMode, CimDataset, load_profiles};
-use gridoxide::model::{Fault, IecNetwork, Infeed, Model, ShortCircuit};
+use gridoxide::model::{Fault, IecNetwork, Infeed, Kind, Model, ShortCircuit};
 use gridoxide::shortcircuit::{FaultPhase, FaultType, VoltageScaling};
 use num_complex::Complex;
 
@@ -271,6 +272,153 @@ fn minigrid_node_breaker_gives_the_same_currents() {
             checked += 1;
         }
         assert!(checked > 100, "{checked}");
+    }
+}
+
+const SEQUENCE: [&str; 4] = [
+    "SynchronousMachine.r2",
+    "SynchronousMachine.x2",
+    "SynchronousMachine.r0",
+    "SynchronousMachine.x0",
+];
+
+/// Changes each machine's sequence impedances: `None` removes one, and the
+/// number `to` is given with a value is the ohms of one per unit.
+fn with_sequences(ds: &mut CimDataset, to: impl Fn(&str, f64, f64) -> Option<f64>) {
+    for id in ds.by_type["SynchronousMachine"].clone() {
+        let e = ds.entries.get_mut(&id).unwrap();
+        let kv = e.get_f64("RotatingMachine.ratedU").unwrap();
+        let base = kv * kv / e.get_f64("RotatingMachine.ratedS").unwrap();
+        for key in SEQUENCE {
+            let Some(old) = e.get(key).cloned() else {
+                continue;
+            };
+            let new = to(key, e.get_f64(key).unwrap(), base);
+            e.remove_value(key, &old);
+            if let Some(new) = new {
+                e.add_field(key, FieldValue::Text(new.to_string()));
+            }
+        }
+    }
+}
+
+/// MiniGrid with its machines earthed, which it has as unearthed, so that their
+/// zero sequence is read.
+fn minigrid_earthed() -> Option<CimDataset> {
+    const EARTHING: &str = "SynchronousMachine.earthing";
+    let mut ds = minigrid()?;
+    for id in ds.by_type["SynchronousMachine"].clone() {
+        let e = ds.entries.get_mut(&id).unwrap();
+        if let Some(old) = e.get(EARTHING).cloned() {
+            e.remove_value(EARTHING, &old);
+        }
+        e.add_field(EARTHING, FieldValue::Text("true".into()));
+    }
+    Some(ds)
+}
+
+fn sequence_notes(m: &Model) -> Vec<(usize, bool)> {
+    let of_units = m.notes.iter().filter(|n| n.kind == Kind::SequenceUnits);
+    of_units
+        .map(|n| (n.ids.len(), n.text.contains("do not tell")))
+        .collect()
+}
+
+/// MiniGrid has the machines' sequence impedances in per unit. In ohm, as
+/// CGMES 3.0 defines them, they are the same machines.
+#[test]
+fn sequence_impedances_in_ohm_are_the_same_machines() {
+    let Some(mut ds) = minigrid_earthed() else {
+        return;
+    };
+    let per_unit = model(&ds, CgmesTopologyMode::BusBranchFromTp);
+    assert_eq!(sequence_notes(&per_unit), [(3, false)]);
+    with_sequences(&mut ds, |_, v, base| Some(v * base));
+    let ohm = model(&ds, CgmesTopologyMode::BusBranchFromTp);
+    assert_eq!(sequence_notes(&ohm), []);
+
+    let mut earthed = 0;
+    for (id, g) in per_unit.generators.iter() {
+        let sequences = |g: &gridoxide::model::Generator| match &g.infeed {
+            Some(Infeed::SynchronousMachine { negative, zero, .. }) => Some((*negative, *zero)),
+            _ => None,
+        };
+        let Some((negative, zero)) = sequences(g) else {
+            continue;
+        };
+        earthed += usize::from(zero.is_some());
+        let (negative_ohm, zero_ohm) = sequences(ohm.generators.get(id).unwrap()).unwrap();
+        for (a, b) in [(negative, negative_ohm), (zero, zero_ohm)] {
+            assert_eq!(a.is_some(), b.is_some(), "{id}");
+            for (a, b) in a.iter().flatten().zip(b.iter().flatten()) {
+                assert!((a - b).abs() < 1e-12, "{id}: {a} and {b}");
+            }
+        }
+    }
+    assert!(earthed > 0);
+    let max = VoltageScaling::Maximum;
+    for kind in TYPES {
+        let a = at(&per_unit, &nodes(), kind, max);
+        let b = at(&ohm, &nodes(), kind, max);
+        for (a, b) in a.iter().zip(&b) {
+            let (a, b) = (a.faults[0].ik, b.faults[0].ik);
+            assert!((a - b).abs() <= 1e-9 * a, "{kind:?}: {a} and {b}");
+        }
+    }
+}
+
+/// Files of both kinds may be merged, so a machine that is clear stands for
+/// itself; G3, whose two readings are within a factor of 1.5, goes with the
+/// others.
+#[test]
+fn each_machine_tells_its_own_unit() {
+    let Some(mut ds) = minigrid() else {
+        return;
+    };
+    // The machine whose per unit is 11 ohm in ohm, the others left.
+    with_sequences(&mut ds, |_, v, base| {
+        Some(if base > 10.0 { v * base } else { v })
+    });
+    let m = model(&ds, CgmesTopologyMode::BusBranchFromTp);
+    let negatives: Vec<f64> = (m.generators.iter())
+        .filter_map(|(_, g)| match &g.infeed {
+            Some(Infeed::SynchronousMachine { negative, x, .. }) => Some(negative.unwrap()[1] / x),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(negatives.len(), 3);
+    // G3 follows the clearest one here, to ohm: 1 / 0.735 of its value.
+    let close = |v: f64| negatives.iter().filter(|n| (**n - v).abs() < 1e-9).count();
+    assert_eq!((close(1.0), negatives.len()), (2, 3), "{negatives:?}");
+}
+
+/// Without an `x2` nothing tells the unit, and it is the standard's.
+#[test]
+fn a_machine_without_x2_is_read_in_ohm() {
+    let Some(mut ds) = minigrid_earthed() else {
+        return;
+    };
+    with_sequences(&mut ds, |key, v, base| {
+        (key != "SynchronousMachine.x2").then_some(v * base)
+    });
+    let zeros = |m: &Model| -> Vec<f64> {
+        (m.generators.iter())
+            .filter_map(|(_, g)| match &g.infeed {
+                Some(Infeed::SynchronousMachine { zero, .. }) => zero.map(|z| z[1]),
+                _ => None,
+            })
+            .collect()
+    };
+    let m = model(&ds, CgmesTopologyMode::BusBranchFromTp);
+    let notes = sequence_notes(&m);
+    assert!(matches!(notes[..], [(n, true)] if n > 0), "{notes:?}");
+    assert_eq!(zeros(&m).len(), 3);
+    let original = model(
+        &minigrid_earthed().unwrap(),
+        CgmesTopologyMode::BusBranchFromTp,
+    );
+    for (a, b) in zeros(&m).iter().zip(zeros(&original)) {
+        assert!((a - b).abs() < 1e-12, "{a} and {b}");
     }
 }
 
