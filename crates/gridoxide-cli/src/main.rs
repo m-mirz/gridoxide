@@ -177,16 +177,24 @@ fn is_converted(path: &str) -> bool {
 }
 
 /// The CGMES model in the directory `path`, or the one the file `path` is converted to, with the
-/// notes of the conversion.
+/// notes of the conversion and what CGMES cannot hold of the file.
 #[cfg(feature = "cgmes")]
 fn cgmes_dataset(
     path: &str,
-) -> Result<(gridoxide::cgmes::CimDataset, Vec<gridoxide::model::Note>), String> {
+) -> Result<
+    (
+        gridoxide::cgmes::CimDataset,
+        Vec<gridoxide::model::Note>,
+        gridoxide::gridox_file::GridoxFile,
+    ),
+    String,
+> {
     #[cfg(feature = "import")]
     if is_converted(path) {
-        return gridoxide::load::converted(path.as_ref());
+        let model = gridoxide::load::converted(path.as_ref())?;
+        return Ok((model.ds, model.notes, model.file));
     }
-    Ok((load_cgmes_directory(path)?, Vec::new()))
+    Ok((load_cgmes_directory(path)?, Vec::new(), Default::default()))
 }
 
 /// The `.gridox.json` file at `path`, read.
@@ -290,7 +298,7 @@ fn cgmes_estimate_model(a: &args::EstimateArgs) -> Result<gridoxide::model::Mode
             !f.measurements.is_empty()
         })?,
     };
-    let (ds, notes) = cgmes_dataset(path)?;
+    let (ds, notes, _) = cgmes_dataset(path)?;
     let (file, fit) = gridoxide::cgmes::gridox::fit(&file, &ds);
     print_gridox_fit(&from, &file, &fit);
     let buses = gridoxide::load::reported_buses(&ds);
@@ -508,8 +516,10 @@ fn cgmes_opf_model(_: &args::OpfArgs) -> Result<(gridoxide::model::Model, String
 #[cfg(all(feature = "opf", feature = "cgmes"))]
 fn cgmes_opf_model(a: &args::OpfArgs) -> Result<(gridoxide::model::Model, String), String> {
     let path = a.network.as_str();
+    let (ds, notes, kept) = cgmes_dataset(path)?;
     let (costs_path, costs) = match &a.gridox {
         Some(p) => (p.clone(), read_gridox_file(p)?),
+        None if !kept.costs.is_empty() => (path.to_string(), kept),
         None if is_converted(path) => {
             return Err(format!(
                 "{path} has no costs; name a .gridox.json file that has them with --gridox"
@@ -517,7 +527,6 @@ fn cgmes_opf_model(a: &args::OpfArgs) -> Result<(gridoxide::model::Model, String
         }
         None => find_gridox_file(path, "costs", "--gridox", |f| !f.costs.is_empty())?,
     };
-    let (ds, notes) = cgmes_dataset(path)?;
     let (costs, fit) = gridoxide::cgmes::gridox::fit(&costs, &ds);
     print_gridox_fit(&costs_path, &costs, &fit);
     let buses = gridoxide::load::reported_buses(&ds);
@@ -844,16 +853,14 @@ fn run_import(a: &args::ImportArgs) -> Result<(), String> {
     if !converted.source.is_empty() {
         let path = std::path::Path::new(path);
         let of = path.file_name().unwrap_or_default().to_string_lossy();
-        let source = serde_json::from_str(&converted.source.to_json(&of))
-            .map_err(|e| format!("what the conversion left out: {e}"))?;
-        let mut file = gridoxide::gridox_file::GridoxFile {
-            models: converted.models,
-            source: Some(source),
-            ..Default::default()
-        };
+        let (file, unread) = gridoxide::gridox_file::GridoxFile::of_conversion(
+            converted.models,
+            converted.source,
+            &of,
+        );
         // Without its costs the model is still good, so what is wrong with them is a note.
-        if let Err(e) = gridoxide::matpower::take_from_source(&mut file) {
-            notes.push(format!("No costs are kept but as the case has them: {e}"));
+        if let Some(why) = unread {
+            notes.push(format!("No costs are kept but as the case has them: {why}"));
         }
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
         let name = format!("{stem}{}", gridoxide::gridox_file::EXTENSION);

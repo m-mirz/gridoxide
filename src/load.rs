@@ -522,18 +522,43 @@ fn of_dataset(
     Ok(model)
 }
 
-/// A PSS/E (`.raw`, `.rawx`) or PowerFactory (`.dgs`) file as the objects of a CGMES model, and what
-/// the conversion decided or left out. No CGMES file is written. The mRIDs are those `gridox import`
-/// gives.
+/// A file of another format as a CGMES model in memory.
 #[cfg(feature = "import")]
-pub fn converted(path: &Path) -> Result<(crate::cgmes::CimDataset, Vec<Note>), String> {
+pub struct Converted {
+    /// The model's objects. Their mRIDs are those `gridox import` gives.
+    pub ds: crate::cgmes::CimDataset,
+    /// What CGMES cannot hold, as `gridox import` writes it beside the profiles.
+    pub file: crate::gridox_file::GridoxFile,
+    /// What the conversion decided or left out.
+    pub notes: Vec<Note>,
+}
+
+/// Converts the PSS/E (`.raw`, `.rawx`), PowerFactory (`.dgs`), MATPOWER (`.m`) or UCTE-DEF (`.uct`)
+/// file at `path` to a CGMES model, without writing one.
+#[cfg(feature = "import")]
+pub fn converted(path: &Path) -> Result<Converted, String> {
     let of_path = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     let bytes = std::fs::read(path).map_err(|e| of_path(&e))?;
     let read = cimimport::read(&path.to_string_lossy(), &bytes, &Default::default())
         .map_err(|e| of_path(&e))?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let (file, unread) =
+        crate::gridox_file::GridoxFile::of_conversion(read.models, read.source, &name);
     let notes = read.notes.into_iter();
-    let notes = notes.map(|text| Note::about(Kind::Conversion, text));
-    Ok((read.ds, notes.collect()))
+    let mut notes: Vec<Note> = notes
+        .map(|text| Note::about(Kind::Conversion, text))
+        .collect();
+    if let Some(why) = unread {
+        notes.push(Note::about(
+            Kind::CostsNotRead,
+            format!("the costs are not read: {why}"),
+        ));
+    }
+    Ok(Converted {
+        ds: read.ds,
+        file,
+        notes,
+    })
 }
 
 /// What a file of measurements has: a `.gridox.json` file, or the list alone.
@@ -668,9 +693,10 @@ pub fn model(
         Some("xiidm") => crate::iidm::read(path).map_err(|e| of_path(&e))?,
         #[cfg(feature = "import")]
         Some("raw" | "rawx" | "dgs") => {
-            let (ds, notes) = converted(path)?;
+            let Converted { ds, file, notes } = converted(path)?;
             let mut model = of_dataset(&ds, options).map_err(|e| of_path(&e))?;
             model.notes.splice(0..0, notes);
+            crate::cgmes::model::add_gridox(&mut model, &ds, &file);
             model
         }
         Some("json") => {

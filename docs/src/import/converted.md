@@ -12,7 +12,8 @@ m.power_flow().v_pu
 
 From the command line, `gridox solve grid.raw`; the other commands that take a network read these files
 as well. In Rust it is `gridoxide::load::model`, behind the `import` feature, or
-`gridoxide::load::converted` for the CGMES objects.
+`gridoxide::load::converted` for the CGMES objects and, as a
+[`source` section](../cgmes/gridox_json.md#what-a-conversion-left-out), what CGMES cannot hold of the file.
 
 ## Ids
 
@@ -31,7 +32,7 @@ the file's own.
 
 The model's `notes` of kind `"conversion"` say what the conversion assumed and what it had no place for:
 machines whose limits the file leaves open, a FACTS device in series, transfers between areas. They
-are counts, not lists. No analysis uses what was left out.
+are counts, not lists; the values are in the `source` section. No analysis uses what was left out.
 
 Both formats can hold a voltage or a flow in ways CGMES has no attribute for. The note then says what
 the control was written as.

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gridoxide::load::{Buses, Format, ReadOptions, detect, load, model};
+use gridoxide::load::{Buses, Format, ReadOptions, converted, detect, load, model};
 use gridoxide::model::{Kind, Model};
 
 const TWO_RAW: &str = "0, 100.0, 33, 0, 0, 50.0
@@ -19,6 +19,18 @@ TWO
 0 / GENERATOR
 1,2,'1',0.01,0.1,0.02
 0 / BRANCH
+0 / TRANSFORMER
+0 / AREA
+0 / TWO-TERMINAL DC
+0 / VSC DC
+0 / IMPEDANCE CORRECTION
+0 / MULTI-TERMINAL DC
+0 / MULTI-SECTION LINE
+0 / ZONE
+0 / INTER-AREA TRANSFER
+0 / OWNER
+'SSSC',2,1,1,10,5,1,0
+0 / FACTS
 Q
 ";
 
@@ -152,4 +164,44 @@ fn measurements_refer_to_the_converted_objects() {
         (0, 1)
     );
     model(&file, &options("no-such-node")).unwrap_err();
+}
+
+/// What CGMES has no place for comes with the objects, as from the file `gridox import` writes.
+#[test]
+fn the_source_section_is_read_with_the_objects() {
+    use gridoxide::gridox_file::GridoxFile;
+    let dir = fresh("load-converted-source");
+    let read = |name: &str, text: &str| {
+        let file = dir.join(name);
+        std::fs::write(&file, text).unwrap();
+        let read = converted(&file).unwrap();
+        let written = cimimport::convert(name, text.as_bytes(), &Default::default()).unwrap();
+        let unread = GridoxFile {
+            models: written.models.clone(),
+            source: Some(serde_json::from_str(&written.source.to_json(name)).unwrap()),
+            ..Default::default()
+        };
+        assert_eq!(read.file.models, written.models);
+        (read, unread)
+    };
+    let (psse, as_written) = read("two.raw", TWO_RAW);
+    assert_eq!(psse.file, as_written);
+    let source = psse.file.source.unwrap();
+    assert_eq!((&*source.format, &*source.file), ("psse", "two.raw"));
+    assert!(source.records.iter().any(|r| r.table == "facts"));
+
+    #[cfg(all(feature = "opf", feature = "matpower"))]
+    {
+        let case = "function mpc = two\nmpc.version = '2';\nmpc.baseMVA = 100;\n\
+            mpc.bus = [1 3 0 0 0 0 1 1 0 110 1 1.1 0.9; 2 1 50 10 0 0 1 0.98 -2 110 1 1.1 0.9];\n\
+            mpc.gen = [1 50 10 99 -99 1 100 1 100 0];\n\
+            mpc.branch = [1 2 0.01 0.1 0.02 100 0 0 0 0 1 -30 30];\n\
+            mpc.gencost = [2 0 0 3 0.01 20 0];\n";
+        let (matpower, mut as_written) = read("two.m", case);
+        gridoxide::matpower::take_from_source(&mut as_written).unwrap();
+        assert_eq!(matpower.file, as_written);
+        let sections = (matpower.file.costs.len(), matpower.file.angle_limits.len());
+        assert_eq!(sections, (1, 1));
+        assert!(matpower.file.source.is_none());
+    }
 }

@@ -320,6 +320,57 @@ impl GridoxFile {
     }
 }
 
+#[cfg(feature = "import")]
+impl Source {
+    /// What the conversion of the file named `file` left out.
+    fn of_conversion(data: cimimport::SourceData, file: &str) -> Self {
+        let object = |fields: cimimport::source::Fields| {
+            let fields = fields.into_iter();
+            fields.map(|(name, v)| (name, v.to_json())).collect()
+        };
+        let records = data.records.into_iter().map(|r| SourceRecord {
+            table: r.table,
+            key: r.key,
+            objects: r.objects,
+            reversed: r.reversed,
+            fields: object(r.fields),
+            other: Map::new(),
+        });
+        Self {
+            format: data.format,
+            file: file.into(),
+            records: records.collect(),
+            values: object(data.values),
+            other: Map::new(),
+        }
+    }
+}
+
+#[cfg(feature = "import")]
+impl GridoxFile {
+    /// What the conversion of the file named `file` to the CGMES `models` left out, with what an
+    /// optimal power flow reads in sections of its own; and why no costs are among them, where the
+    /// file has some that cannot be read.
+    pub fn of_conversion(
+        models: Vec<String>,
+        source: cimimport::SourceData,
+        file: &str,
+    ) -> (Self, Option<String>) {
+        let source = (!source.is_empty()).then(|| Source::of_conversion(source, file));
+        #[allow(unused_mut)]
+        let mut kept = Self {
+            models,
+            source,
+            ..Default::default()
+        };
+        #[cfg(all(feature = "opf", feature = "matpower"))]
+        let unread = crate::matpower::take_from_source(&mut kept).err();
+        #[cfg(not(all(feature = "opf", feature = "matpower")))]
+        let unread: Option<String> = None;
+        (kept, unread.map(|e| e.to_string()))
+    }
+}
+
 impl Source {
     /// The section's text, a record a line: a grid has tens of thousands.
     fn to_text(&self) -> String {
