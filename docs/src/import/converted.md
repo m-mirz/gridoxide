@@ -1,7 +1,7 @@
-# Reading PSS/E and PowerFactory Input
+# Reading PSS/E, PowerFactory and pandapower Input
 
-PSS/E's power flow data (`.raw`, and its JSON form `.rawx`) and PowerFactory's DGS export (`.dgs`) are
-read by converting them to a [CGMES model](../cgmes/index.md) with cimoxide's `cimoxide-import`.
+PSS/E's power flow data (`.raw`, and its JSON form `.rawx`), PowerFactory's DGS export (`.dgs`) and
+pandapower's networks (`.json`, from its `to_json`) are read by converting them to a [CGMES model](../cgmes/index.md) with cimoxide's `cimoxide-import`.
 The conversion happens in memory: its objects go straight into the reader, and no CGMES file is
 written.
 
@@ -46,6 +46,26 @@ notes say.
 
 A `GENCLS` without inertia, PSS/E's infinite bus, has one of 10⁶ s.
 
+## pandapower
+
+A `.json` file is taken for pandapower's by how it begins, and for a
+[power-grid-model](../getting_started/model.md#what-it-reads) document otherwise. Networks saved by
+pandapower 3 or later are read; load an older one there and save it again.
+
+Loads and generators given phase by phase are read with their whole power, as balanced ones.
+
+Voltages agree with `pandapower.runpp`, with transformers as π circuits (`trafo_model="pi"`):
+
+| Network | Buses | Largest difference, pu |
+|---|---|---|
+| `case9`, `case118`, `case1888rte` | 9 to 1888 | 1.4e-10 |
+| `case300` | 300 | 8.0e-5 |
+| `mv_oberrhein` | 179 | 7.3e-7 |
+| `create_cigre_network_mv`, `create_kerber_landnetz_freileitung_1` | 15 | 4.4e-10 |
+
+`case300` has 18 transformers with a magnetising current. pandapower's own two transformer models differ by
+3.1e-4 on it.
+
 ## Ids
 
 The ids are the mRIDs of the converted objects, and `name` is what the file calls them. An mRID is a
@@ -65,12 +85,13 @@ The model's `notes` of kind `"conversion"` say what the conversion assumed and w
 machines whose limits the file leaves open, a FACTS device in series, transfers between areas. They
 are counts, not lists; the values are in the `source` section. No analysis uses what was left out.
 
-Both formats can hold a voltage or a flow in ways CGMES has no attribute for. The note then says what
+The formats can hold a voltage or a flow in ways CGMES has no attribute for. The note then says what
 the control was written as.
 
 ## Costs and measurements
 
-Neither format has them, and both can be given in a file of their own that refers to the mRIDs: a
+PSS/E and PowerFactory files have neither, and of a pandapower network its costs and measurements are not
+read. Both can be given in a file of their own that refers to the mRIDs: a
 [`.gridox.json`](../cgmes/gridox_json.md) file for `gridox opf --gridox`, a
 [measurement file](../state_estimation/index.md) for `gridox estimate --measurements` or
 `Model.load(path, measurements=...)`.

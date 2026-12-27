@@ -99,7 +99,7 @@ impl SeriesLink {
 /// that the two cannot come to differ.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Source {
-    /// `matpower`, `psse`, `dgs`, `ucte` or `cgmes24`: whose names and units the records have.
+    /// `matpower`, `psse`, `dgs`, `pandapower`, `iidm`, `ucte` or `cgmes24`: whose names and units the records have.
     pub format: String,
     /// The name of the file converted.
     #[serde(default, skip_serializing_if = "String::is_empty")]

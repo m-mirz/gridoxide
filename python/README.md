@@ -102,12 +102,8 @@ Two helpers produce or convert PGM JSON, so a working grid doesn't require hand-
 
   or `gridoxide-matpower case14.m case14.json`.
 
-`gridoxide` deliberately has no pandapower-based converter: it would need the full pandapower +
-power-grid-model-io dependency chain, and `gridoxide.matpower` already covers the same real-world
-test-case grids straight from their original MATPOWER source files without it. If you already have a
-`pandapower.pandapowerNet` object and pandapower installed, see
-[`scripts/bench/convert_pandapower_case.py`](https://github.com/m-mirz/gridoxide/blob/main/scripts/bench/convert_pandapower_case.py)
-in the main repo for a standalone (not part of this package) converter.
+A pandapower network needs no converter: save it with `pandapower.to_json(net, "net.json")` and read it
+with `Model.load("net.json")`.
 
 ## API
 

@@ -5,8 +5,8 @@ chat — Claude Code, Claude Desktop, VS Code's agent mode, Codex, Cursor — re
 networks in a directory and run gridoxide over them. Its source is `crates/gridoxide-mcp`.
 
 It reads every format `gridox solve` reads: MATPOWER (`.m`), UCTE-DEF (`.uct`), PowSyBl IIDM
-(`.xiidm`), PSS/E (`.raw`, `.rawx`), PowerFactory (`.dgs`) and directories of CGMES profiles. The loading and the solve are the same code —
-`gridoxide::load` — so the server and the CLI cannot disagree about a network.
+(`.xiidm`), PSS/E (`.raw`, `.rawx`), PowerFactory (`.dgs`), pandapower (`.json`) and directories of CGMES
+profiles. The loading and the solve are the same code — `gridoxide::load` — so the server and the CLI cannot disagree about a network.
 
 ## Tools
 

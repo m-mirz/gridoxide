@@ -1,4 +1,4 @@
-//! PSS/E and PowerFactory files, which `load::model` converts to CGMES in memory: the model is the one
+//! PSS/E, PowerFactory and pandapower files, which `load::model` converts to CGMES in memory: the model is the one
 //! read from the CGMES files the same conversion writes.
 
 use std::path::{Path, PathBuf};
@@ -56,6 +56,53 @@ $$ElmLod;ID(a:40);loc_name(a:40);fold_id(p);mode_inp(a:3);plini(r);qlini(r);scal
 33;D1;2;PQ;30;10;1;0
 ";
 
+/// The same grid as pandapower's `to_json` writes it.
+fn two_pandapower() -> String {
+    let table = |columns: serde_json::Value, rows: serde_json::Value| {
+        let index: Vec<usize> = (0..rows.as_array().unwrap().len()).collect();
+        let frame = serde_json::json!({"columns": columns, "index": index, "data": rows});
+        serde_json::json!({"_class": "DataFrame", "_object": frame.to_string(), "orient": "split"})
+    };
+    use serde_json::json;
+    let bus = table(
+        json!(["name", "vn_kv", "type", "in_service"]),
+        json!([["ONE", 110.0, "b", true], ["TWO", 110.0, "b", true]]),
+    );
+    let grid = table(
+        json!(["name", "bus", "vm_pu", "va_degree", "in_service"]),
+        json!([["Grid", 0, 1.02, 0.0, true]]),
+    );
+    let load = table(
+        json!(["name", "bus", "p_mw", "q_mvar", "scaling", "in_service"]),
+        json!([["D1", 1, 30.0, 10.0, 1.0, true]]),
+    );
+    let line = table(
+        json!([
+            "name",
+            "from_bus",
+            "to_bus",
+            "length_km",
+            "r_ohm_per_km",
+            "x_ohm_per_km",
+            "c_nf_per_km",
+            "g_us_per_km",
+            "max_i_ka",
+            "df",
+            "parallel",
+            "in_service"
+        ]),
+        json!([["L1", 0, 1, 10.0, 0.1, 0.4, 10.0, 0.0, 0.6, 1.0, 1, true]]),
+    );
+    // Its class comes first, as `to_json` has it: a file is told by its beginning.
+    let tables = json!({
+        "bus": bus, "ext_grid": grid, "load": load, "line": line,
+        "f_hz": 50.0, "sn_mva": 1.0, "format_version": "3.1.0", "name": "TWO"
+    });
+    format!(
+        r#"{{"_module": "pandapower.auxiliary", "_class": "pandapowerNet", "_object": {tables}}}"#
+    )
+}
+
 /// An empty directory for the test `name`.
 fn fresh(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -95,7 +142,12 @@ fn content(model: &Model) -> Vec<String> {
 
 #[test]
 fn a_file_is_the_model_of_the_cgmes_it_is_converted_to() {
-    for (name, text) in [("two.raw", TWO_RAW), ("two.dgs", TWO_DGS)] {
+    let two_json = two_pandapower();
+    for (name, text) in [
+        ("two.raw", TWO_RAW),
+        ("two.dgs", TWO_DGS),
+        ("two.json", &two_json),
+    ] {
         for buses in [Buses::Switches, Buses::Reported] {
             let options = ReadOptions {
                 buses,
@@ -118,11 +170,13 @@ fn a_file_is_the_model_of_the_cgmes_it_is_converted_to() {
 
 #[test]
 fn the_format_is_told_by_the_extension() {
+    let two_json = two_pandapower();
     let dir = fresh("load-converted-format");
     for (name, text, format) in [
         ("two.raw", TWO_RAW, Format::Psse),
         ("TWO.RAW", TWO_RAW, Format::Psse),
         ("two.dgs", TWO_DGS, Format::Dgs),
+        ("two.json", &two_json, Format::Pandapower),
     ] {
         let file = dir.join(name);
         std::fs::write(&file, text).unwrap();
@@ -134,6 +188,10 @@ fn the_format_is_told_by_the_extension() {
         assert_eq!(labels, ["ONE", "TWO"], "{name}");
         assert!(network.solve(&Default::default()).unwrap().converged());
     }
+    // Another `.json` file is a power-grid-model document, if any.
+    let pgm = dir.join("pgm.json");
+    std::fs::write(&pgm, r#"{"version": "1.0", "type": "input", "data": {}}"#).unwrap();
+    assert_eq!(detect(&pgm), None);
 }
 
 #[test]

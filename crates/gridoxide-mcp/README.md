@@ -6,7 +6,7 @@ questions about a network: how big it is, whether it solves, which buses sit fur
 nominal voltage and which branches carry the most.
 
 It reads MATPOWER cases (`.m`), UCTE-DEF (`.uct`), PowSyBl IIDM (`.xiidm`), PSS/E (`.raw`,
-`.rawx`), PowerFactory (`.dgs`) and directories of
+`.rawx`), PowerFactory (`.dgs`), pandapower networks (`.json`) and directories of
 CGMES profiles. Every tool reads; none writes a file.
 
 | Tool | |

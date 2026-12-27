@@ -29,6 +29,7 @@ In Rust it is `gridoxide::model::Model`, and `gridoxide::load::model` reads a fi
 | power-grid-model input, `.json` | the document's number, as text: `"4"` |
 | UCTE-DEF, `.uct` | the node code, and for a branch both codes with the order code: `BBE1AA1  BBE2AA1  1`. See [UCTE-DEF](../import/ucte.md) |
 | IIDM, `.xiidm` | the document's. See [IIDM](../import/iidm.md) |
+| PSS/E, `.raw` and `.rawx`, PowerFactory, `.dgs`, and pandapower, `.json` | the mRID of the converted object. See [Reading PSS/E, PowerFactory and pandapower Input](../import/converted.md) |
 | CGMES, a directory with the profiles or a list of their files | the mRID, as the files write it: `_0f074167-…` |
 
 Each is read with everything it says about the equipment, also what is out of service. What had to

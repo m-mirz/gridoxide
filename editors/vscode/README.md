@@ -6,7 +6,7 @@ other MCP client in VS Code — no Python, no install beyond the extension: the 
 for each platform.
 
 It reads MATPOWER cases (`.m`), UCTE-DEF (`.uct`), PowSyBl IIDM (`.xiidm`), PSS/E (`.raw`,
-`.rawx`), PowerFactory (`.dgs`) and directories of
+`.rawx`), PowerFactory (`.dgs`), pandapower networks (`.json`) and directories of
 CGMES profiles, and gives chat four tools:
 
 | Tool | |

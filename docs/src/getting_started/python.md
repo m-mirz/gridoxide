@@ -257,11 +257,8 @@ ship in the pip package itself and are installed as console scripts:
 `scripts/bench/generate_grid.py` and `matpower_to_pgm.py` are thin CLI wrappers delegating to these
 same package modules, so the conversion logic only lives in one place.
 
-There is deliberately no pandapower-based converter: it would pull in the full pandapower +
-power-grid-model-io dependency chain, and `gridoxide.matpower` already covers the same real-world
-test-case grids straight from their original MATPOWER sources. If you already have a
-`pandapower.pandapowerNet` and pandapower installed, `scripts/bench/convert_pandapower_case.py` in
-the main repo is a standalone (not packaged) converter.
+A pandapower network needs no converter: save it with `pandapower.to_json(net, "net.json")` and read it
+with `Model.load("net.json")` (see [Reading PSS/E, PowerFactory and pandapower Input](../import/converted.md)).
 
 ## How the extension is built
 

@@ -107,9 +107,9 @@ serde_json = "1.0"
 # decoder as `cimoxide-model`, whose library is named `cimmodel`; `package =`
 # makes the dependency's name match. It replaced 0.3's `cimoxide-decoder` and
 # `cimoxide-structs` — see docs/src/reference/provenance.md.
-cimmodel = { package = "cimoxide-model", version = "0.9.0", optional = true }
+cimmodel = { package = "cimoxide-model", version = "0.10.0", optional = true }
 # cimoxide's converters of other formats to CGMES; see the `import` feature.
-cimimport = { package = "cimoxide-import", version = "0.9.0", optional = true }
+cimimport = { package = "cimoxide-import", version = "0.10.0", optional = true }
 
 [build-dependencies]
 bindgen = { version = "0.72", optional = true }
@@ -152,8 +152,8 @@ python = ["dep:pyo3", "matpower"]
 # PGM-JSON input and shouldn't pay for cimmodel's own dependency tree or
 # build time.
 cgmes = ["dep:cimmodel"]
-# Reads PSS/E (`.raw`, `.rawx`) and PowerFactory (`.dgs`) files by converting them to a CGMES
-# model in memory (`load::converted`), with cimoxide's `cimoxide-import`. Pure Rust.
+# Reads PSS/E (`.raw`, `.rawx`), PowerFactory (`.dgs`) and pandapower (`.json`) files by converting
+# them to a CGMES model in memory (`load::converted`), with cimoxide's `cimoxide-import`. Pure Rust.
 import = ["cgmes", "dep:cimimport"]
 # Reads UCTE-DEF network files (src/ucte.rs) — the fixed-column format the
 # continental-European TSOs exchanged snapshots in before CGMES, and the one
@@ -307,7 +307,7 @@ capi = ["dep:cbindgen"]
 [dev-dependencies]
 # The MATPOWER and UCTE → CGMES converters, for tests/matpower_via_cgmes_test.rs
 # and tests/ucte_via_cgmes_test.rs.
-cimimport = { package = "cimoxide-import", version = "0.9.0" }
+cimimport = { package = "cimoxide-import", version = "0.10.0" }
 
 [[test]]
 name = "all"

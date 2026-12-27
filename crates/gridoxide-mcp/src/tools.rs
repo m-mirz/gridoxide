@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::session::{self, Session};
 
-const PATH_DOC: &str = "The network, relative to the workspace: a MATPOWER `.m`, UCTE-DEF `.uct`, IIDM `.xiidm`, PSS/E `.raw` or `.rawx`, or PowerFactory `.dgs` file, \
+const PATH_DOC: &str = "The network, relative to the workspace: a MATPOWER `.m`, UCTE-DEF `.uct`, IIDM `.xiidm`, PSS/E `.raw` or `.rawx`, PowerFactory `.dgs` or pandapower `.json` file, \
 or a directory of CGMES profile `.xml` files (one profile file stands for its directory).";
 
 pub fn definitions() -> Value {
@@ -129,7 +129,7 @@ fn list_networks(session: &mut Session, args: &Value) -> Result<String, String> 
     let found = session::find_networks(&root, depth);
     if found.is_empty() {
         return Ok(format!(
-            "No networks in {} ({} levels down). gridmcp reads MATPOWER .m, UCTE-DEF .uct, IIDM .xiidm, PSS/E .raw and .rawx, PowerFactory .dgs and directories of CGMES profiles.",
+            "No networks in {} ({} levels down). gridmcp reads MATPOWER .m, UCTE-DEF .uct, IIDM .xiidm, PSS/E .raw and .rawx, PowerFactory .dgs, pandapower .json and directories of CGMES profiles.",
             session.relative(&root),
             depth
         ));

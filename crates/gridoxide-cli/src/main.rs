@@ -86,7 +86,7 @@ struct Grid {
 /// it, and folds its shunts into the buses; the other formats state their own
 /// base, which `base_mva` may not override, and list their shunts apart.
 fn read_grid(path: &str, base_mva: Option<f64>, pgm_base_va: f64) -> Result<Grid, String> {
-    if path.to_ascii_lowercase().ends_with(".json") {
+    if is_pgm(path) {
         let s_base_va = base_mva.map_or(pgm_base_va, |m| m * 1e6);
         let raw = fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?;
         let input: PgmInput =
@@ -170,10 +170,18 @@ fn load_cgmes_directory(path: &str) -> Result<gridoxide::cgmes::CimDataset, Stri
     gridoxide::cgmes::load_profiles(&refs).map_err(|e| format!("decoding CGMES profiles: {e}"))
 }
 
+/// Whether `path` names a power-grid-model document: a `.json` file that is not pandapower's.
+fn is_pgm(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".json") && !is_converted(path)
+}
+
 /// Whether `path` names a file that is read by converting it to CGMES.
 fn is_converted(path: &str) -> bool {
     use gridoxide::load::{Format, detect};
-    matches!(detect(path.as_ref()), Some(Format::Psse | Format::Dgs))
+    matches!(
+        detect(path.as_ref()),
+        Some(Format::Psse | Format::Dgs | Format::Pandapower)
+    )
 }
 
 /// The CGMES model in the directory `path`, or the one the file `path` is converted to, with the
@@ -1892,7 +1900,7 @@ fn run_short_circuit(a: &args::ShortCircuitArgs) -> Result<(), String> {
             x: a.x,
             ..Fault::bolted(node, kind.unwrap_or(FaultType::ThreePhase))
         }],
-        None if kind.is_none() && a.path.to_ascii_lowercase().ends_with(".json") => {
+        None if kind.is_none() && is_pgm(&a.path) => {
             let raw = fs::read_to_string(&a.path).map_err(|e| format!("{}: {e}", a.path))?;
             let input = serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", a.path))?;
             gridoxide::pgm::model::faults(&input).map_err(|e| format!("{}: {e}", a.path))?

@@ -24,6 +24,8 @@ pub enum Format {
     Psse,
     /// Read by converting it to CGMES.
     Dgs,
+    /// Read by converting it to CGMES.
+    Pandapower,
 }
 
 impl Format {
@@ -35,11 +37,13 @@ impl Format {
             Format::Matpower => "MATPOWER",
             Format::Psse => "PSS/E",
             Format::Dgs => "PowerFactory DGS",
+            Format::Pandapower => "pandapower",
         }
     }
 }
 
-/// The format `path` is in, as [`load`] would read it: by extension, and a
+/// The format `path` is in, as [`load`] would read it: by extension (a
+/// `.json` file, which can be pandapower's, by how it begins), and a
 /// directory holding `.xml` files as a CGMES profile set. `None` for anything
 /// else, and for a format this build has no importer for.
 ///
@@ -57,7 +61,8 @@ pub fn detect(path: &Path) -> Option<Format> {
     of_file(path)
 }
 
-/// The format of a file by its extension, where it is not CGMES.
+/// The format of a file by its extension, where it is not CGMES. A `.json` file is looked into: a
+/// power-grid-model document has none of these formats.
 fn of_file(path: &Path) -> Option<Format> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
@@ -66,8 +71,19 @@ fn of_file(path: &Path) -> Option<Format> {
         "xiidm" if cfg!(feature = "iidm") => Some(Format::Iidm),
         "raw" | "rawx" if cfg!(feature = "import") => Some(Format::Psse),
         "dgs" if cfg!(feature = "import") => Some(Format::Dgs),
+        #[cfg(feature = "import")]
+        "json" if is_pandapower(path) => Some(Format::Pandapower),
         _ => None,
     }
+}
+
+/// Whether the `.json` file at `path` begins as pandapower's `to_json` writes it.
+#[cfg(feature = "import")]
+fn is_pandapower(path: &Path) -> bool {
+    use std::io::Read;
+    let mut start = Vec::new();
+    let read = std::fs::File::open(path).and_then(|f| f.take(4096).read_to_end(&mut start));
+    read.is_ok() && cimimport::Format::told("a.json", &start) == Some(cimimport::Format::Pandapower)
 }
 
 /// A network loaded for a balanced power flow, with the names to print.
@@ -320,8 +336,8 @@ fn from_to(lines: &[Line], transformers: &[Transformer], labels: &[String]) -> V
 }
 
 /// Reads the network at `path` into a [`Model`](crate::model::Model): a `.m`, `.uct`, `.xiidm`,
-/// `.raw`, `.rawx` or `.dgs` file, or a directory of CGMES profiles (or one of them, standing for its directory), by the buses
-/// other programs report.
+/// `.raw`, `.rawx`, `.dgs` or pandapower's `.json` file, or a directory of CGMES profiles (or one of
+/// them, standing for its directory), by the buses other programs report.
 pub fn open(path: &str) -> Result<(crate::model::Model, Format), String> {
     let path = Path::new(path);
     let format = match of_file(path) {
@@ -329,8 +345,8 @@ pub fn open(path: &str) -> Result<(crate::model::Model, Format), String> {
         None if cfg!(feature = "cgmes") => Format::Cgmes,
         None => {
             return Err(format!(
-                "cannot tell what `{}` is; expected a .uct, .xiidm, .m, .raw, .rawx, .dgs, or a \
-                 directory of CGMES profiles",
+                "cannot tell what `{}` is; expected a .uct, .xiidm, .m, .raw, .rawx, .dgs, \
+                 pandapower's .json, or a directory of CGMES profiles",
                 path.display()
             ));
         }
@@ -545,8 +561,8 @@ pub fn beside(path: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     names.into_iter().map(read).collect()
 }
 
-/// Converts the PSS/E (`.raw`, `.rawx`), PowerFactory (`.dgs`), MATPOWER (`.m`) or UCTE-DEF (`.uct`)
-/// file at `path` to a CGMES model, without writing one, with what is [`beside`] it.
+/// Converts the PSS/E (`.raw`, `.rawx`), PowerFactory (`.dgs`), pandapower (`.json`), MATPOWER (`.m`)
+/// or UCTE-DEF (`.uct`) file at `path` to a CGMES model, without writing one, with what is [`beside`] it.
 #[cfg(feature = "import")]
 pub fn converted(path: &Path) -> Result<Converted, String> {
     let of_path = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
@@ -656,8 +672,8 @@ impl Default for ReadOptions {
 }
 
 /// Reads a grid into a [`Model`](crate::model::Model): a MATPOWER case (`.m`), a UCTE-DEF (`.uct`) or
-/// IIDM (`.xiidm`) file, PSS/E (`.raw`, `.rawx`) or PowerFactory (`.dgs`) data, a power-grid-model
-/// input document (`.json`), or CGMES profiles, as a directory of them or file by file, with the costs,
+/// IIDM (`.xiidm`) file, PSS/E (`.raw`, `.rawx`) or PowerFactory (`.dgs`) data, a pandapower network or
+/// a power-grid-model input document (both `.json`), or CGMES profiles, as a directory of them or file by file, with the costs,
 /// angle limits and measurements of the `.gridox.json` file beside them.
 pub fn model(
     paths: &[std::path::PathBuf],
@@ -707,7 +723,11 @@ pub fn model(
         #[cfg(feature = "iidm")]
         Some("xiidm") => crate::iidm::read(path).map_err(|e| of_path(&e))?,
         #[cfg(feature = "import")]
-        Some("raw" | "rawx" | "dgs") => {
+        _ if matches!(
+            of_file(path),
+            Some(Format::Psse | Format::Dgs | Format::Pandapower)
+        ) =>
+        {
             let Converted { ds, file, notes } = converted(path)?;
             let mut model = of_dataset(&ds, options).map_err(|e| of_path(&e))?;
             model.notes.splice(0..0, notes);
@@ -728,7 +748,8 @@ pub fn model(
         _ => {
             return Err(of_path(
                 &"a model is read from a MATPOWER case (.m), a UCTE-DEF (.uct) or IIDM (.xiidm) file, \
-                  PSS/E (.raw, .rawx) or PowerFactory (.dgs) data, a power-grid-model input (.json) or CGMES profiles, a directory or a list of them",
+                  PSS/E (.raw, .rawx) or PowerFactory (.dgs) data, a pandapower network or a power-grid-model \
+                  input (both .json) or CGMES profiles, a directory or a list of them",
             ));
         }
     };
