@@ -50,6 +50,6 @@ page says so.
   backends, and a step-by-step walkthrough of the KLU algorithm all of them are measured against.
 - **[CGMES Data Model](./cgmes/index.md)** — reading ENTSO-E RDF/XML grid models, and how
   individual CIM classes map onto buses, branches, and injections.
-- **[Reference](./reference/feature_comparison.md)** — how gridoxide compares against five other
-  power flow tools, where the benchmark numbers live, and the licensing of every vendored and
+- **[Reference](./reference/feature_comparison.md)** — what gridoxide has and which of five other
+  tools have it too, where the benchmark numbers live, and the licensing of every vendored and
   translated piece of third-party code.

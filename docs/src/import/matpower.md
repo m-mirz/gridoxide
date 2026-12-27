@@ -82,12 +82,9 @@ With `mpc.gencost` and the OPF columns (`VMAX`/`VMIN`, `PMAX`/`PMIN`, `RATE_A`,
 `opf::from_model` does it, and `OptimalPowerFlowModel.from_matpower` exposes it to Python. See
 [Optimal Power Flow](../opf/index.md#matpower-cases-read-directly).
 
-A converter to CGMES loses the costs and the angle limits, which CGMES cannot hold.
-`matpower::gridox_file` makes of them the [`.gridox.json` file](../cgmes/gridox_json.md) that belongs
-to the converted model. It finds what each row became by the descriptions cimoxide's converter
-writes, `MATPOWER gen 3` for the third row of `mpc.gen`.
-
-`gridox import` does both steps, the conversion with cimoxide's converter and the file beside it:
+CGMES cannot hold the costs and the angle limits. `gridox import` writes them to a
+[`.gridox.json` file](../cgmes/gridox_json.md) beside the converted model, with what else the case says and
+CGMES cannot, such as ramp rates and reactive costs:
 
 ```bash
 gridox import pglib_opf_case14_ieee.m --out case14/

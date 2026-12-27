@@ -495,17 +495,17 @@ impl PyModel {
     }
 
     /// Reads a grid from a MATPOWER case (`.m`), a power-grid-model input document (`.json`), a
-    /// UCTE-DEF (`.uct`) or IIDM file (`.xiidm`), or CGMES profiles: the directory they are in, or a
-    /// list of them.
+    /// UCTE-DEF (`.uct`) or IIDM file (`.xiidm`), PSS/E (`.raw`, `.rawx`) or PowerFactory data
+    /// (`.dgs`), or CGMES profiles: the directory they are in, or a list of them.
     ///
     /// `frequency` is what the capacitances of a power-grid-model document are taken at, Hz.
     ///
-    /// `buses` is for CGMES. With `"switches"` the nodes are the `ConnectivityNode`s, where the
+    /// `buses` is for CGMES, and for PSS/E and PowerFactory, which are converted to it. With `"switches"` the nodes are the `ConnectivityNode`s, where the
     /// profiles have them, and the switches join them as they stand, so opening one changes the
     /// buses. With `"reported"` the nodes are the `TopologicalNode`s of the TP profile, which are
     /// the buses other programs report; switches inside one have no influence.
     ///
-    /// `measurements` is a file of measurements for a CGMES model or a MATPOWER case, which do not
+    /// `measurements` is a file of measurements for these or a MATPOWER case, which do not
     /// have their own. A `.gridox.json` file beside the profiles is read without it.
     #[staticmethod]
     #[pyo3(signature = (path, *, frequency=50.0, buses="switches", measurements=None))]

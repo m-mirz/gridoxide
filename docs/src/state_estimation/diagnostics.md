@@ -113,6 +113,12 @@ A measurement whose residual has no variance at all is *critical* in the usual t
 estimate is forced to reproduce it exactly, so an error in it cannot be detected by any amount of
 analysis. Those are skipped rather than assigned a meaningless normalized residual.
 
+## Limits
+
+The detector is tested with one gross error at a time, in measurements that otherwise agree. How it does
+with several errors at once, with correlated ones, or with an error in a barely redundant measurement is
+not measured.
+
 ## What the fixtures show
 
 Run over power-grid-model's own state-estimation fixtures:

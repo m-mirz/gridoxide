@@ -54,6 +54,17 @@ Taken from power-grid-model's reference-direction rules, which differ by sensor 
 Branch measurements pass through unchanged, since that is already the convention
 `branch_flow::terminal_flow` uses. Loads and shunts are negated to become injections.
 
+## Angles need a reference
+
+A current's angle is measured either against the voltage at the same place or on the scale of all voltage
+angles. In the second case some voltage angle has to be measured too, or the scale is not known. The state
+is then determined, but against the wrong reference; the
+[observability analysis](./diagnostics.md) says so.
+
+By phase, voltage magnitudes alone do not say how the phases stand to each other: each could be turned on
+its own. Flows among the measurements tie them together, or measured angles do. An estimate from magnitudes
+only ends as singular. power-grid-model answers such a case, as it takes its source for a balanced voltage.
+
 ## Where gridoxide's model differs from power-grid-model's
 
 This is the subtlety that most affects correctness, and it is not a sign issue — it is a difference

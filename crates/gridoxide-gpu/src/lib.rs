@@ -1,5 +1,4 @@
-//! Batched AC power flow for NVIDIA GPUs; what is left to make it faster is
-//! in `TODO.md`.
+//! Batched AC power flow for NVIDIA GPUs.
 //!
 //! Two layers, the second written against the first so that it is built and
 //! tested on the CPU before any device code exists:

@@ -184,19 +184,22 @@ checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 
 [[package]]
 name = "cimoxide-import"
-version = "0.8.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db30426dab835f6a2d34a023f23d6c2f4423493ffd50b399c161156eb531ade"
+checksum = "e5ff78436214c32b7855a17b7bc7a353451fffea6b8bfb013080080a3f60062d"
 dependencies = [
  "cimoxide-model",
+ "quick-xml",
+ "serde",
+ "serde_json",
  "sha1",
 ]
 
 [[package]]
 name = "cimoxide-model"
-version = "0.8.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46de698d3316ff22f710d9323f1a30b18087d2529cd63fd6082d3a17c496b4f0"
+checksum = "cb7088b7ed2ee04a413eae835b0d04ac63876b93f5aef941b38f4f0dc6ac6c44"
 dependencies = [
  "quick-xml",
  "serde",

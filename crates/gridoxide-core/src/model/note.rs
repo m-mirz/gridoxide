@@ -159,6 +159,8 @@ pub enum Kind {
     NoSwing,
     /// What a node feeds in beside its generators, taken as a constant current.
     ConstantCurrent,
+    /// What the conversion of a file to CGMES decided, or had no place for.
+    Conversion,
 
     // Held.
     /// Generators or converters feeding in their stated reactive power rather than holding a
@@ -242,7 +244,8 @@ impl Kind {
             | DynamicsSimplified
             | TypicalMachine
             | NoSwing
-            | ConstantCurrent => Group::Assumed,
+            | ConstantCurrent
+            | Conversion => Group::Assumed,
             StatedReactive | TapStays | ConverterStated | NoCost | VoltagesHeld
             | CurrentLimiter => Group::Held,
             CostUnused | AngleLimitsUnused | MeasurementUnused | DynamicsUnused

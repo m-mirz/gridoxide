@@ -1,7 +1,6 @@
 # Reading Dynamic Data
 
-Four ways in, all producing the same internal representation. Nothing downstream of them knows
-which one a case took.
+There are five ways to give a case, and the simulation is the same for all.
 
 ## gridoxide JSON
 
@@ -65,98 +64,48 @@ injection has left. See [Initialization](./initialization.md) for why that matte
 
 ## PSS/E `.dyr`
 
-The format most published dynamic cases ship in, and the one ANDES reads — so the same file can
-drive both gridoxide and a reference, which removes a class of "the two tools were given different
-data" disagreement before it starts.
+PSS/E keeps the dynamic data of a case in a `.dyr` file beside the power flow data. Give both files the
+same name, and loading `grid.raw` reads `grid.dyr` with it. Which models are read is listed under
+[Reading PSS/E, PowerFactory and pandapower Input](../import/converted.md#dynamic-data).
 
-Free-format records terminated by `/`, spanning any number of lines:
+A `.dyr` alone is not a complete case: the machines' MVA ratings and armature resistances, and the buses
+its numbers mean, are in the `.raw`.
 
-```text
-     1 'GENROU' '1 '  8.0  0.03  0.4  0.05  5.0  1.0
-                      1.8  1.70  0.30  0.55  0.22  0.15  0.1  0.3  /
-     1 'SEXS'   '1 '  0.10  1.00  200.0  0.05  -5.0  5.0  /
-```
+## Dynawo `.dyd` / `.par`
 
-**A `.dyr` cannot stand alone.** Two things every machine model needs are simply not in it — the MVA
-rating and the armature resistance, which are the `.raw`'s `MBASE` and `ZSORCE` — and neither is the
-bus numbering. All three are demanded from the caller rather than invented, and the error message
-says where they live.
+A Dynawo case is a network in [IIDM](../import/iidm.md), a `.dyd` file with the model of each machine and
+load, and a `.par` file with their parameters. In Rust, `iidm::dynamics::load_case` reads the three and
+returns a system ready to simulate.
 
-Two parsing details matter. A record ends at the `/`, not at the newline, so a three-line `GENROU`
-is one record with fourteen parameters rather than three truncated ones. And a leading `/` is a
-comment only when no record is open — mid-record the same character is the terminator, and files do
-put it on a line of its own.
+| Dynawo library | Model |
+|---|---|
+| `GeneratorSynchronousFourWindings…` | sixth order |
+| `GeneratorSynchronousThreeWindings…` | fifth order, salient poles |
+| `…ProportionalRegulations` | proportional voltage regulator and governor |
+| `LoadAlphaBeta` | a load that follows its voltage by two exponents |
 
-`SEXS`'s first field is the **ratio** `T_a/T_b`, not a time constant. Misreading it gives a
-plausible exciter an order of magnitude too fast.
+Per-unit values are on the machine's `generator_SNom`. A machine can have a step-up transformer
+(`generator_RTfPu`, `generator_XTfPu`), at its nominal ratio, and [saturation](./models.md) (`md`, `mq`, `nd`,
+`nq`). Its regulator then controls the voltage on the machine's side of the transformer.
 
-## Dynawo `.dyd` / `.par` / `.crv`
-
-Dynawo is MPL-2.0, RTE-maintained, ships validated cases, and reads IIDM — which
-[gridoxide's IIDM importer](../import/iidm.md) already handles. A `.dyd` lists `blackBoxModel`
-entries naming a Modelica `lib`, a `parId` into a `.par`, and optionally a `staticId` tying it to an
-IIDM element; a `.par` holds named parameter sets; a `.crv` says what to record.
-
-Because a `.par` is addressed by parameter **name**, the only real risk is looking up a name no file
-uses — and a hand-written fixture would agree with whatever the reader happened to expect. So the
-test fixtures are copied verbatim from Dynawo's own repository, and the gates assert against the
-file's own literal values.
-
-`GeneratorSynchronousFourWindings*` maps onto the sixth-order machine parameter for parameter, with
-`generator_SNom` as the machine base. `...ProportionalRegulations` maps onto the proportional
-regulator and governor exactly. `GeneratorSynchronousThreeWindings*` maps onto the fifth-order
-salient-pole machine — its parameter set carries no `XpqPu` and no `Tpq0`, so the reader keys on the
-**library name** rather than on which parameters happen to be present, which is the difference
-between reading a model and guessing one from its data.
-
-A generator's set also states:
-
-- **Its step-up transformer**, `generator_RTfPu` and `generator_XTfPu`. Dynawo has it inside the
-  generator, so the network does not, and the regulator controls the voltage on the machine's side.
-  Only its nominal ratio is read; another one is reported.
-- **Its saturation**, `md`, `mq`, `nd` and `nq`, for which the machine is the saturating one.
-
-`LoadAlphaBeta` keeps its two exponents. Dynawo's has no low-voltage cutoff; one of 1e-3 pu is added
-here, below any voltage a fault leaves. A load with no model of its own takes the exponents in the
-parameter set of Dynawo's network model, and is a constant impedance without one. The machines carry
-their [speed voltages](./validation.md) unless `CaseOptions` says otherwise, as Dynawo's always do.
-
-### A whole case, in one call
-
-`iidm::dynamics::load_case` reads both halves together — the IIDM network through
-[gridoxide's IIDM importer](../import/iidm.md), the models through the reader above — and returns a
-system ready to integrate. The `staticId` on each `blackBoxModel` is the correspondence between
-them. The joining itself is `dyd::case_from_network`, which takes the static network as a
-`dyd::StaticNetwork` and so does not care which format it came from.
-
-Each machine's **own** terminal power is recovered exactly rather than apportioned. A power flow
-produces a bus's total; the IIDM states every load's `p0` and `q0`, and those are precisely what went
-into that bus's specification, so
+The governor's gain `KGover` is per unit of the turbine's rating. On the network's base it is
 
 ```text
-machine's injection = bus's solved injection − the loads the file states there
+k = KGover · PNomTurb / s_base
 ```
 
-holds for both active and reactive power, at a `PV` bus as much as a `PQ` one. That closes for a
-Dynawo case the one hazard no downstream gate can catch — a wrong device/load split is
-self-consistent and therefore silent. **Two machines on one bus** is the case it cannot resolve:
-their share of the bus's solved reactive power is genuinely not in the file, only the total is, so
-it is refused by name.
+**The starting point** is the state recorded in the IIDM file, as in Dynawo. A bus held by a generator at
+its reactive limit is therefore not at the generator's `targetV`. What a machine puts out is what the
+power flow finds for its bus, less the loads the file states there. Two machines on one bus are refused:
+the file does not say how they share the reactive power.
 
-Loads that restore themselves or sit behind a tap changer, and anything else attached to a static
-element that is not a generator, are treated as static and **named** — the network is right, but
-their dynamics are not there.
+**Loads** without a model take the exponents of Dynawo's network model, or are constant impedances where
+it has none. Below 1e-3 pu a load with exponents is a constant impedance, a limit that Dynawo does not have
+and that no fault reaches. Every other dynamic load, such as one that restores itself or is behind a tap
+changer, is a constant admittance, with a warning.
 
-The governor puts out a per-unit power that the machine reads on its turbine's rating,
-`generator_PNomTurb`, so `governor_KGover` is a gain on that rating. The proportional governor wants
-one on the network base: `k = KGover · PNomTurb / s_base`.
-
-A line between two nominal voltages is a transformer of their ratio here, as Dynawo has the voltages at
-its ends each per unit of their own level.
-
-A bus whose voltage a generator holds starts at the voltage the IIDM file records rather than at the
-generator's `targetV`. The two differ where the generator is at a reactive limit, and Dynawo starts
-from the recorded state.
+**Other regulators** than the proportional ones are not simulated: the machine keeps its field voltage and
+its mechanical power.
 
 ## A model
 
@@ -225,27 +174,11 @@ load's exponents are those of its `LoadResponseCharacteristic`.
 
 **Saturation** comes as two factors per axis, at 1.0 and 1.2 per unit: by how much more field current
 than the air-gap line's the machine needs there, with no load. The model's `m·ψ^n` goes through both, so
-`m = S(1.0)` and `n = ln(S(1.2) / S(1.0)) / ln 1.2`. With load, programs differ in which flux they take
+`m = S(1.0)` and `n = ln(S(1.2) / S(1.0)) / ln 1.2`. In the quadrature axis of a round rotor, `m` is
+that times `(Xq − Xl) / (Xd − Xl)`, as in the block diagram of IEC 61970-302, and factors that are not
+given are the direct axis's. With load, programs differ in which flux they take
 for `ψ`. Here it is the one in the air gap, as in Dynawo.
 
 **What has no model here** is in the model's notes: every other machine, exciter and governor, all
 stabilizers, and saturation factors that give no curve. Without its exciter or governor a machine keeps the
 field voltage or mechanical power of its operating point. Without a model for itself it has no `dynamics`.
-
-## Limits are carried through
-
-`SEXS`'s `EMIN`/`EMAX`, `TGOV1`'s `VMIN`/`VMAX`, Dynawo's `voltageRegulator_EfdMinPu`/`MaxPu` and
-its `governor_PMin`/`PMax` all reach the models. Two details are worth knowing: `TGOV1` states
-**`VMAX` before `VMIN`**, so reading them in field order gives a valve limited upside-down that
-therefore never moves; and Dynawo's power limits are in MW, so they divide by the network base while
-its field-voltage limits go through unchanged — which is sound because gridoxide's own
-initialization reproduces Dynawo's `efdPu` exactly.
-
-## Saturation, stated twice and incompatibly
-
-PSS/E gives two points on a curve, `S(1.0)` and `S(1.2)`. Dynawo gives an exponential
-characteristic, `md`/`mq`/`nd`/`nq`. The two are not convertible without committing to a curve
-shape. Dynawo's is the one [implemented](./models.md). The PSS/E reader parses its points and **reports a
-nonzero value** — because ignoring it changes answers, and a silent drop is exactly what surfaces later as a
-small unexplained disagreement with a reference. CGMES gives two points as well, and there Dynawo's shape is
-[drawn through them](#cgmes-with-a-dy-profile).

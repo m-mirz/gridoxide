@@ -1,9 +1,7 @@
 //! Dynawo `.dyd` / `.par` / `.crv` files.
 //!
-//! Dynawo is MPL-2.0, RTE-maintained, ships validated cases, and **reads
-//! IIDM** — which `src/iidm/mod.rs` already imports. That combination is why
-//! `docs/src/reference/feature_comparison.md` named it the route for this whole
-//! feature: the corpus and the methodology come close to free.
+//! Dynawo reads **IIDM**, as `src/iidm/mod.rs` does, so a case of its is a
+//! network, these files, and its own curves to compare with.
 //!
 //! # The three files
 //!

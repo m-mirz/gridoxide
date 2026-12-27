@@ -5,7 +5,8 @@ Ask chat about the power networks in your workspace. The extension offers `gridm
 other MCP client in VS Code — no Python, no install beyond the extension: the server is bundled
 for each platform.
 
-It reads MATPOWER cases (`.m`), UCTE-DEF (`.uct`), PowSyBl IIDM (`.xiidm`) and directories of
+It reads MATPOWER cases (`.m`), UCTE-DEF (`.uct`), PowSyBl IIDM (`.xiidm`), PSS/E (`.raw`,
+`.rawx`), PowerFactory (`.dgs`), pandapower networks (`.json`) and directories of
 CGMES profiles, and gives chat four tools:
 
 | Tool | |

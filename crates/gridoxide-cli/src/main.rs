@@ -86,7 +86,7 @@ struct Grid {
 /// it, and folds its shunts into the buses; the other formats state their own
 /// base, which `base_mva` may not override, and list their shunts apart.
 fn read_grid(path: &str, base_mva: Option<f64>, pgm_base_va: f64) -> Result<Grid, String> {
-    if path.to_ascii_lowercase().ends_with(".json") {
+    if is_pgm(path) {
         let s_base_va = base_mva.map_or(pgm_base_va, |m| m * 1e6);
         let raw = fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?;
         let input: PgmInput =
@@ -170,6 +170,41 @@ fn load_cgmes_directory(path: &str) -> Result<gridoxide::cgmes::CimDataset, Stri
     gridoxide::cgmes::load_profiles(&refs).map_err(|e| format!("decoding CGMES profiles: {e}"))
 }
 
+/// Whether `path` names a power-grid-model document: a `.json` file that is not pandapower's.
+fn is_pgm(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".json") && !is_converted(path)
+}
+
+/// Whether `path` names a file that is read by converting it to CGMES.
+fn is_converted(path: &str) -> bool {
+    use gridoxide::load::{Format, detect};
+    matches!(
+        detect(path.as_ref()),
+        Some(Format::Psse | Format::Dgs | Format::Pandapower)
+    )
+}
+
+/// The CGMES model in the directory `path`, or the one the file `path` is converted to, with the
+/// notes of the conversion and what CGMES cannot hold of the file.
+#[cfg(feature = "cgmes")]
+fn cgmes_dataset(
+    path: &str,
+) -> Result<
+    (
+        gridoxide::cgmes::CimDataset,
+        Vec<gridoxide::model::Note>,
+        gridoxide::gridox_file::GridoxFile,
+    ),
+    String,
+> {
+    #[cfg(feature = "import")]
+    if is_converted(path) {
+        let model = gridoxide::load::converted(path.as_ref())?;
+        return Ok((model.ds, model.notes, model.file));
+    }
+    Ok((load_cgmes_directory(path)?, Vec::new(), Default::default()))
+}
+
 /// The `.gridox.json` file at `path`, read.
 #[cfg(feature = "cgmes")]
 fn read_gridox_file(path: &str) -> Result<gridoxide::gridox_file::GridoxFile, String> {
@@ -240,7 +275,7 @@ fn print_gridox_fit(
 
 /// The model in `path` with the measurements it is to be estimated from.
 fn estimate_model(a: &args::EstimateArgs) -> Result<gridoxide::model::Model, String> {
-    if std::path::Path::new(&a.path).is_dir() {
+    if std::path::Path::new(&a.path).is_dir() || is_converted(&a.path) {
         return cgmes_estimate_model(a);
     }
     if is_matpower(&a.path) && a.measurements.is_none() {
@@ -256,22 +291,28 @@ fn estimate_model(a: &args::EstimateArgs) -> Result<gridoxide::model::Model, Str
 }
 
 /// The profiles in a directory, with the measurements of a file or of the `.gridox.json` file in it
-/// that has some.
+/// that has some; or a file that is converted to CGMES, with those of a file.
 #[cfg(feature = "cgmes")]
 fn cgmes_estimate_model(a: &args::EstimateArgs) -> Result<gridoxide::model::Model, String> {
     let path = a.path.as_str();
     let (from, file) = match &a.measurements {
         Some(p) => (p.clone(), gridoxide::load::measurements(p.as_ref())?),
+        None if is_converted(path) => {
+            return Err(format!(
+                "{path} carries no measurements; give them with --measurements <json>"
+            ));
+        }
         None => find_gridox_file(path, "measurements", "--measurements", |f| {
             !f.measurements.is_empty()
         })?,
     };
-    let ds = load_cgmes_directory(path)?;
+    let (ds, notes, _) = cgmes_dataset(path)?;
     let (file, fit) = gridoxide::cgmes::gridox::fit(&file, &ds);
     print_gridox_fit(&from, &file, &fit);
     let buses = gridoxide::load::reported_buses(&ds);
     let mut model =
         gridoxide::cgmes::model::to_model(&ds, buses).map_err(|e| format!("{path}: {e}"))?;
+    model.notes.splice(0..0, notes);
     gridoxide::cgmes::measurements::add_measurements(&mut model, &ds, &file.measurements)
         .map_err(|e| format!("{from}: {e}"))?;
     Ok(model)
@@ -430,7 +471,7 @@ fn print_estimate<T: gridoxide::model::PerPhase>(
 #[cfg(feature = "opf")]
 fn opf_model(a: &args::OpfArgs) -> Result<(gridoxide::model::Model, String), String> {
     let path = a.network.as_str();
-    if std::path::Path::new(path).is_dir() {
+    if std::path::Path::new(path).is_dir() || is_converted(path) {
         return cgmes_opf_model(a);
     }
     for (given, flag) in [
@@ -439,7 +480,8 @@ fn opf_model(a: &args::OpfArgs) -> Result<(gridoxide::model::Model, String), Str
     ] {
         if given {
             return Err(format!(
-                "{flag} is for a CGMES model, a directory of profiles; {path} is not one"
+                "{flag} is for a CGMES model, a directory of profiles, or a file converted to one; \
+                 {path} is neither"
             ));
         }
     }
@@ -477,20 +519,28 @@ fn cgmes_opf_model(_: &args::OpfArgs) -> Result<(gridoxide::model::Model, String
     Err("this build reads no CGMES; rebuild with `--features cgmes`".into())
 }
 
-/// The profiles in a directory, with the costs of a `.gridox.json` file.
+/// The profiles in a directory, or a file that is converted to CGMES, with the costs of a
+/// `.gridox.json` file.
 #[cfg(all(feature = "opf", feature = "cgmes"))]
 fn cgmes_opf_model(a: &args::OpfArgs) -> Result<(gridoxide::model::Model, String), String> {
     let path = a.network.as_str();
+    let (ds, notes, kept) = cgmes_dataset(path)?;
     let (costs_path, costs) = match &a.gridox {
         Some(p) => (p.clone(), read_gridox_file(p)?),
+        None if !kept.costs.is_empty() => (path.to_string(), kept),
+        None if is_converted(path) => {
+            return Err(format!(
+                "{path} has no costs; name a .gridox.json file that has them with --gridox"
+            ));
+        }
         None => find_gridox_file(path, "costs", "--gridox", |f| !f.costs.is_empty())?,
     };
-    let ds = load_cgmes_directory(path)?;
     let (costs, fit) = gridoxide::cgmes::gridox::fit(&costs, &ds);
     print_gridox_fit(&costs_path, &costs, &fit);
     let buses = gridoxide::load::reported_buses(&ds);
     let mut model =
         gridoxide::cgmes::model::to_model(&ds, buses).map_err(|e| format!("{path}: {e}"))?;
+    model.notes.splice(0..0, notes);
     gridoxide::cgmes::model::add_gridox(&mut model, &ds, &costs);
     let currency = costs.currency.unwrap_or_else(|| "currency units".into());
     Ok((model, currency))
@@ -804,30 +854,39 @@ fn run_import(a: &args::ImportArgs) -> Result<(), String> {
         return Err(format!("{} has files in it", a.out));
     }
     let bytes = fs::read(path).map_err(|e| format!("reading {path}: {e}"))?;
-    let converted = cimimport::convert(path, &bytes, &cimimport::Options::default())
+    let added = gridoxide::load::beside(path.as_ref())?;
+    let added: Vec<_> = added.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
+    let converted = cimimport::convert_with(path, &bytes, &added, &Default::default())
         .map_err(|e| format!("{path}: {e}"))?;
     let mut files = converted.files;
     let mut notes = converted.notes;
-    if cimimport::Format::of(path) == Some(cimimport::Format::Matpower) {
+    if !converted.source.is_empty() {
+        let path = std::path::Path::new(path);
+        let of = path.file_name().unwrap_or_default().to_string_lossy();
+        let (file, unread) = gridoxide::gridox_file::GridoxFile::of_conversion(
+            converted.models,
+            converted.source,
+            &of,
+        );
         // Without its costs the model is still good, so what is wrong with them is a note.
-        match beside_the_model(&String::from_utf8_lossy(&bytes), &files) {
-            Ok(file) if file.costs.is_empty() && file.angle_limits.is_empty() => {}
-            Ok(file) => {
-                let stem = std::path::Path::new(path)
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy();
-                let name = format!("{stem}{}", gridoxide::gridox_file::EXTENSION);
-                // The converter's own notes say that it left these out.
-                notes.push(format!(
-                    "{} cost(s) and {} angle limit(s) kept in {name}",
-                    file.costs.len(),
-                    file.angle_limits.len()
-                ));
-                files.push((name, file.to_json()));
-            }
-            Err(e) => notes.push(format!("No costs or angle limits are kept: {e}")),
+        if let Some(why) = unread {
+            notes.push(format!("No costs are kept but as the case has them: {why}"));
         }
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let name = format!("{stem}{}", gridoxide::gridox_file::EXTENSION);
+        // The converter's own notes say that it left these out.
+        let records = file.source.as_ref().map_or(0, |s| s.records.len());
+        let kept: Vec<String> = [
+            (file.costs.len(), "cost(s)"),
+            (file.angle_limits.len(), "angle limit(s)"),
+            (records, "record(s) of what else CGMES cannot hold"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, what)| format!("{count} {what}"))
+        .collect();
+        notes.push(format!("{} kept in {name}", kept.join(", ")));
+        files.push((name, file.to_json()));
     }
 
     fs::create_dir_all(out).map_err(|e| format!("making {}: {e}", a.out))?;
@@ -840,23 +899,6 @@ fn run_import(a: &args::ImportArgs) -> Result<(), String> {
         eprintln!("note: {note}");
     }
     Ok(())
-}
-
-/// The `.gridox.json` file of the MATPOWER case `text`, converted to `files`.
-#[cfg(feature = "import")]
-fn beside_the_model(
-    text: &str,
-    files: &[(String, String)],
-) -> Result<gridoxide::gridox_file::GridoxFile, String> {
-    let mut model = gridoxide::cgmes::CimDataset::default();
-    for (name, xml) in files {
-        let profile = gridoxide::cgmes::CimDataset::decode_str(xml)
-            .map_err(|e| format!("decoding the converted {name}: {e}"))?;
-        model.merge(profile);
-    }
-    gridoxide::matpower::parse(text)
-        .and_then(|case| gridoxide::matpower::gridox_file(&case, &model))
-        .map_err(|e| e.to_string())
 }
 
 #[cfg(not(feature = "import"))]
@@ -1858,7 +1900,7 @@ fn run_short_circuit(a: &args::ShortCircuitArgs) -> Result<(), String> {
             x: a.x,
             ..Fault::bolted(node, kind.unwrap_or(FaultType::ThreePhase))
         }],
-        None if kind.is_none() && a.path.to_ascii_lowercase().ends_with(".json") => {
+        None if kind.is_none() && is_pgm(&a.path) => {
             let raw = fs::read_to_string(&a.path).map_err(|e| format!("{}: {e}", a.path))?;
             let input = serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", a.path))?;
             gridoxide::pgm::model::faults(&input).map_err(|e| format!("{}: {e}", a.path))?

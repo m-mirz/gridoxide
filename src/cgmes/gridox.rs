@@ -49,6 +49,14 @@ pub fn fit(file: &GridoxFile, ds: &CimDataset) -> (GridoxFile, GridoxFit) {
     for r in &mut file.measurements.readings {
         place("measurements", &mut r.analog);
     }
+    // Nothing reads these, so one without an object is no loss.
+    for record in file.source.iter_mut().flat_map(|s| &mut s.records) {
+        for id in &mut record.objects {
+            if let Some(known) = spelling(id, ds) {
+                *id = known;
+            }
+        }
+    }
     (file, fit)
 }
 

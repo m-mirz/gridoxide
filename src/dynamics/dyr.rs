@@ -25,9 +25,10 @@
 //!
 //! Two things every machine model here needs are **not in the file**: the
 //! machine's MVA rating and its armature resistance. In PSS/E both live in the
-//! `.raw` alongside the network, as `MBASE` and `ZSORCE`. gridoxide has no
-//! `.raw` importer, so [`to_units`] takes them from the caller rather than
-//! inventing them.
+//! `.raw` alongside the network, as `MBASE` and `ZSORCE`. This reader has the
+//! one file only, so [`to_units`] takes them from the caller rather than
+//! inventing them. `load::model` reads the `.raw` with the `.dyr` beside it, by
+//! way of CGMES, and needs neither.
 //!
 //! The same is true of the bus numbering. A `.dyr` names buses by the `.raw`'s
 //! numbers, which no format gridoxide *does* read shares, so the correspondence

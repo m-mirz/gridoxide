@@ -11,7 +11,9 @@
 //!  ],
 //!  "angle_limits": [{"branch": "_c91e…", "min": -30, "max": 30}],
 //!  "measurements": [{"kind": "p_flow", "terminal": "_8a27…", "value": 156.9, "sigma": 1.5}],
-//!  "series": [{"kind": "state", "format": "parquet", "path": "europe_day.parquet"}]}
+//!  "series": [{"kind": "state", "format": "parquet", "path": "europe_day.parquet"}],
+//!  "source": {"format": "matpower", "file": "case14.m", "values": {"baseMVA": 100},
+//!    "records": [{"table": "gen", "key": "3", "objects": ["_8a27…"], "fields": {"RAMP_10": 50}}]}}
 //! ```
 //!
 //! Only `format` and `version` are required; every section may be left out.
@@ -27,6 +29,8 @@
 //! - `measurements`: the entries of a [measurement file](crate::measurement_file), placed by
 //!   mRID only.
 //! - `series`: where values over time are. Nothing here reads them.
+//! - `source`: what the file the model was converted from says and CGMES cannot, uninterpreted: a
+//!   [`Source`].
 //!
 //! A section this version does not know is kept as it is and written back, so that editing one
 //! section in one program does not delete another's.
@@ -38,7 +42,6 @@ use serde_json::{Map, Value, json};
 use crate::measurement_file::{self, MeasurementFile, Place};
 #[cfg(feature = "opf")]
 use crate::opf::model::CostCurve;
-#[cfg(feature = "opf")]
 use serde::{Deserialize, Serialize};
 
 /// The version written, and the highest read. A new optional section does not raise it, a section
@@ -90,6 +93,49 @@ impl SeriesLink {
     }
 }
 
+/// What a model's conversion from another format left out, under the names, units and signs of that
+/// format. No calculation reads it: what one needs is moved to a section of its own, as
+/// [`matpower::take_from_source`](crate::matpower::take_from_source) does, and is then not here, so
+/// that the two cannot come to differ.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Source {
+    /// `matpower`, `psse`, `dgs`, `pandapower`, `iidm`, `ucte` or `cgmes24`: whose names and units the records have.
+    pub format: String,
+    /// The name of the file converted.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    /// What holds for the whole file and the records cannot be read without, such as `baseMVA`.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub values: Map<String, Value>,
+    #[serde(default)]
+    pub records: Vec<SourceRecord>,
+    /// What else the section has, as it is.
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
+}
+
+/// Fields of one row of the source. A row may have several records.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SourceRecord {
+    /// The table as the source calls it: `gencost`.
+    pub table: String,
+    /// The row's number from 1, or the source's own identifier.
+    pub key: String,
+    /// The mRIDs of what the row became; none where the model has no such object.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<String>,
+    /// Whether the object's terminal 1 is at the row's second side, so that a value with a
+    /// direction has the other sign seen from the object.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reversed: bool,
+    /// Numbers, text and lists of numbers by column. Numbers JSON has not are text: `inf`.
+    #[serde(default)]
+    pub fields: Map<String, Value>,
+    /// What else the record has, as it is.
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
+}
+
 /// A `.gridox.json` file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GridoxFile {
@@ -104,6 +150,7 @@ pub struct GridoxFile {
     /// Meters at nodes and terminals, and readings of the model's own `Analog`s.
     pub measurements: MeasurementFile,
     pub series: Vec<SeriesLink>,
+    pub source: Option<Source>,
     /// Sections not read, as the file has them. Without the `opf` feature its sections are here.
     pub other: Map<String, Value>,
 }
@@ -209,6 +256,13 @@ impl GridoxFile {
             angle_limits: read_angle_limits(&list(&mut doc, "angle_limits")?)?,
             measurements: read_measurements(&list(&mut doc, "measurements")?)?,
             series: read_series(&list(&mut doc, "series")?)?,
+            source: match doc.remove("source") {
+                None | Some(Value::Null) => None,
+                Some(source) => match Source::deserialize(source) {
+                    Ok(source) => Some(source),
+                    Err(e) => return fail(format!("`source`: {e}")),
+                },
+            },
             other: doc,
         })
     }
@@ -259,7 +313,80 @@ impl GridoxFile {
             text += if k == 0 { "\n  " } else { ",\n  " };
             text += &format!("{}: {}", json!(key), value.replace('\n', "\n  "));
         }
+        if let Some(source) = &self.source {
+            text += &format!(",\n  \"source\": {}", source.to_text());
+        }
         text + "\n}\n"
+    }
+}
+
+#[cfg(feature = "import")]
+impl Source {
+    /// What the conversion of the file named `file` left out.
+    fn of_conversion(data: cimimport::SourceData, file: &str) -> Self {
+        let object = |fields: cimimport::source::Fields| {
+            let fields = fields.into_iter();
+            fields.map(|(name, v)| (name, v.to_json())).collect()
+        };
+        let records = data.records.into_iter().map(|r| SourceRecord {
+            table: r.table,
+            key: r.key,
+            objects: r.objects,
+            reversed: r.reversed,
+            fields: object(r.fields),
+            other: Map::new(),
+        });
+        Self {
+            format: data.format,
+            file: file.into(),
+            records: records.collect(),
+            values: object(data.values),
+            other: Map::new(),
+        }
+    }
+}
+
+#[cfg(feature = "import")]
+impl GridoxFile {
+    /// What the conversion of the file named `file` to the CGMES `models` left out, with what an
+    /// optimal power flow reads in sections of its own; and why no costs are among them, where the
+    /// file has some that cannot be read.
+    pub fn of_conversion(
+        models: Vec<String>,
+        source: cimimport::SourceData,
+        file: &str,
+    ) -> (Self, Option<String>) {
+        let source = (!source.is_empty()).then(|| Source::of_conversion(source, file));
+        #[allow(unused_mut)]
+        let mut kept = Self {
+            models,
+            source,
+            ..Default::default()
+        };
+        #[cfg(all(feature = "opf", feature = "matpower"))]
+        let unread = crate::matpower::take_from_source(&mut kept).err();
+        #[cfg(not(all(feature = "opf", feature = "matpower")))]
+        let unread: Option<String> = None;
+        (kept, unread.map(|e| e.to_string()))
+    }
+}
+
+impl Source {
+    /// The section's text, a record a line: a grid has tens of thousands.
+    fn to_text(&self) -> String {
+        let mut head = json!(self);
+        let head = head.as_object_mut().expect("a struct");
+        head.remove("records");
+        let mut text = String::from("{");
+        for (key, value) in head {
+            text += &format!("\n    {}: {value},", json!(key));
+        }
+        text += "\n    \"records\": [";
+        for (k, record) in self.records.iter().enumerate() {
+            text += if k == 0 { "\n      " } else { ",\n      " };
+            text += &json!(record).to_string();
+        }
+        text + "\n    ]\n  }"
     }
 }
 
@@ -305,8 +432,9 @@ fn read_angle_limits(list: &[Value]) -> Fallible<Vec<BranchAngleLimit>> {
     Ok(limits)
 }
 
+/// What of `cost` a file cannot have.
 #[cfg(feature = "opf")]
-fn check_curve(cost: &CostCurve) -> Result<(), String> {
+pub(crate) fn check_curve(cost: &CostCurve) -> Result<(), String> {
     match cost {
         CostCurve::Polynomial { coefficients } => {
             if coefficients.is_empty() {
@@ -412,6 +540,10 @@ mod tests {
             {"analog": "_o", "value": -152.3, "sigma": 2.0}
         ],
         "series": [{"kind": "state", "format": "parquet", "path": "a/day.parquet"}],
+        "source": {"format": "matpower", "values": {"baseMVA": 100}, "later": 1, "records": [
+            {"table": "gen", "key": "3", "objects": ["_a"], "fields": {"APF": "inf", "x": [1, 0.5]}},
+            {"table": "bus", "key": "1", "reversed": true, "fields": {}, "later": 2}
+        ]},
         "weather": {"wind": [1, 2]}"#;
 
     #[test]
@@ -433,6 +565,10 @@ mod tests {
                 .unwrap();
         let after: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(after["weather"], before["weather"]);
+        assert_eq!(after["source"], before["source"]);
+        assert!(
+            refused(r#""source": {"records": []}"#).contains("`source`: missing field `format`")
+        );
         // Without any section, the header alone.
         let empty = GridoxFile::default();
         assert_eq!(GridoxFile::parse(&empty.to_json()).unwrap(), empty);

@@ -58,10 +58,11 @@ jobs:
     # - `matpower`: plain text, no dependency. Its suite reads the cases in
     #   benchmark-grids and checks each solution against the case's own
     #   equations.
+    # - `import`: cimoxide's converters, with `cgmes`; pure Rust.
     - name: Check each feature set on its own
       run: |
         for features in "" opf ucte iidm iidm,ucte dynamics dynamics,iidm \
-                        rao rao,ucte,iidm capi matpower; do
+                        rao rao,ucte,iidm capi matpower import; do
           echo "::group::cargo check --features '$features'"
           cargo check --all-targets --features "$features"
           echo "::endgroup::"
@@ -86,9 +87,9 @@ jobs:
     - name: Check WebAssembly, without faer's threads
       run: |
         rustup target add wasm32-unknown-unknown
-        cargo check --target wasm32-unknown-unknown --lib --no-default-features --features cgmes,ucte,iidm,opf,rao,dynamics,matpower
+        cargo check --target wasm32-unknown-unknown --lib --no-default-features --features cgmes,ucte,iidm,import,opf,rao,dynamics,matpower
     - name: Check every CI-covered feature together
-      run: cargo check --all-targets --features cgmes,ucte,iidm,opf,rao,dynamics,capi,matpower
+      run: cargo check --all-targets --features cgmes,ucte,iidm,import,opf,rao,dynamics,capi,matpower
     # Tested on the union, *less `cgmes`*: its tests read
     # CGMES-Test-Configurations (158 MB), which this job does not fetch, and nine
     # of them fail rather than skip without it. CI has never run them; fetching

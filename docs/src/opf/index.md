@@ -572,7 +572,7 @@ nothing in the model is refused: with every cost zero, any dispatch is optimal.
 
 `--mva-ratings` holds a current limit as the MVA it carries at nominal voltage instead. That is
 what a MATPOWER case's `RATE_A` was before the case was converted, and it is how the import is
-tested: PGLib cases converted to CGMES, with `matpower::gridox_file` supplying the file, reach the
+tested: PGLib cases converted to CGMES, their costs and angle limits in a `.gridox.json` file, reach the
 same optimum as the cases read directly, to 1e-9, and PGLib's published AC objectives to 1e-4. The
 DC problem is held to the direct one too. PGLib's DC figures it reaches only with tap ratios left
 out of the susceptances, as PowerModels has them; gridoxide keeps them in, which moves the optimum

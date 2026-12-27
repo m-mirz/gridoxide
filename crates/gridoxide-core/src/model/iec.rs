@@ -691,7 +691,15 @@ impl<'a> Builder<'a> {
                 (ac + bc - ab) / 2.0,
             ]
         };
-        let (z, z0) = (corrected(z), corrected(z0));
+        let star = self.net.u_nom.len();
+        self.net.u_nom.push(u1 * 1e3);
+        let zb = self.zb(star);
+        // A leg without an impedance is short, not open: through a delta it earths the star point.
+        let least = |z: C| {
+            let (r, x) = clamp_branch_impedance(z.re / zb, z.im / zb);
+            zb * Complex::new(r, x)
+        };
+        let (z, z0) = (corrected(z), corrected(z0).map(least));
         if t.windings.is_none() {
             self.assume(
                 kind,
@@ -700,9 +708,6 @@ impl<'a> Builder<'a> {
             );
         }
 
-        let star = self.net.u_nom.len();
-        self.net.u_nom.push(u1 * 1e3);
-        let zb = self.zb(star);
         let mut ends = [None; 3];
         for w in 0..3 {
             let winding = t.windings.map(|of| of[w]);

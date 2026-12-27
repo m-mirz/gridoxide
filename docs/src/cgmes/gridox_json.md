@@ -23,6 +23,14 @@ curves, limits on angle differences, measured values and their standard deviatio
   "series": [
     {"kind": "state", "format": "parquet", "path": "europe_day.parquet"}
   ],
+  "source": {
+    "format": "matpower",
+    "file": "case14.m",
+    "values": {"baseMVA": 100},
+    "records": [
+      {"table": "gen", "key": "3", "objects": ["_8a27…"], "fields": {"RAMP_10": 50}}
+    ]
+  },
   "currency": "EUR"
 }
 ```
@@ -37,13 +45,30 @@ curves, limits on angle differences, measured values and their standard deviatio
 | `angle_limits` | The degrees a line's or two-winding transformer's voltage angle may differ from its first terminal to its second. A side left out is unlimited |
 | `measurements` | Meters at a `TopologicalNode` or a `Terminal`, or readings of the model's own `Analog`s. For the [state estimation](../state_estimation/index.md#from-a-cgmes-model) |
 | `series` | Where values over time are. gridoxide does not read them |
+| `source` | What the file the model was converted from says and CGMES cannot, [uninterpreted](#what-a-conversion-left-out) |
 
 ## What belongs in it
 
-Data goes here only if a calculation reads it and no standard profile holds it. Ratings, voltage
+Apart from `source`, data goes here only if a calculation reads it and no standard profile holds it. Ratings, voltage
 limits and regulation are in EQ and SSH, dynamic models in DY, contingencies and remedial actions
 in the Network Code profiles, the meters themselves in OP. How a calculation is run, its solver or
 tolerance, belongs to the run and not to the grid.
+
+## What a conversion left out
+
+A MATPOWER, UCTE-DEF, PSS/E or PowerFactory file says things CGMES has no place for: ramp rates, the
+series part of a FACTS device, a machine's droop. [`gridox import`](../import/matpower.md#optimal-power-flow)
+keeps them in `source`, so that they are not lost with the conversion.
+
+A record is some fields of one row of the file, under the file's own names, units and signs. `table`
+and `key` say which row, `objects` which objects of the model it became, if any. With `reversed` the
+object's first terminal is at the row's second side, so that a value with a direction, such as an
+angle, has the other sign seen from the object. `values` holds for the whole file: per-unit fields
+cannot be read without its `baseMVA`. A number JSON has not is text, `"inf"`.
+
+No calculation reads `source`. A MATPOWER case's costs of active power and its limits on angle
+differences are in `costs` and `angle_limits` instead. If one of the costs cannot be read, such as a cubic
+one, all of them stay in `source`, since a grid priced in part has another optimum.
 
 ## Which model it belongs to
 
@@ -62,8 +87,8 @@ values for minutes. In a directory of profiles, `gridox opf` takes the one file 
 `gridox estimate` the one with measurements, and says which. If several have the section, none is
 chosen and the command asks for a name (`--gridox`, `--measurements`).
 
-`gridox import` writes one with a MATPOWER case's costs and angle limits, beside the profiles it
-[converts the case to](../import/matpower.md#optimal-power-flow).
+`gridox import` writes one beside the profiles it converts a file to, unless CGMES holds all of it. A
+MATPOWER case's has its [costs and angle limits](../import/matpower.md#optimal-power-flow).
 
 ## Series
 

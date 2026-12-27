@@ -42,16 +42,19 @@ pub enum Command {
     Import(ImportArgs),
 }
 
-/// Convert a MATPOWER case (.m) or a UCTE-DEF file (.uct) to a CGMES model.
+/// Convert a MATPOWER, UCTE-DEF, PSS/E, PowerFactory, IIDM or pandapower file to
+/// a CGMES model.
 ///
-/// Writes the EQ, SSH and TP profiles, and SV from a case with a state. A
-/// MATPOWER case's costs and limits on angle differences, which CGMES has no
-/// place for, go beside them into a `.gridox.json` file, where `gridox opf`
-/// finds them. Converting a case again gives its objects the same mRIDs. Needs
-/// the `import` feature.
+/// Writes the EQ, SSH and TP profiles, and SV from a file with a state. What
+/// CGMES has no place for goes beside them into a `.gridox.json` file: a
+/// MATPOWER case's costs and limits on angle differences, where `gridox opf`
+/// finds them, and the rest as the source has it. Converting a case again gives
+/// its objects the same mRIDs. The other commands read these files as they are,
+/// without a conversion before. Needs the `import` feature.
 #[derive(Args)]
 pub struct ImportArgs {
-    /// The file to convert: .m or .uct
+    /// The file to convert: .m, .uct, .raw, .rawx, .dgs, .xiidm, .jiidm or
+    /// pandapower's .json
     pub file: String,
     /// The directory to write the model to; made if missing, and refused if it
     /// has files in it
@@ -68,10 +71,12 @@ pub struct ImportArgs {
 /// ordinary Newton solve.
 ///
 /// The network may be CGMES (a directory, or the profile .xml files), UCTE-DEF
-/// (.uct), IIDM (.xiidm) or MATPOWER (.m). Needs the matching importer feature.
+/// (.uct), IIDM (.xiidm), MATPOWER (.m), PSS/E (.raw, .rawx),
+/// PowerFactory (.dgs) or pandapower (.json). Needs the matching importer feature.
 #[derive(Args)]
 pub struct SolveArgs {
-    /// The network: a CGMES directory or profile, .uct, .xiidm or .m
+    /// The network: a CGMES directory or profile, .uct, .xiidm, .m, .raw, .rawx, .dgs or
+    /// pandapower's .json
     pub network: String,
     /// Let on-load tap changers hold their voltage or flow
     #[arg(long)]
@@ -114,15 +119,16 @@ pub struct SolveArgs {
 /// Run state estimation over a network and its measurements.
 ///
 /// A PGM JSON document carries its own voltage, power or current sensors. A
-/// MATPOWER case (.m) or a CGMES model (a directory of profiles) carries no
-/// measured values, so its measurements come from --measurements, or for a
-/// CGMES model from the `.gridox.json` file in the directory that has some.
+/// MATPOWER case (.m), a CGMES model (a directory of profiles) or a file
+/// converted to one (.raw, .rawx, .dgs, pandapower's .json) carries no measured
+/// values, so its measurements come from --measurements, or for a CGMES model from the `.gridox.json` file in the directory that has some.
 /// Newton-Raphson by default; --iterative-linear selects the faster, less exact
 /// linearized method.
 #[derive(Args)]
 pub struct EstimateArgs {
     /// A PGM JSON document with sensors, a MATPOWER case (.m), or a directory
-    /// of CGMES profiles (EQ, SSH, TP)
+    /// of CGMES profiles (EQ, SSH, TP), or a .raw, .rawx, .dgs or
+    /// pandapower .json file
     pub path: String,
     /// A MATPOWER case's or CGMES model's measurements: for the model a
     /// `.gridox.json` file, or for either the list alone, as JSON:
@@ -164,7 +170,7 @@ pub struct EstimateArgs {
 /// Shunts are left out, as the DC model has none.
 #[derive(Args)]
 pub struct DcArgs {
-    /// The network: PGM JSON (.json), .m, .uct, .xiidm or CGMES
+    /// The network: PGM or pandapower JSON (.json), .m, .uct, .xiidm, .raw, .rawx, .dgs or CGMES
     pub path: String,
     /// Use b = x/(r²+x²) instead of the default b = 1/x
     #[arg(long)]
@@ -191,7 +197,7 @@ pub struct DcArgs {
         .args(["dp", "dq", "dk", "dalpha", "watch"])
 ))]
 pub struct SensitivityArgs {
-    /// The network: PGM JSON (.json), .m, .uct, .xiidm or CGMES
+    /// The network: PGM or pandapower JSON (.json), .m, .uct, .xiidm, .raw, .rawx, .dgs or CGMES
     pub path: String,
     /// Active injection at this bus
     #[arg(long, value_name = "BUS")]
@@ -225,7 +231,7 @@ pub enum Terminal {
 /// it prints the initial short-circuit current of a fault at each node.
 #[derive(Args)]
 pub struct ShortCircuitArgs {
-    /// The network: PGM JSON (.json), .m or CGMES
+    /// The network: PGM or pandapower JSON (.json), .m, .raw, .rawx, .dgs or CGMES
     pub path: String,
     /// The faulted node's id
     #[arg(long, value_name = "ID")]
@@ -304,7 +310,7 @@ pub enum Scaling {
 /// which bus is weakest.
 #[derive(Args)]
 pub struct QvArgs {
-    /// The network: PGM JSON (.json), .m, .uct, .xiidm or CGMES
+    /// The network: PGM or pandapower JSON (.json), .m, .uct, .xiidm, .raw, .rawx, .dgs or CGMES
     pub path: String,
     /// Trace this bus and print its curve
     #[arg(long, value_name = "BUS", conflicts_with = "weakest")]
@@ -341,7 +347,7 @@ pub struct QvArgs {
 /// net consumer at constant power factor and leaves the slack to pick it up.
 #[derive(Args)]
 pub struct ContinuationArgs {
-    /// The network: PGM JSON (.json), .m, .uct, .xiidm or CGMES
+    /// The network: PGM or pandapower JSON (.json), .m, .uct, .xiidm, .raw, .rawx, .dgs or CGMES
     pub path: String,
     /// Stop at this loading
     #[arg(long, value_name = "LAMBDA", conflicts_with = "lower_branch")]
@@ -555,7 +561,8 @@ pub struct OpfArgs {
 /// Assess a network against a CRAC: which critical elements are overloaded,
 /// in which state, and by how much.
 ///
-/// The network may be UCTE-DEF (.uct), IIDM (.xiidm) or CGMES; the CRAC
+/// The network may be UCTE-DEF (.uct), IIDM (.xiidm), PSS/E (.raw, .rawx),
+/// PowerFactory (.dgs), pandapower (.json) or CGMES; the CRAC
 /// OpenRAO JSON or gridoxide's own <network>.rao.json. Exits 0 when every
 /// margin is non-negative, 1 when any is not, 2 when it could not tell.
 #[derive(Args)]
@@ -578,7 +585,7 @@ pub struct SecurityArgs {
 /// could not tell.
 #[derive(Args)]
 pub struct RaoArgs {
-    /// The network: .uct, .xiidm or CGMES
+    /// The network: .uct, .xiidm, .raw, .rawx, .dgs, pandapower's .json or CGMES
     pub network: String,
     /// The CRAC
     #[arg(long, value_name = "CRAC.JSON")]

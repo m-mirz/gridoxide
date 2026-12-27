@@ -95,8 +95,8 @@ See [Building and Running](docs/src/getting_started/building.md),
   scenario), and outages need no re-solve at all — N-1 via `DcSensitivity::outage_flows`, N-k via
   the generalized `multi_outage_flows`.
 
-[Feature Comparison](docs/src/reference/feature_comparison.md) is a detailed survey against five
-other power flow tools, including the gaps gridoxide hasn't closed.
+[Feature Comparison](docs/src/reference/feature_comparison.md) lists what gridoxide has and
+which of five other tools have it too.
 
 ## Benchmarks
 
