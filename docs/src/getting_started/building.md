@@ -43,7 +43,7 @@ project root:
 `gridox` has every feature on that needs no system library (`cgmes`, `ucte`, `iidm`, `matpower`,
 `opf`, `rao`, `dynamics`); the others it forwards to the library under the same names, as in
 `cargo build -p gridoxide-cli --features opf-highs`. `cargo install gridoxide-cli` installs it, and
-each GitHub release carries it for Linux, Windows and macOS.
+each GitHub release carries it for Linux and Windows.
 
 ### Subcommands
 

@@ -1,7 +1,7 @@
 name: Release
 
 # A GitHub release per `v*` tag with the `gridox` CLI (crates/gridoxide-cli)
-# for each platform attached. The MCP server is not attached: it ships on PyPI
+# for Linux and Windows attached. The MCP server is not attached: it ships on PyPI
 # and inside the VS Code extension (vscode.yml).
 
 on:
@@ -36,10 +36,6 @@ jobs:
             rust_target: x86_64-pc-windows-msvc
             exe: gridox.exe
             artifact: gridox-windows-x64.exe
-          - os: macos-latest
-            rust_target: aarch64-apple-darwin
-            exe: gridox
-            artifact: gridox-macos-arm64
 
     steps:
       - uses: actions/checkout@v4
