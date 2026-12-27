@@ -66,12 +66,9 @@ object's first terminal is at the row's second side, so that a value with a dire
 angle, has the other sign seen from the object. `values` holds for the whole file: per-unit fields
 cannot be read without its `baseMVA`. A number JSON has not is text, `"inf"`.
 
-No calculation reads `source`. What one needs is moved into a section of its own, whose meaning does
-not depend on the format, and is then not in `source`: two copies would contradict each other after
-an edit. Of a MATPOWER case `matpower::take_from_source` moves the costs of active power and the
-limits on angle differences. Costs of starting, stopping and reactive power stay. Costs move together
-or not at all: if one cannot be read, such as a cubic one, all stay, since a grid priced in part has
-another optimum.
+No calculation reads `source`. A MATPOWER case's costs of active power and its limits on angle
+differences are in `costs` and `angle_limits` instead. If one of the costs cannot be read, such as a cubic
+one, all of them stay in `source`, since a grid priced in part has another optimum.
 
 ## Which model it belongs to
 

@@ -6,7 +6,7 @@ networks in a directory and run gridoxide over them. Its source is `crates/grido
 
 It reads every format `gridox solve` reads: MATPOWER (`.m`), UCTE-DEF (`.uct`), PowSyBl IIDM
 (`.xiidm`), PSS/E (`.raw`, `.rawx`), PowerFactory (`.dgs`), pandapower (`.json`) and directories of CGMES
-profiles. The loading and the solve are the same code — `gridoxide::load` — so the server and the CLI cannot disagree about a network.
+profiles, and gives the same results.
 
 ## Tools
 

@@ -57,6 +57,9 @@ Each kind of explanation has one place:
 | Why the code does something in a certain way | A comment in the code, next to it |
 | The theory: concepts, equations, assumptions, limits, how to use it | Markdown in `docs/src/` |
 
+The docs are for people who use gridoxide or check its methods. How a file is parsed, which function does
+what and how data moves through the code belongs in code comments.
+
 The docs and the code comments describe how things are now. Leave out phrases like "used to", "no
 longer", "this was a bug", "an earlier version", "now fixed" and "found while building". When a bug
 taught something that still holds, state that as a property of the method ("a split step length breaks a
