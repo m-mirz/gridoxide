@@ -7,7 +7,7 @@ name = "gridoxide"
 version = "0.8.0"
 description = "AC power flow analysis (Newton-Raphson) — Python bindings"
 readme = "python/README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 classifiers = [
     "Programming Language :: Rust",
     "Programming Language :: Python :: Implementation :: CPython",
@@ -37,6 +37,6 @@ gridoxide-generate-grid = "gridoxide.generate_grid:main"
 # `python/gridoxide/`, alongside the compiled extension built as the
 # private `gridoxide._gridoxide` submodule (see src/python.rs's module doc
 # comment) so both ship in the same wheel.
-features = ["python", "cgmes", "ucte", "iidm", "import"]
+features = ["python", "cgmes", "ucte", "iidm", "import", "opf", "dynamics"]
 python-source = "python"
 module-name = "gridoxide._gridoxide"

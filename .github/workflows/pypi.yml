@@ -30,7 +30,8 @@ jobs:
         with:
           target: ${{ matrix.target }}
           working-directory: crates/gridoxide
-          args: --release --out ../../dist
+          # The container's own `python3` is older than the 3.11 the wheel needs.
+          args: --release --out ../../dist --interpreter /opt/python/cp311-cp311/bin/python
           manylinux: auto
           # No `klu` — the published wheel doesn't ship it (see
           # Cargo.toml's `python`/`klu` feature doc comments: klu vendors

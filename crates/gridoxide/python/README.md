@@ -7,7 +7,7 @@ Rust: power flow, state estimation, optimal power flow, short circuits, dynamics
 pip install gridoxide
 ```
 
-There are wheels for Linux (x86_64), Windows and macOS (arm64).
+There are wheels for Python 3.11 and later on Linux (x86_64), Windows and macOS (arm64).
 
 ```python
 import gridoxide

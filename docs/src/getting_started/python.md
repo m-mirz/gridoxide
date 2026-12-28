@@ -6,7 +6,7 @@
 pip install gridoxide
 ```
 
-Prebuilt wheels are published for Linux (x86_64), Windows, and macOS (arm64).
+Prebuilt wheels are published for Python 3.11 and later on Linux (x86_64), Windows, and macOS (arm64).
 
 ```python
 import gridoxide
@@ -117,11 +117,6 @@ correct derivative, not a gap. And a line has no tap, so its `d_transformer_rati
 `dc_opf` answers *what should each generator produce, so demand is met at least cost without
 overloading anything*. A plain function rather than a class: each solve builds its own program,
 so there is nothing worth keeping between calls.
-
-**Only present when the extension was built with the `opf` feature.** That feature needs nothing
-installed — the solver is gridoxide's own interior-point method, pure Rust — so enabling it costs
-only build time. Importing `gridoxide` never fails for want of a solver; `dc_opf` is simply
-absent, so `hasattr(gridoxide, "dc_opf")` is the check.
 
 ```python
 import gridoxide

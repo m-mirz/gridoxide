@@ -55,3 +55,32 @@ jobs:
       # those on ReliCapGrid that need `cimoxide`, which take 90 s.
       - name: Run Python tests
         run: .venv/bin/pytest crates/gridoxide/python/tests/ -v -rs
+
+      # The wheel as pypi.yml builds it has to install on the oldest supported
+      # Python and on the newest. `--only-binary` fails where pip would
+      # otherwise build from source.
+      - name: Build the wheel
+        run: .venv/bin/maturin build -m crates/gridoxide/Cargo.toml --release --out dist
+
+      - name: Set up the oldest supported Python
+        id: oldest
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up the newest Python
+        id: newest
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Test the wheel on both
+        run: |
+          for python in "${{ steps.oldest.outputs.python-path }}" "${{ steps.newest.outputs.python-path }}"; do
+            "$python" --version
+            rm -rf wheel-venv
+            "$python" -m venv wheel-venv
+            wheel-venv/bin/pip install pytest numpy scipy
+            wheel-venv/bin/pip install --no-index --only-binary :all: --find-links dist gridoxide
+            wheel-venv/bin/pytest crates/gridoxide/python/tests/ -q
+          done
