@@ -22,7 +22,7 @@ RUN apt-get update \
       build-essential ca-certificates curl libclang-dev python3 python3-venv xz-utils \
  && rm -rf /var/lib/apt/lists/*
 
-# cuDSS 1.0.0, pinned and checksummed as probes/cudss_ubatch/run.sh takes it;
+# cuDSS 1.0.0, pinned and checksummed as crates/gridoxide-gpu/cudss.sh takes it;
 # gridoxide-gpu refuses anything older.
 ARG CUDSS_ARCHIVE=libcudss-linux-x86_64-1.0.0.35_cuda12-archive
 ARG CUDSS_SHA256=b8c882c3ebc8b319886f5a06e74311c5eea09846925ba5a19892de4921201746

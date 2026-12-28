@@ -1,6 +1,6 @@
 //! How much work each step policy does on one sweep, counted on the CPU
 //! stand-in: outcomes, Newton steps, and the systems factored and solved —
-//! what a masked device call costs in proportion to, if phase 0 confirms it.
+//! what a masked device call costs in proportion to.
 //!
 //! ```text
 //! cargo run --release -p gridoxide-gpu --example batch_counts -- <case.m> [B] [tol] [sweep|n1] [chunk]

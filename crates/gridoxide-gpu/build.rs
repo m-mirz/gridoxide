@@ -14,12 +14,12 @@ fn main() {
 ///
 /// - `CUDSS_DIR` (required): cuDSS's root, with `include/cudss.h` and
 ///   `lib/libcudss.so` — NVIDIA's redistributable archive unpacked, as
-///   `probes/cudss_ubatch/run.sh` fetches it.
+///   `cudss.sh fetch` gets it.
 /// - `CUDA_HOME` (default `/usr/local/cuda`): the CUDA 12 toolkit, with
 ///   `include/cuda_runtime.h` and `lib64/libcudart.so`.
 /// - `CUDA_INCLUDE_DIR` (default `$CUDA_HOME/include`): where
-///   `cuda_runtime.h` is found. Pointing it at `probes/cudss_ubatch/stub`
-///   lets `cargo check --features cuda` run on a machine without CUDA; only
+///   `cuda_runtime.h` is found. Pointing it at `cuda/stub`, as
+///   `cudss.sh check` does, lets `cargo check --features cuda` run on a machine without CUDA; only
 ///   linking needs the real toolkit. (Compiling the kernels needs nvcc,
 ///   which a check without CUDA skips: set `GRIDOXIDE_GPU_NO_NVCC`.)
 /// - `CUDA_ARCH` (default `sm_80`, the A100): the architecture the kernels
@@ -40,7 +40,7 @@ mod cudss {
             panic!(
                 "the `cuda` feature needs CUDSS_DIR, the root of a cuDSS install with \
                  include/cudss.h and lib/libcudss.so (NVIDIA's redistributable archive \
-                 unpacked; probes/cudss_ubatch/run.sh fetches a pinned one)"
+                 unpacked; crates/gridoxide-gpu/cudss.sh fetches a pinned one)"
             )
         }));
         let cuda_home =
@@ -106,7 +106,7 @@ mod cudss {
     }
 
     /// cuDSS 0.8.0 computes wrong solutions in a uniform batch (NaN for some
-    /// systems from index 216 on, measured on an A100; `probes/cudss_ubatch/README.md`),
+    /// systems from index 216 on, measured on an A100),
     /// so this crate needs 1.0 or later, read from the header's
     /// `CUDSS_VERSION_MAJOR`.
     fn require_cudss_1(header: &Path) {
@@ -120,7 +120,7 @@ mod cudss {
         if major < 1 {
             panic!(
                 "{} is cuDSS {major}.x: gridoxide-gpu needs cuDSS 1.0 or later, as 0.8.0 \
-                 computes wrong solutions in a uniform batch (see probes/cudss_ubatch/README.md)",
+                 computes wrong solutions in a uniform batch",
                 header.display()
             );
         }

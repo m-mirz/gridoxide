@@ -100,10 +100,4 @@ performance comparisons, not correctness trade-offs. In rough terms:
 - `Block`, `Klu`, and `KluNative` are all meaningfully faster than `Scalar`.
 - `Klu` and `KluNative` land close to each other, slightly ahead of `Block`.
 
-PGM is clearly faster than any gridoxide backend on synthetic radial-distribution/LV topology. On
-real-world *transmission*-topology grids, gridoxide's `Klu` backend is frequently faster than
-lightsim2grid's own KLU-backed C++ solver. The comparison depends on topology, not just
-implementation language.
-
-[Benchmarking](../reference/benchmarking.md) points at the full measured numbers, exact ratios, and
-how to reproduce them.
+[Benchmarking](../reference/benchmarking.md) says where the numbers are, those against other tools included.

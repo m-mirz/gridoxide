@@ -19,8 +19,7 @@ How the two sides are obtained:
   directory alone fails with "nominalVoltage not found for BaseVoltage
   ...", since the referenced BaseVoltage is only defined in the separate
   boundary set) and solves with the same "BASIC" `LoadFlowParameters`
-  bench_pypowsybl.py already uses for its own gridoxide-vs-pypowsybl
-  benchmark comparison (uniform voltage init, no distributed slack, no
+  of powsybl's own benchmarks (uniform voltage init, no distributed slack, no
   reactive limits, phase shifter regulation off, main connected component
   only) — the closest match to gridoxide's own flat-start, single-slack,
   no-reactive-limit-enforcement Newton-Raphson.
@@ -126,8 +125,7 @@ def parse_tn_containers() -> dict[str, str]:
 
 def run_pypowsybl(zip_path: Path, slack_bus_id: str | None = None) -> "pandas.DataFrame":
     """Loads the zipped BE-MAS case and solves it with the same "BASIC"
-    LoadFlowParameters bench_pypowsybl.py already uses (see module
-    docstring). When `slack_bus_id` is given, pins OpenLoadFlow's slack (and,
+    LoadFlowParameters the module docstring describes. When `slack_bus_id` is given, pins OpenLoadFlow's slack (and,
     per the default `referenceBusSelectionMode=FIRST_SLACK`, its angle
     reference too) to that bus via the `slackBusesIds` provider parameter —
     see the module docstring's "Angles" section. Returns the bus-view

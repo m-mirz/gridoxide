@@ -2,8 +2,7 @@
 """Check a CGMES fixture's published `SvVoltage` against its own EQ/SSH data —
 no solver, no importer, no second tool involved.
 
-Section 6's accuracy tables report each tool's deviation from the fixture's
-published SV values, treating those as the reference. That is only meaningful
+A solution's deviation from the fixture's published SV values is only meaningful
 where the reference is itself consistent with the network the same fixture
 describes, and on real-world-derived fixtures it sometimes isn't. This script
 tests that precondition directly.

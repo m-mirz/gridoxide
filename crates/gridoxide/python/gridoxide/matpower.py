@@ -5,17 +5,11 @@ reads. Needs the `matpower` extra (`pip install gridoxide[matpower]`, which
 pulls in `numpy`/`scipy` for `.mat` reading — plain `.m` parsing only
 actually needs `numpy`, but both extras travel together for simplicity).
 
-This is also `scripts/bench/run_case_suite.py`'s converter for all 12 of its
-real power-system test-case grids in that directory's own benchmark suite
-(see `scripts/bench/cases.py` for the case list) — `scripts/bench/
-matpower_to_pgm.py` there is a thin CLI wrapper around this module so the
-conversion logic itself only has to live in one place.
-
 CLI usage: `gridoxide-matpower <input.mat-or-.m> <output.json>` (installed
 as a console script) or `python3 -m gridoxide.matpower <input> <output>`.
 
 Why not go through pandapower's own MATPOWER importer instead? Three of the
-twelve `scripts/bench/` cases (case1888rte, case6495rte, case6515rte) would
+twelve cases of `scripts/bench/cases.py` (case1888rte, case6495rte, case6515rte) would
 not converge at all through that path. Root-caused (not assumed) by
 comparing directly against `references/powsybl-open-loadflow` via
 `pypowsybl`: pandapower's importer (via power-grid-model-io's

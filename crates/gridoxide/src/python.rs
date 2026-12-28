@@ -9,14 +9,8 @@
 //! Cargo.toml for why.
 //!
 //! Mirrors `solver::PersistentSolver`'s "construct once per topology, call
-//! `.solve()` as many times as needed" pattern directly, since that's
-//! exactly the shape every other tool in `scripts/bench/` already exposes
-//! (PGM's `PowerGridModel.calculate_power_flow`, lightsim2grid's
-//! `GridModel.ac_pf`, pandapower's `pp.runpp`) — a Python caller times
-//! `solve()` itself with `time.perf_counter()`, the same methodology
-//! `bench_pgm.py`/`bench_lightsim2grid.py`/etc. already use, so
-//! `scripts/bench/bench_gridoxide_native.py` doesn't need any bespoke
-//! protocol on top of this.
+//! `.solve()` as many times as needed" pattern directly, so a Python
+//! caller can time repeated solves alone.
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;

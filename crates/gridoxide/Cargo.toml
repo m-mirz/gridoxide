@@ -114,7 +114,7 @@ klu = ["gridoxide-sparse/klu", "gridoxide-core/klu"]
 # source statically, for anyone who needs strict LGPL relinking compliance.
 klu-dynamic = ["klu", "gridoxide-sparse/klu-dynamic"]
 # Builds `src/python.rs`'s PyO3 bindings (the `gridoxide` Python extension
-# module — see scripts/bench/README.md and pyproject.toml). Only ever build
+# module — see pyproject.toml). Only ever build
 # this via `maturin` (`maturin develop --features python`), never as part of
 # a plain `cargo build`/`cargo test` invocation alongside examples or test
 # binaries: `pyo3`'s `extension-module` feature (needed so the built
@@ -335,9 +335,4 @@ path = "examples/qv_probe.rs"
 [[example]]
 name = "dc_contingencies_bench"
 path = "examples/dc_contingencies_bench.rs"
-required-features = ["matpower"]
-
-[[example]]
-name = "gpu_probe_dump"
-path = "examples/gpu_probe_dump.rs"
 required-features = ["matpower"]

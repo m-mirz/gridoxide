@@ -1,7 +1,6 @@
-// Syntax-check stand-in for the CUDA runtime header: the declarations probe.cpp and
-// crates/gridoxide-gpu use, with the real signatures (CUDA 12 runtime API). Valid C as
-// well as C++, so that crates/gridoxide-gpu's bindgen (which parses C) can be checked
-// against it too.
+// Syntax-check stand-in for the CUDA runtime header: the declarations this crate
+// and cuDSS's headers use, with the real signatures (CUDA 12 runtime API). Valid C as
+// well as C++, as bindgen parses C. `cudss.sh check` uses it.
 #pragma once
 #include <stddef.h>
 #include "library_types.h"

@@ -1,6 +1,6 @@
 //! The uniform batch on an NVIDIA GPU, through cuDSS: [`CudssUniformBatch`].
 //!
-//! gpusim2grid's shape, the one that works (`probes/cudss_ubatch/README.md`): one
+//! gpusim2grid's shape, the one that works: one
 //! plain `cudssMatrixCreateCsr` whose value buffer holds all B systems
 //! (`B × nnz`), the right-hand side and solution as `n × 1` column-major dense
 //! descriptors over `B × n` buffers, `CUDSS_CONFIG_UBATCH_SIZE = B` before the
@@ -11,15 +11,17 @@
 //! system, set to all ones before the analysis as the documentation requires
 //! and re-set only when it changes.
 //!
-//! cuDSS 1.0 or later only (build.rs refuses older headers). Phase 0's probe
-//! found 0.8.0 returning NaN solutions for some systems of a uniform batch
+//! cuDSS 1.0 or later only (build.rs refuses older headers). 0.8.0 was measured
+//! returning NaN solutions for some systems of a uniform batch
 //! (from index 216 on, case1354pegase, an A100) and when other GPU work runs
 //! alongside it, besides dropping the factors of systems a masked
-//! factorization leaves out; see `probes/cudss_ubatch/README.md`. In 1.0.0 the
+//! factorization leaves out. In 1.0.0 the
 //! mask works as documented: an unselected system keeps its factors and its
 //! solution, and `REFACTORIZATION` honours the mask, so it is used whenever
 //! every selected system has been factored since the analysis
-//! ([`CudssUniformBatch::use_refactorization`] turns it off).
+//! ([`CudssUniformBatch::use_refactorization`] turns it off). The cost of a
+//! masked factorization and solve follows the number of systems selected, and a
+//! change of the mask costs about 20 µs (A100, B flags to the host included).
 //!
 //! Still open: what a singular system's solution looks like. cuDSS perturbs
 //! tiny pivots by default, so it may come back finite but wrong rather than
@@ -228,7 +230,7 @@ impl CudssBatch {
             // made for. Multiblock factorization and six levels of nested
             // dissection (the default is 10) take 1.3-2.7x off a batch at 1024
             // scenarios, in the same Newton steps, on half the device memory.
-            // See scripts/bench/README.md, section 11.
+            // See scripts/bench/README.md, "cuDSS's settings".
             let (multiblock, levels): (ffi::cudssFactorizationAlg_t, i32) =
                 (ffi::CUDSS_FACTORIZATION_ALG_MULTIBLOCK, 6);
             cudss(
@@ -671,8 +673,7 @@ pub struct CudssUniformBatch {
 impl CudssUniformBatch {
     /// Whether a factorization of systems that have all been factored before
     /// runs as cuDSS's `REFACTORIZATION` (same pivots, cheaper) instead of a
-    /// full `FACTORIZATION`. On by default: phase 0's probe showed it honours
-    /// the mask.
+    /// full `FACTORIZATION`. On by default: cuDSS 1.0.0 honours the mask.
     pub fn use_refactorization(&mut self, on: bool) {
         self.lin.use_refactorization(on);
     }

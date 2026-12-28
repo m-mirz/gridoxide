@@ -239,7 +239,7 @@ factorization. It is a stronger guarantee than `batch::BatchSolver` can make on 
 which reuses only the *symbolic* half — Newton's Jacobian changes numerically at every
 iteration of every scenario. Measured at 9x (case118) to 55x (case9241pegase) per scenario
 against independent solves, widening with size because the factorization is what gets hoisted
-(`scripts/bench/README.md` §8). It is not an approximation:
+(`scripts/bench/README.md`). It is not an approximation:
 it agrees with a plain loop over single solves to \\(10^{-12}\\).
 
 **An outage needs no re-solve at all.** `DcSensitivity::outage_flows` gives post-outage flows

@@ -1,5 +1,4 @@
-"""Shared list of real power-system test-case grids used by the lightsim2grid
-comparison (matpower_to_pgm.py, bench_lightsim2grid.py, run_case_suite.py).
+"""The MATPOWER cases check_matpower_residual.py and check_dc_matpower.py run on.
 
 Mirrors the case list in lightsim2grid's own benchmark:
 https://github.com/m-mirz/lightsim2grid/blob/master/benchmarks/benchmark_grid_size.py
@@ -7,14 +6,9 @@ https://github.com/m-mirz/lightsim2grid/blob/master/benchmarks/benchmark_grid_si
 `GBnetwork` (2,224 buses) is commented out in lightsim2grid's own list too
 and is excluded here for the same reason.
 
-Each name is also a function in `pandapower.networks` (used by
-bench_lightsim2grid.py, since lightsim2grid needs a pandapower net directly)
-and, via MATPOWER_FILENAMES, a case file vendored in the `benchmark-grids`
-git submodule (`testdata/benchmark-grids/matpower/`, originally from
-https://github.com/m-mirz/matpower/tree/master/data — see that submodule's
-own PROVENANCE.md) used by matpower_to_pgm.py — see that script's docstring
-for why gridoxide's PGM JSON is derived directly from MATPOWER's own case
-files rather than through pandapower's MATPOWER importer.
+The files are in the `benchmark-grids` submodule
+(`testdata/benchmark-grids/matpower/`); its PROVENANCE.md says where they are
+from.
 """
 
 CASE_NAMES = [
