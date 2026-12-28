@@ -373,8 +373,10 @@ mod tests {
                 state: PREVENTIVE,
                 cnecs: vec![cnec(0, 0.0), cnec(1, 1e-9)],
                 severed: false,
+                diverged: false,
             }],
             skipped: Vec::new(),
+            unsimulated: Vec::new(),
         };
         let c = Constrained::from_result(&result, ObjectiveUnit::Megawatt, &HashMap::new());
         assert!(

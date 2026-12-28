@@ -564,7 +564,8 @@ pub struct OpfArgs {
 /// The network may be UCTE-DEF (.uct), IIDM (.xiidm), PSS/E (.raw, .rawx),
 /// PowerFactory (.dgs), pandapower (.json) or CGMES; the CRAC
 /// OpenRAO JSON or gridoxide's own <network>.rao.json. Exits 0 when every
-/// margin is non-negative, 1 when any is not, 2 when it could not tell.
+/// margin is non-negative, 1 when any is not, 2 when it could not tell, as with an
+/// element the network does not have.
 #[derive(Args)]
 pub struct SecurityArgs {
     /// The network

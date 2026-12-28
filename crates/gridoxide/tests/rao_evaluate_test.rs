@@ -14,7 +14,7 @@
 use std::path::PathBuf;
 
 use gridoxide::rao::crac::*;
-use gridoxide::rao::{Network, Resolution, crac_json, evaluate};
+use gridoxide::rao::{Network, Resolution, Security, Unassessed, crac_json, evaluate};
 
 mod openrao;
 
@@ -114,6 +114,77 @@ fn an_unresolvable_element_is_reported_and_its_cnec_skipped() {
 
     let result = evaluate(&crac, &c.network(), &resolution);
     assert_eq!(result.skipped, vec![0]);
+}
+
+/// The CRAC with limits no flow reaches, so that only what is missing can keep
+/// the network from being secure.
+fn generous(c: &Case) -> gridoxide::rao::Crac {
+    let mut crac = c.crac.clone();
+    for t in crac.flow_cnecs.iter_mut().flat_map(|c| &mut c.thresholds) {
+        t.min = t.min.map(|v| v * 1e3);
+        t.max = t.max.map(|v| v * 1e3);
+    }
+    crac
+}
+
+#[test]
+fn what_was_not_checked_is_not_secure() {
+    let c = case();
+    let security = |crac: &gridoxide::rao::Crac| {
+        let result = evaluate(
+            crac,
+            &c.network(),
+            &Resolution::new(crac, &c.net.branch_ids),
+        );
+        assert_eq!(result.is_secure(), result.security() == Security::Secure);
+        (result.security(), result.unassessed())
+    };
+
+    let complete = generous(&c);
+    assert_eq!(
+        security(&complete),
+        (Security::Secure, Unassessed::default())
+    );
+
+    let mut crac = complete.clone();
+    crac.flow_cnecs[0].network_element = "NO SUCH BRANCH".into();
+    let (verdict, unassessed) = security(&crac);
+    assert_eq!(verdict, Security::Undetermined);
+    assert_eq!(unassessed.cnecs, [0]);
+
+    // An outage of two elements of which one is not there is not simulated
+    // either: the flows after it are those of a lesser outage.
+    let mut crac = complete.clone();
+    (crac.contingencies[0].elements).push("NO SUCH BRANCH".into());
+    let (verdict, unassessed) = security(&crac);
+    assert_eq!(verdict, Security::Undetermined);
+    assert_eq!(unassessed.contingencies, [0]);
+
+    // A violation that was found stands, whatever else is missing.
+    let mut crac = c.crac.clone();
+    crac.flow_cnecs[0].network_element = "NO SUCH BRANCH".into();
+    assert_eq!(security(&crac).0, Security::Insecure);
+}
+
+#[test]
+fn a_power_flow_that_does_not_converge_is_not_secure() {
+    let c = case();
+    let crac = generous(&c);
+    let resolution = Resolution::new(&crac, &c.net.branch_ids);
+    // No iteration at all: every state is left at its start.
+    let ac = evaluate::AcOptions {
+        shunts: &c.net.shunts,
+        max_iter: 0,
+        ..Default::default()
+    };
+    let result = evaluate::evaluate_ac(&crac, &c.network(), &resolution, &[], &ac);
+    assert!(result.perimeters.iter().all(|p| p.diverged));
+    assert_eq!(result.security(), Security::Undetermined);
+    assert_eq!(result.unassessed().diverged.len(), result.perimeters.len());
+
+    let solved = evaluate::AcOptions { max_iter: 30, ..ac };
+    let result = evaluate::evaluate_ac(&crac, &c.network(), &resolution, &[], &solved);
+    assert_eq!(result.security(), Security::Secure);
 }
 
 // ---------------------------------------------------------------------------

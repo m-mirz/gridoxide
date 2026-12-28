@@ -308,6 +308,26 @@ fn what_is_not_read_of_a_generator_is_reported() {
     );
 }
 
+/// A machine whose regulators are not implemented runs bare, and that is said.
+#[test]
+fn regulators_that_are_not_read_are_reported() {
+    let (mut dyd, par) = documents();
+    let lib = "GeneratorSynchronousFourWindingsTGov1SexsPss2a";
+    let model = (dyd.models.iter_mut())
+        .find(|m| m.id == "GEN____1_SM")
+        .unwrap();
+    model.lib = lib.into();
+    let (units, warnings) = dyd::to_units(&dyd, &par, &bus_of(&dyd), 100.0).unwrap();
+
+    let unit = units.iter().find(|u| u.id == "GEN____1_SM").unwrap();
+    assert!(unit.avr.is_none() && unit.gov.is_none() && unit.pss.is_none());
+    let expected = DydWarning::RegulatorsIgnored {
+        id: "GEN____1_SM".into(),
+        lib: lib.into(),
+    };
+    assert_eq!(warnings, [expected]);
+}
+
 /// A `staticId` with no bus is refused by name — the reader does not invent the
 /// correspondence the IIDM half of the case carries.
 #[test]

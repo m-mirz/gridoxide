@@ -38,8 +38,9 @@ pub use crac::{
 };
 pub use crac_json::{CracError, CracReport};
 pub use evaluate::{
-    AcOptions, CnecResult, FlowModel, Held, Network, PerimeterResult, Resolution, SecurityResult,
-    ac_options, evaluate, evaluate_ac, evaluate_model, evaluate_split, evaluate_with,
+    AcOptions, CnecResult, FlowModel, Held, Network, PerimeterResult, Resolution, Security,
+    SecurityResult, Unassessed, ac_options, evaluate, evaluate_ac, evaluate_model, evaluate_split,
+    evaluate_with,
 };
 pub use limits::{Budget, Limits};
 pub use linear::{

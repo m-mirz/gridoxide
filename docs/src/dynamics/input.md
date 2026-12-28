@@ -84,6 +84,9 @@ returns a system ready to simulate.
 | `…ProportionalRegulations` | proportional voltage regulator and governor |
 | `LoadAlphaBeta` | a load that follows its voltage by two exponents |
 
+A machine with other regulators runs without them, at constant excitation and mechanical power, and a
+warning names its library.
+
 Per-unit values are on the machine's `generator_SNom`. A machine can have a step-up transformer
 (`generator_RTfPu`, `generator_XTfPu`), at its nominal ratio, and [saturation](./models.md) (`md`, `mq`, `nd`,
 `nq`). Its regulator then controls the voltage on the machine's side of the transformer.
