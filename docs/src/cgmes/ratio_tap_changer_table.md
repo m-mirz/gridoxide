@@ -45,9 +45,8 @@ directly.
 
 ## Where this fits in gridoxide today
 
-`ratio_tap_table` (`crates/gridoxide/src/cgmes/taps.rs`) looks up the point of one step. It returns `None` where the
-table or the point is missing, and the caller falls back to the linear formula, as concept 1 has it. A
-missing point of a `PhaseTapChangerTabular` is an error instead. All steps from `lowStep` to `highStep`
+The table's point for the current step is used. Where the table or the point is missing, the linear
+formula is, as concept 1 has it. A missing point of a `PhaseTapChangerTabular` is an error instead. All steps from `lowStep` to `highStep`
 are read, so that a control or a remedial action can move the tap.
 
 Of concept 2, `ratio`, `r` and `x` are read; `g` and `b` are not. The deviations are percentages of the

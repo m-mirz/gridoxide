@@ -163,8 +163,14 @@ gridox rao testdata/ucte/3nodes_pst.uct \
 `--parameters` reads OpenRAO's own `RaoParameters` document: the objective (including `MIN_COST`),
 the flow model, MNEC handling, the second-preventive execution condition, the curative stop
 criterion and the search thresholds. Without it a run is max-min-margin on DC with no MNECs and no
-second pass, which is a fraction of what the optimizer does. Settings the file states and gridoxide does not read are ignored rather than refused, and
-`crates/gridoxide/src/rao/parameters.rs` lists which and why.
+second pass, which is a fraction of what the optimizer does. Settings the file states and gridoxide does not read are
+ignored rather than refused. Among them:
+
+- `pst-model`: taps are optimized as continuous and then rounded;
+- `linear-optimization-solver`: the solver follows from the objective;
+- `distributedSlack` and `balanceType`: the slack is always shared in proportion to generation;
+- `ra-range-shrinking`, `available-cpus`, `sensitivity-failure-overcost` and
+  `do-not-optimize-curative-cnecs-for-tsos-without-cras`: there is no counterpart.
 
 Both take any [format](../getting_started/model.md#what-it-reads) a model is read from. For CGMES that is
 the directory holding the profiles, or any one of them:
@@ -207,7 +213,7 @@ worse: some are its `BestTapFinder` rounding a set-point on minimum margin alone
 cost its own javadoc warns about; two are gridoxide securing the network more cheaply than the
 reference asks under `MIN_COST`, which is the objective working rather than a defect; the rest are
 ties reached by a different route. The gate names each with the measurement behind it and refuses to
-let a scenario disagree without one — see `RECORDED_DISAGREEMENTS` in `crates/gridoxide/tests/rao_cucumber_test.rs`.
+let a scenario disagree without one.
 
 ## What is not here
 

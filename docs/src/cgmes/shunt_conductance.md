@@ -55,31 +55,12 @@ whose source format has no loss-tangent equivalent has no way to produce a nonze
 
 ## Where this fits in gridoxide today
 
-gridoxide uses concept 1's whole-line form with the even split, the same convention its `bch` handling
-uses, so both halves of the shunt pass through the same half-open-line self-loop folding:
+gridoxide uses concept 1's whole-line form with the even split, as for `bch`: each end of the line has
+half of its conductance and half of its charging. Those of a line open at one end count too, the open end's
+through the line's impedance.
 
-```rust
-pub struct Line {
-    pub from: usize,
-    pub to: usize,
-    pub r: f64,
-    pub x: f64,
-    pub b_shunt: f64, // total line charging
-    #[serde(default)]
-    pub g_shunt: f64, // total shunt conductance (CGMES ACLineSegment.gch; usually 0)
-}
-```
-
-```rust
-// build_ybus: split shunt admittance (conductance + susceptance) equally to both ends of line
-let y_shunt_half = Complex::new(ln.g_shunt / 2.0, ln.b_shunt / 2.0);
-y.add(ln.from, ln.from, y_line + y_shunt_half);
-y.add(ln.to, ln.to, y_line + y_shunt_half);
-```
-
-`#[serde(default)]` lets a native-JSON document leave the field out. The PGM
-importer always sets `g_shunt: 0.0`: PGM's own line schema is concept 3, and `PgmLine` has no `tan1` field
-to derive a conductance from — the same "no data, so no effect" stance the rest of that converter takes.
+A network in gridoxide JSON states it as `g_shunt`, zero if left out. Networks in power-grid-model's
+format have none: that format is concept 3, and its `tan1` is not read.
 
 ### What leaving it out would do
 
@@ -96,7 +77,7 @@ below 0.01° with `gch` and about 0.3° without it, almost all of the difference
 
 | Tool | Parameterization | Where |
 |---|---|---|
-| **gridoxide** | 1 — whole-line `g_shunt`, split evenly in the Y-bus stamp | `types::Line::g_shunt`, `network::build_ybus`; read from `gch` by `crates/gridoxide/src/cgmes.rs`, always 0 from the PGM importer |
+| **gridoxide** | 1 — whole-line `g_shunt`, split evenly in the Y-bus stamp | `gch` in CGMES, `g_shunt` in gridoxide JSON |
 | powsybl-core | 1 — per-end `g1`/`g2` alongside `b1`/`b2` (`MutableLineCharacteristics.java`); CGMES import splits evenly: `.setG1(gch / 2).setG2(gch / 2)` | `ACLineSegmentConversion.java` → `AbstractBranchConversion.convertBranch` |
 | powsybl-open-loadflow | 1 — same per-end `getG1()`/`getG2()`, genuinely in the solved equations, not inert metadata | `AbstractBranchAcFlowEquationTerm` (P/Q mismatch terms), `AcBranchVector` (vectorized evaluator), `LfAsymLineAdmittanceMatrix` |
 | lightsim2grid | 2 — one complex per-end shunt `h_or`/`h_ex`, stamped as `yac_11_ = ys + h_or`; no separately named conductance field anywhere in the C++ core | `element_container/LineContainer.hpp`, `TwoSidesContainer_rxh_A.hpp`; its powsybl import builds `h_or = g1 + j·b1`, confirming round-trip agreement with the model above |

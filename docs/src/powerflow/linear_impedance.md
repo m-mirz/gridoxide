@@ -81,12 +81,8 @@ alongside Newton-Raphson rather than instead of it.
 
 ### Validated against real data
 
-In-module tests in `crates/gridoxide-core/src/powerflow/linear/impedance.rs`.
-`a_constant_impedance_load_is_reproduced_exactly` checks the defining property: a load
-that genuinely is constant-impedance is solved exactly, so the solved voltages reproduce
-the specified power to round-off. `agrees_with_the_warm_start_entry_point` pins the
-promotion as a refactor rather than a reimplementation, asserting the standalone mode and
-`network::linear_initial_guess` agree to \\(10^{-15}\\) bus for bus.
+A load that genuinely is constant-impedance is solved exactly: the solved voltages reproduce the
+specified power to round-off.
 
 ## Tool reference
 

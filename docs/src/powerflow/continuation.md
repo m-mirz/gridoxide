@@ -245,8 +245,8 @@ lagging, so it gates the solver against arithmetic rather than against itself.
 | Weakest bus | right tangent at the nose, ranked | available | participation factors | — |
 
 None of the five reference implementations vendored under `references/` has any continuation code,
-which is why the gates in `crates/gridoxide/tests/continuation_test.rs` lean on a closed form and on independent
-re-checks rather than on a reference to diff against.
+so the method is checked against a closed form and by independent re-checks rather than against a
+reference.
 
 ## Using it
 

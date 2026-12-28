@@ -111,14 +111,14 @@ from success.
 
 ## How it is checked
 
-`crates/gridoxide/tests/distributed_slack_test.rs`. The defining property is that the slack ends up producing its
+The defining property is that the slack ends up producing its
 schedule and nothing more, but the more interesting check is that the shifts **sum to** the
 imbalance a single-slack solve put on that bus: a formulation that quietly created power would
 still converge, and would still leave the slack at its schedule, so only the accounting catches
 it.
 
-Every check re-derives injections from `network::power_injections` at the returned state rather
-than reading the loop's own bookkeeping, so the outer loop cannot corroborate itself.
+The injections are derived again from the returned voltages rather than read from the loop's own
+bookkeeping, so the outer loop cannot corroborate itself.
 
 ## Is area-interchange control the same thing?
 

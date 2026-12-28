@@ -49,11 +49,11 @@ injections produce. The direct term exists because the shifting branch's own flo
 Drop the direct term and you get a sensitivity that is correct everywhere except on the one branch
 the operator is actually moving — which is exactly the branch most likely to be the CNEC.
 
-`crates/gridoxide/tests/rao_linear_test.rs` checks the analytic derivative against a finite difference on every
-branch, which is the load-bearing test of this layer: everything else here is bookkeeping around one
+The analytic derivative is checked against a finite difference on every branch, which is the
+load-bearing test of this layer: everything else here is bookkeeping around one
 quantity, and if that quantity is wrong the optimizer confidently moves shifters the wrong way.
 
-A useful sanity check falls out of the same test: a **radial** branch never responds to any shift. It
+A useful sanity check falls out of it: a **radial** branch never responds to any shift. It
 carries whatever its bus demands regardless of any shifter, because there is no parallel path for a
 circulating flow to take.
 

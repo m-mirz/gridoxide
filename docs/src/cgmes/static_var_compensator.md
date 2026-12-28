@@ -119,30 +119,20 @@ an ordinary PQ contribution.
 
 ## Where this fits in gridoxide today
 
-`crates/gridoxide/src/cgmes.rs`'s `StaticVarCompensator` conversion mirrors `SynchronousMachine`'s existing `RegulatingControl`-driven PV
-upgrade:
+An SVC is treated as a `SynchronousMachine` with a `RegulatingControl` is:
 
 - If the SVC has an enabled, voltage-mode `RegulatingControl`, the controlled bus (concept 3 — possibly
   remote) is promoted from `PQ` to `PV` and pinned to the target voltage: concept 2's hard pin.
 - Otherwise it falls back to concept 4's fixed Q injection from the SSH `q` value, negated: `q` is in the
   load sign convention, as for every other injection.
 
-`q_min`/`q_max` follow concept 1 — a reactance rating converted to a per-unit reactive-power limit,
-\\(Q \approx V^2 B \approx B_{pu}\\) at \\(V \approx 1\\) pu (the same flat-voltage approximation
-`SynchronousMachine`'s own `min_q`/`max_q` already make), anchored to the SVC's own physical bus's
-`u_rated`:
+The limits follow concept 1: a reactance rating becomes a limit of reactive power, at a flat voltage of
+1 pu as for a machine's own limits, and on the nominal voltage of the SVC's own bus:
 
-```rust
-let z_base = own_bus.map(|b| buses[b].u_rated * buses[b].u_rated / s_base_va);
-buses[controlled_bus].q_min = match (sc.inductive_rating, z_base) {
-    (Some(x), Some(zb)) if x != 0.0 => zb / x,
-    _ => -f64::INFINITY,
-};
-buses[controlled_bus].q_max = match (sc.capacitive_rating, z_base) {
-    (Some(x), Some(zb)) if x != 0.0 => zb / x,
-    _ => f64::INFINITY,
-};
-```
+\\[ Q_{min} = \frac{Z_{base}}{X_{inductive}}, \qquad Q_{max} = \frac{Z_{base}}{X_{capacitive}},
+\qquad Z_{base} = \frac{U_{rated}^2}{S_{base}} \\]
+
+Without a rating there is no limit on that side.
 
 Two deliberate simplifications versus concept 2's fuller model, both consistent with gridoxide's existing
 scope elsewhere:
@@ -151,14 +141,14 @@ scope elsewhere:
   voltage pin, the same simplification gridoxide already makes for `SynchronousMachine`.
 - **No standby/monitoring mode.** A non-regulating SVC falls back to its fixed `q` injection permanently;
   there's no outer loop that would later switch it back into regulation if voltage left some dead-band,
-  since gridoxide's plain `newton_raphson` doesn't run any outer loop for SVCs at all (only for PV→PQ
-  switching, and only when the `outerloop::ReactiveLimits` loop is configured, which the default solve does not do).
+  as the only outer loop that applies is the one for [reactive limits](../powerflow/q_limits.md), which
+  is off by default.
 
 ## Tool reference
 
 | Tool | Rating storage (§1) | Regulation (§2) | Remote (§3) |
 |---|---|---|---|
-| **gridoxide** | ohm rating → per-unit Q limit at \\(V=1\\), anchored to the SVC's own bus (`crates/gridoxide/src/cgmes.rs`) | hard pin only | ✅ |
+| **gridoxide** | ohm rating → per-unit Q limit at \\(V=1\\), anchored to the SVC's own bus | hard pin only | ✅ |
 | powsybl-core | `bMin`/`bMax` in siemens, via `getB() = 1 / rating` in `StaticVarCompensatorConversion.java`; zero/absent rating → `±Double.MAX_VALUE` | data model only: `voltageSetpoint`, `reactivePowerSetpoint`, `RegulationMode` (`VOLTAGE`/`REACTIVE_POWER`). No `slope` field in core IIDM — droop is the optional `VoltagePerReactivePowerControl` extension (added only if `slope >= 0`), dead-band the `StandbyAutomaton` extension | ✅ |
 | powsybl-open-loadflow | consumes `getBmin()`/`getBmax()` as `ReactiveLimits` (`LfStaticVarCompensatorImpl`) | all three: `BUS_TARGET_V` hard pin by default; droop folded into that same equation by `AcEquationSystemCreator.createGeneratorLocalVoltageControlEquation` when the extension and solver flag are both present; standby dead-band via the dedicated `MonitoringVoltageOuterLoop` | ✅ `VoltageControl.controlledBus` |
 | VeraGrid | stepped `Bmin`/`Bmax` on its `ControllableShunt` | regulates a `control_bus`'s voltage to `Vset` | ✅ |

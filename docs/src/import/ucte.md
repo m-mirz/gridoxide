@@ -52,10 +52,10 @@ after it. Blocks other than `##N`, `##L`, `##T` and `##R` are skipped, which `no
 
 ## How it is checked
 
-`crates/gridoxide/tests/ucte_test.rs` compares voltages and flows with pypowsybl's, for networks with 400/225 kV
+Voltages and flows are compared with pypowsybl's, for networks with 400/225 kV
 transformers, X-nodes and phase shifters, one at its last tap. Without magnetizing admittances they
 agree to what the solvers converge to. With one, angles differ by about 2e-4 degrees and reactive flows
 by a few tenths of a MVAr, as IIDM has that admittance at the second winding and the model half of it at
 each.
 
-`crates/gridoxide/tests/ucte_via_cgmes_test.rs` solves every file once as read here and once converted to CGMES.
+Every file is also solved once as read here and once converted to CGMES.

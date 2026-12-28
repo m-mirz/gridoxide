@@ -26,7 +26,7 @@ pub fn definitions() -> Value {
         {
             "name": "list_networks",
             "title": "List networks",
-            "description": "Find the power networks below a directory: MATPOWER cases, UCTE-DEF, IIDM, PSS/E and PowerFactory DGS files, and directories of CGMES profiles.",
+            "description": "Find the power networks below a directory: MATPOWER cases, UCTE-DEF, IIDM, PSS/E, PowerFactory DGS and pandapower files, and directories of CGMES profiles.",
             "inputSchema": { "type": "object", "properties": {
                 "root": { "type": "string", "description": "Directory to search, relative to the workspace (default: the workspace)." },
                 "depth": { "type": "integer", "minimum": 0, "description": "How many directory levels to descend (default 6)." },

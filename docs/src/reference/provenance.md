@@ -58,7 +58,7 @@ vendored, and how to update to a newer SuiteSparse release.
 
 ## Opt-in: `--features cgmes` — the cimoxide dependency
 
-The optional `cgmes` feature (`crates/gridoxide/src/cgmes.rs`) depends on
+The optional `cgmes` feature depends on
 [cimoxide](https://github.com/m-mirz/cimoxide)'s model crate, a separate Rust project by the same
 author providing CGMES RDF/XML decoding. Each decoded object is an `Element` — its class, its mRID
 and its fields as written, read by `Class.attr` key — checked against class tables generated from
@@ -97,7 +97,7 @@ To pick up a newer cimoxide schema or generator change:
 2. Bump the `version =` value in this repo's `Cargo.toml` for the `cimmodel` dependency, and update
    the version noted above.
 3. Run `cargo build --features cgmes` and `cargo test --features cgmes` to confirm the converter
-   still matches `crates/gridoxide/tests/cgmes_sv_test.rs`'s expectations — CGMES attribute names could
+   still gives the published solutions — CGMES attribute names could
    change between schema versions, and a renamed one compiles and reads as absent. The fixture-backed CGMES tests **silently
    skip** when `testdata/CGMES-Test-Configurations` isn't checked out, so
    `git submodule update --init testdata/CGMES-Test-Configurations` first, or the run proves
@@ -120,7 +120,7 @@ solutions under `testdata/ucte/` and `testdata/iidm/`, which gridoxide generated
 `scripts/bench/{ucte,iidm}_reference.py`. MPL-2.0 is a per-file copyleft and does not reach the
 code that reads the files, so `Cargo.toml`'s `license` field is unaffected either way.
 
-Worth separating from that: `crates/gridoxide/src/ucte.rs` itself is **not** a translation of powsybl-open-rao or of
+Worth separating from that: the UCTE reader itself is **not** a translation of powsybl-open-rao or of
 powsybl-core's `ucte-network` module. The column positions and the tap-changer formulae in it were
 established from the format specification and then *verified against* those implementations — the
 `.pypowsybl.json` files record the verification. Reading a reference to check an answer is not the

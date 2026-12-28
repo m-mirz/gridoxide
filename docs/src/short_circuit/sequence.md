@@ -193,8 +193,7 @@ tell whether an answer is sane:
 | Two-phase-to-ground | present | present | present |
 
 A second useful check: a delta winding blocks zero-sequence current. If a node sits behind one and
-still shows zero-sequence voltage, the transformer's zero-sequence branch is wrong. Both properties
-are asserted directly in `crates/gridoxide/python/tests/test_short_circuit.py`.
+still shows zero-sequence voltage, the transformer's zero-sequence branch is wrong.
 
 [The worked example](./worked_example.md) carries all of this through on numbers small enough to
 check by hand.

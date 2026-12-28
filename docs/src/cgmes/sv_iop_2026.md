@@ -42,8 +42,6 @@ tool decodes. A converged answer is not taken as a result: each is held against 
 | `crates/gridoxide/python/tests/test_relicapgrid_security_analysis.py` | SAR_UC1 |
 | `crates/gridoxide/python/tests/_relicapgrid.py` | what they share: the file groups, reading the data through cimoxide |
 | `crates/gridoxide/tests/cgmes_relicapgrid_test.rs` | the importer's behaviour on this data, and the analysis's counts, in Rust |
-| `crates/gridoxide-core/src/model/security.rs` | the analysis, with its unit tests |
-| `crates/gridoxide/src/cgmes/security.rs` | the CO files and the SAR |
 
 Problems a power flow finds in the data are pinned in `test_relicapgrid_power_flow.KNOWN`, each with its cause. A
 new entry there is a new difference to look at.
@@ -164,7 +162,7 @@ duplication and no topology gap at the borders.
 
 ### 3.8.1. CO_UC1: Importing, executing, updating and exporting
 
-**Test.** `test_relicapgrid_contingencies.py`. `pytest crates/gridoxide/python/tests/test_relicapgrid_contingencies.py`.
+**Test.** `test_relicapgrid_contingencies.py`.
 
 **Report.** Import the contingencies, resolve them against the network model, execute them, update them, export the
 updated CO dataset in compliance with the profile. Execution does not permanently modify the base network state.

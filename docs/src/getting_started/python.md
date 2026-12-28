@@ -11,15 +11,13 @@ Prebuilt wheels are published for Linux (x86_64), Windows, and macOS (arm64).
 ```python
 import gridoxide
 
-model = gridoxide.Model.load("grid.json")
+model = gridoxide.Model.load("SmallGrid-Merged")   # a folder of CGMES profiles
 result = model.power_flow()
 print(result.v_pu)    # node id to voltage, per unit
 print(result.angle)   # node id to angle, degrees
 ```
 
-Grids are loaded from [power-grid-model (PGM)](https://github.com/PowerGridModel/power-grid-model)
-JSON input files, MATPOWER cases, UCTE-DEF and IIDM files, and CGMES profiles. `crates/gridoxide/python/README.md` in the repository is the
-package's own PyPI landing page and carries a full worked example of the PGM format.
+Grids are loaded from CGMES profiles, MATPOWER cases and [other formats](./model.md#what-it-reads).
 
 ## One grid, several analyses
 
@@ -221,18 +219,35 @@ against the limits. `gridoxide.read_contingencies` reads the contingencies from 
 | `"scalar"` | Sparse LU via `faer`, no special build requirements. |
 | `"block"` | Block-structured variant (one 2×2 block per bus); faster on some topologies. |
 
-Two further backends exist in the source tree but are **not** in the published wheel, since they
-need extra system dependencies at build time — build from source with the matching Cargo feature:
-
-- `"klu"` — links vendored SuiteSparse C directly (`--features python,klu`).
+`"klu"`, SuiteSparse's own C code, is not in the published wheel, as it needs a C compiler and libclang:
+[build](#building-it) with `--features python,klu` for it.
 
 See [Backends and Factorization Reuse](../solvers/backends.md) for what each one actually does and
 how they compare.
 
+## On an NVIDIA GPU
+
+`GpuBatchSolver` and `GpuDcSolver` are not in the published wheel. They need a build with
+`--features python,gpu`, with cuDSS 1.0 or later (`CUDSS_DIR`) and the CUDA 12 toolkit, or the image that
+`docker/gpu/Dockerfile` builds. `GpuBatchSolver` solves the scenarios of `Model.power_flows`, each to its
+own convergence, from the model's power flow:
+
+```python
+model = gridoxide.Model.load("case9241pegase.m")
+gpu = gridoxide.GpuBatchSolver(model, capacity=1024)  # keeps its analysis for every later call
+found = gpu.solve_sweep(scenarios)                    # as model.power_flows gives
+outages = gpu.solve_contingencies([[b] for b in model.dc_power_flow().branches])
+```
+
+Outages that cut the grid apart are solved on the CPU. On an A100 the GPU pays only on large networks and
+large batches; `model.power_flows` on all cores is faster on most cases. `GpuDcSolver(model)` does the DC
+outages (`solve_contingencies`) and sweeps (`solve_sweep`).
+
 ## Building input grids
 
-Two helpers produce or convert PGM JSON, so a working grid doesn't require hand-writing one. Both
-ship in the pip package itself and are installed as console scripts:
+Two helpers produce or convert the JSON of
+[power-grid-model (PGM)](https://github.com/PowerGridModel/power-grid-model), so a working grid
+doesn't require hand-writing one. Both ship in the pip package itself and are installed as console scripts:
 
 - `gridoxide.generate_grid` — synthetic radial MV/LV distribution grid generator at any scale, pure
   stdlib, no extra dependencies:
@@ -254,35 +269,19 @@ ship in the pip package itself and are installed as console scripts:
 
   or `gridoxide-matpower case14.m case14.json`.
 
-`scripts/bench/generate_grid.py` and `matpower_to_pgm.py` are thin CLI wrappers delegating to these
-same package modules, so the conversion logic only lives in one place.
-
 A pandapower network needs no converter: save it with `pandapower.to_json(net, "net.json")` and read it
 with `Model.load("net.json")` (see [Reading PSS/E, PowerFactory and pandapower Input](../import/converted.md)).
 
-## How the extension is built
+## Building it
 
-`crates/gridoxide/src/python.rs` exposes `PersistentSolver` and PGM-JSON loading as `gridoxide._gridoxide`, a private
-compiled extension module built with [maturin](https://www.maturin.rs/):
+The package is built with [maturin](https://www.maturin.rs/):
 
 ```bash
 maturin develop -m crates/gridoxide/Cargo.toml --release --features python,klu
 ```
 
-It is gated entirely behind the opt-in `python` Cargo feature and compiled by nothing else, so a
-plain `cargo build`/`cargo test` never touches it — the feature must never be combined with a plain
-`cargo` invocation.
+The `python` feature must never be combined with a plain `cargo` invocation.
 
-This is a mixed Rust/Python maturin project (`crates/gridoxide/pyproject.toml`'s `python-source = "python"` plus
-`module-name = "gridoxide._gridoxide"`): pure-Python code lives in `crates/gridoxide/python/gridoxide/` and ships in
-the same wheel as the compiled extension, re-exported through `crates/gridoxide/python/gridoxide/__init__.py` so
-callers only ever write `import gridoxide`.
-
-`crates/gridoxide/python/tests/` holds a pytest suite (`scalar`/`block` only — no `klu`, matching what's published)
-checked against this project's own committed PGM reference fixtures, run by
-`.github/workflows/python.yml` on every push/PR. `.github/workflows/pypi.yml` builds wheels
-(Linux/Windows/macOS) plus an sdist and publishes to PyPI via
-[trusted publishing](https://docs.pypi.org/trusted-publishers/) on `v*` tags. The published wheel
-**deliberately omits the `klu` backend** — LGPL-2.1-or-later vendored SuiteSparse source, plus a C
+The wheels on PyPI **deliberately omit the `klu` backend** — LGPL-2.1-or-later vendored SuiteSparse source, plus a C
 compiler and libclang needed on every target platform. See
 [Provenance and Licensing](../reference/provenance.md).

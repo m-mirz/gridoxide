@@ -447,8 +447,8 @@ parallel: on case9241pegase 64 scalings of every load and generator take 299 ms 
 it reading.
 
 Built with the `gpu` feature, `GpuBatchSolver(m)` solves such scenarios on an NVIDIA GPU, and
-`GpuDcSolver(m)` the DC outages and sweeps of `dc_power_flow()`: see the GPU section of
-`crates/gridoxide/python/README.md` in the repository.
+`GpuDcSolver(m)` the DC outages and sweeps of `dc_power_flow()`: see
+[On an NVIDIA GPU](./python.md#on-an-nvidia-gpu).
 
 `security_analysis` gives more for each contingency, and takes longer: it makes the model after it,
 with its angle reference moved where the outage took it, shares the imbalance among the generators,
