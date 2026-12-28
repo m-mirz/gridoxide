@@ -73,7 +73,7 @@ active-power or current target. Every tap changer conversion (`RatioTapChanger`,
 `PhaseTapChanger` variants) computes the complex ratio/angle for *whatever step CGMES's SSH profile
 already says it's at* and bakes that into the transformer's `tap` field before Newton-Raphson ever runs.
 
-`phase_tap_linear` (`src/cgmes.rs`) is concepts 1 and 2 for the single current step — no step table is
+`phase_tap_linear` (`crates/gridoxide/src/cgmes.rs`) is concepts 1 and 2 for the single current step — no step table is
 built, since nothing in gridoxide exports one:
 
 ```rust

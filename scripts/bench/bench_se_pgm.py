@@ -1,10 +1,10 @@
 """State estimation: gridoxide against power-grid-model, same measurements.
 
-`examples/bench_se.rs` times gridoxide's two methods against each other. This
+`crates/gridoxide/examples/bench_se.rs` times gridoxide's two methods against each other. This
 times both of them against power-grid-model's, which is the comparison that says
 whether the numbers there are any good.
 
-The measurement set is generated once by `examples/bench_se.rs --emit` and
+The measurement set is generated once by `crates/gridoxide/examples/bench_se.rs --emit` and
 written into an augmented input document that *both* tools read, so neither gets
 a set tuned to it and both estimate from byte-identical sensors:
 
@@ -28,7 +28,7 @@ harness.
 
 Build the bindings first:
 
-    VIRTUAL_ENV=$PWD/.venv-ls2g .venv-ls2g/bin/maturin develop --release --features python
+    VIRTUAL_ENV=$PWD/.venv-ls2g .venv-ls2g/bin/maturin develop -m crates/gridoxide/Cargo.toml --release --features python
 
 Then:
 
@@ -55,7 +55,7 @@ import gridoxide
 CACHE = Path(__file__).resolve().parent / ".case-cache"
 DEFAULT_CASES = ["case14", "case118", "case300", "case1354pegase", "case2869pegase"]
 
-# Sensor accuracies in SI, matching examples/bench_se.rs's per-unit choices at a
+# Sensor accuracies in SI, matching crates/gridoxide/examples/bench_se.rs's per-unit choices at a
 # 1 MVA base: voltage transducers are the best-trusted instrument on a
 # substation, power measurements much less so.
 U_SIGMA_REL = 1e-3

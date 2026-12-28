@@ -2,7 +2,7 @@
 """Absolute correctness check for gridoxide's DC power flow — no tool used as
 the reference.
 
-`tests/dc_powerflow_test.rs`'s oracle checks DC against gridoxide's *own* AC
+`crates/gridoxide/tests/dc_powerflow_test.rs`'s oracle checks DC against gridoxide's *own* AC
 branch-flow code. That pins the formulation's internal consistency — the phase
 shift sign, the `1/k` versus `1/k²` — but it cannot catch a convention this
 project got wrong in both places at once, and it says nothing about agreeing
@@ -51,7 +51,7 @@ from cases import CASE_NAMES, matpower_filename
 from matpower_to_pgm import load_mpc
 
 MATPOWER_DIR = (
-    Path(__file__).resolve().parents[2] / "tests/data/benchmark-grids/matpower"
+    Path(__file__).resolve().parents[2] / "testdata/benchmark-grids/matpower"
 )
 CACHE_DIR = Path(__file__).resolve().parent / ".case-cache"
 

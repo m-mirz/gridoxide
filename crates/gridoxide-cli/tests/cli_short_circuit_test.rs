@@ -9,7 +9,7 @@ use std::process::{Command, Output};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(crate::REPO)
-        .join("tests/data/pgm/short_circuit")
+        .join("testdata/pgm/short_circuit")
         .join(name)
         .join("input.json")
 }

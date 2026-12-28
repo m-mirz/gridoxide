@@ -49,9 +49,9 @@ jobs:
         # klu vendors LGPL-2.1-or-later SuiteSparse source and needs a C
         # compiler + libclang, both extra weight this CI job doesn't need).
         # The tests of a feature that is not built are skipped.
-        run: .venv/bin/maturin develop --release --features python,opf,cgmes,ucte,iidm,import,dynamics
+        run: .venv/bin/maturin develop -m crates/gridoxide/Cargo.toml --release --features python,opf,cgmes,ucte,iidm,import,dynamics
 
       # `-rs` lists what was skipped, and why. Left out: the GPU's tests, and
       # those on ReliCapGrid that need `cimoxide`, which take 90 s.
       - name: Run Python tests
-        run: .venv/bin/pytest python/tests/ -v -rs
+        run: .venv/bin/pytest crates/gridoxide/python/tests/ -v -rs

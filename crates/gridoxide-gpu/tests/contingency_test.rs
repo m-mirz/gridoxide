@@ -22,11 +22,11 @@ struct Case {
 /// benchmark-grids submodule, so a missing case cannot pass as green.
 fn load(rel: &str) -> Case {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/data/benchmark-grids")
+        .join("../../testdata/benchmark-grids")
         .join(rel);
     assert!(
         path.exists(),
-        "{} not found — run `git submodule update --init tests/data/benchmark-grids`",
+        "{} not found — run `git submodule update --init testdata/benchmark-grids`",
         path.display()
     );
     let net = gridoxide::matpower::read(&path).unwrap();

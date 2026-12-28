@@ -14,7 +14,7 @@ Usage: python3 bench_batch.py <input.json> [backend] [n_scenarios]
 or `klu_native`, exactly as `bench_gridoxide_native.py` does. Build
 the bindings first:
 
-    maturin develop --release --features python,klu
+    maturin develop -m crates/gridoxide/Cargo.toml --release --features python,klu
 
 Scenarios are `n_scenarios` uniform scalings of every load and every
 generator's output, drawn from a fixed seed, so runs are comparable across

@@ -50,7 +50,7 @@
 //! The answer, when both are asked. The bus a P-V trace names critical — the
 //! largest component of the tangent at the nose — should be the bus with the
 //! smallest Q-V margin, because both are measuring the same weakness by
-//! different means. `tests/qv_test.rs` asserts exactly that, and it is the
+//! different means. `crates/gridoxide/tests/qv_test.rs` asserts exactly that, and it is the
 //! strongest gate here: two independent methods agreeing is worth more than
 //! either agreeing with itself.
 

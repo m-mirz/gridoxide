@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Runs gridoxide directly via its native Python bindings (the `gridoxide`
-extension module, built with `maturin` from `src/python.rs`) on a PGM-format
+extension module, built with `maturin` from `crates/gridoxide/src/python.rs`) on a PGM-format
 JSON network, and times repeated `solve()` calls — the same methodology
 `bench_pgm.py`/`bench_lightsim2grid.py`/`bench_pypowsybl.py`/
 `bench_pandapower.py` already use, so the whole `scripts/bench/` comparison
@@ -11,15 +11,15 @@ Usage: python3 bench_gridoxide_native.py <input.json> [backend]
 
 `backend` (default "scalar") selects `scalar`, `block`, `klu` or `klu_native`
 — the `gridoxide` module must have been built with the
-matching Cargo feature (`klu` needs `maturin develop --features
+matching Cargo feature (`klu` needs `maturin develop -m crates/gridoxide/Cargo.toml --features
 python,klu`; `klu_native` needs no extra feature; see
 this directory's README for the exact command).
 
 Build the bindings first:
 
     pip install maturin
-    maturin develop --release --features python        # scalar + block
-    maturin develop --release --features python,klu     # + klu
+    maturin develop -m crates/gridoxide/Cargo.toml --release --features python        # scalar + block
+    maturin develop -m crates/gridoxide/Cargo.toml --release --features python,klu     # + klu
 
 Each solve is `Model.power_flows([{}], threads=1, backend=...)`: a batch of
 one scenario that changes nothing, Newton's method on the chosen backend from

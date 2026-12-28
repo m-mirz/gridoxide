@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs lightsim2grid directly (no grid2op) on one of pandapower's bundled
 power-system test-case grids (see cases.py) and times `GridModel.ac_pf`, for
-comparison against gridoxide's `examples/bench_network.rs` and PGM's
+comparison against gridoxide's `crates/gridoxide/examples/bench_network.rs` and PGM's
 `bench_pgm.py` on the same underlying case.
 
 Usage: python3 bench_lightsim2grid.py <case_name>

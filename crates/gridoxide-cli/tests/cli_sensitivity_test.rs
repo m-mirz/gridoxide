@@ -8,8 +8,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 fn fixture() -> PathBuf {
-    PathBuf::from(crate::REPO)
-        .join("tests/data/pgm/powerflow/symmetric/distribution-case/input.json")
+    PathBuf::from(crate::REPO).join("testdata/pgm/powerflow/symmetric/distribution-case/input.json")
 }
 
 fn run(args: &[&str]) -> Output {

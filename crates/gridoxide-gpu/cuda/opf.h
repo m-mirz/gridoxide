@@ -1,5 +1,5 @@
 /* The AC-OPF model's evaluation on the device: gridoxide's
- * `opf::ac_kernels` (src/opf/ac_kernels.rs) as CUDA kernels, one thread per
+ * `opf::ac_kernels` (crates/gridoxide/src/opf/ac_kernels.rs) as CUDA kernels, one thread per
  * element, each writing its element's slot values in the CPU's slot order,
  * so the CPU's merge map sums them (go_kkt_gather, kernels.h).
  *

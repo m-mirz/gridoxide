@@ -1,10 +1,10 @@
 [submodule "tests/data/CGMES-Test-Configurations"]
-	path = tests/data/CGMES-Test-Configurations
+	path = testdata/CGMES-Test-Configurations
 	url = https://github.com/m-mirz/CGMES-Test-Configurations.git
 [submodule "tests/data/benchmark-grids"]
-	path = tests/data/benchmark-grids
+	path = testdata/benchmark-grids
 	url = https://github.com/m-mirz/benchmark-grids.git
 [submodule "tests/data/relicapgrid"]
-	path = tests/data/relicapgrid
+	path = testdata/relicapgrid
 	url = https://github.com/entsoe/relicapgrid.git
 	branch = cgmes-3.0_ncp-2.5_tc-2.0

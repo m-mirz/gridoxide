@@ -1,7 +1,7 @@
 // cuDSS uniform-batch and UBATCH_MASK probe; see README.md.
 //
 // Answers, on real Newton-Raphson Jacobians written by
-// `examples/gpu_probe_dump.rs`, the questions the GPU batch design depends on:
+// `crates/gridoxide/examples/gpu_probe_dump.rs`, the questions the GPU batch design depends on:
 //
 //   A. Does the uniform batch (one plain CSR matrix over a B*nnz value buffer,
 //      CUDSS_CONFIG_UBATCH_SIZE = B, one analysis) solve every system to the

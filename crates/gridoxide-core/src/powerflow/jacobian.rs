@@ -621,7 +621,7 @@ mod tests {
     fn pattern_matches_reference_on_network_json() {
         let mut path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         // The fixture is the workspace root's, two levels above this crate.
-        path.push("../../tests/data/network.json");
+        path.push("../../testdata/network.json");
         let raw = std::fs::read_to_string(path).expect("read network.json");
         let network: crate::network::NetworkData = serde_json::from_str(&raw).expect("parse");
         let buses = network.buses;

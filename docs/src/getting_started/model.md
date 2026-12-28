@@ -448,7 +448,7 @@ it reading.
 
 Built with the `gpu` feature, `GpuBatchSolver(m)` solves such scenarios on an NVIDIA GPU, and
 `GpuDcSolver(m)` the DC outages and sweeps of `dc_power_flow()`: see the GPU section of
-`python/README.md` in the repository.
+`crates/gridoxide/python/README.md` in the repository.
 
 `security_analysis` gives more for each contingency, and takes longer: it makes the model after it,
 with its angle reference moved where the outage took it, shares the imbalance among the generators,

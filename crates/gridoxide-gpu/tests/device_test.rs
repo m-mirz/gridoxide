@@ -22,11 +22,11 @@ use num_complex::Complex;
 
 fn load(rel: &str) -> (Vec<Bus>, YBusSparse) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/data/benchmark-grids")
+        .join("../../testdata/benchmark-grids")
         .join(rel);
     assert!(
         path.exists(),
-        "{} not found — run `git submodule update --init tests/data/benchmark-grids`",
+        "{} not found — run `git submodule update --init testdata/benchmark-grids`",
         path.display()
     );
     let net = gridoxide::matpower::read(&path).unwrap();
@@ -260,7 +260,7 @@ fn one_newton_step_matches_the_cpu() {
 #[test]
 fn one_newton_step_of_n1_matches_the_cpu() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/data/benchmark-grids/matpower/case1354pegase.m");
+        .join("../../testdata/benchmark-grids/matpower/case1354pegase.m");
     let net = gridoxide::matpower::read(&path).unwrap();
     let (base, _) = load("matpower/case1354pegase.m");
     let n_bus = base.len();

@@ -1,5 +1,5 @@
 // The AC-OPF model's evaluation on the device; see opf.h. Each function
-// mirrors its namesake in src/opf/ac_kernels.rs, expression for expression,
+// mirrors its namesake in crates/gridoxide/src/opf/ac_kernels.rs, expression for expression,
 // and this file is compiled without FMA contraction (build.rs), so every
 // value that involves no sine or cosine rounds as the CPU's does.
 

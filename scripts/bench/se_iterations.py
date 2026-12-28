@@ -26,11 +26,11 @@ Same norm, same quantity, and both default to 1e-8. The one difference is that
 gridoxide tests `raw_step * relaxation` where power-grid-model has no relaxation
 at all and always takes the full step.
 
-Run it against the documents `examples/bench_se.rs --emit` writes:
+Run it against the documents `crates/gridoxide/examples/bench_se.rs --emit` writes:
 
     cargo run --release --example bench_se -- case14 case118 case300 \
         case1354pegase case2869pegase --emit /tmp/se_bench
-    VIRTUAL_ENV=$PWD/.venv-ls2g .venv-ls2g/bin/python3 -m maturin develop \
+    VIRTUAL_ENV=$PWD/.venv-ls2g .venv-ls2g/bin/python3 -m maturin develop -m crates/gridoxide/Cargo.toml \
         --release --features python
     .venv-ls2g/bin/python3 scripts/bench/se_iterations.py /tmp/se_bench
 """

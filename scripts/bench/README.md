@@ -13,13 +13,13 @@ Timing and accuracy harnesses comparing gridoxide against other power-system sol
 
 ## Python bindings
 
-Every script here runs purely in Python via gridoxide's native bindings (`src/python.rs`, built with
+Every script here runs purely in Python via gridoxide's native bindings (`crates/gridoxide/src/python.rs`, built with
 [maturin](https://www.maturin.rs/)) — no subprocess into a Rust binary, no stdout parsing.
 
 ```bash
 pip install maturin
-maturin develop --release --features python         # scalar + block backends
-maturin develop --release --features python,klu     # + klu (needs a C compiler, libclang)
+maturin develop -m crates/gridoxide/Cargo.toml --release --features python         # scalar + block backends
+maturin develop -m crates/gridoxide/Cargo.toml --release --features python,klu     # + klu (needs a C compiler, libclang)
 ```
 
 `maturin develop` needs an active virtualenv (or `VIRTUAL_ENV=/path/to/venv`). The `python` feature is
@@ -103,11 +103,11 @@ benchmark uses: `case14`, `case118`, `case_illinois200`, `case300`, `case1354peg
 `case2848rte`, `case2869pegase`, `case3120sp`, `case6495rte`, `case6515rte`, `case9241pegase`.
 
 ```bash
-git submodule update --init tests/data/benchmark-grids
+git submodule update --init testdata/benchmark-grids
 python3 -m venv .venv-case-suite
 .venv-case-suite/bin/pip install maturin numpy scipy power-grid-model pandapower lightsim2grid pypowsybl \
     VeraGridEngine
-VIRTUAL_ENV=.venv-case-suite .venv-case-suite/bin/maturin develop --release --features python,klu
+VIRTUAL_ENV=.venv-case-suite .venv-case-suite/bin/maturin develop -m crates/gridoxide/Cargo.toml --release --features python,klu
 .venv-case-suite/bin/python3 scripts/bench/run_case_suite.py --python .venv-case-suite/bin/python3
 ```
 
@@ -122,7 +122,7 @@ its defaults, VeraGrid with `SolverType.NR` and every automatic control (tap cha
 regulation, alternate-solver fallback) off — see `bench_veragrid.py`'s docstring.
 
 **Data paths.** gridoxide and PGM read MATPOWER `.m` files converted by `gridoxide.matpower`
-(`python/gridoxide/matpower.py`; `matpower_to_pgm.py` is a thin CLI wrapper), *not* pandapower's importer.
+(`crates/gridoxide/python/gridoxide/matpower.py`; `matpower_to_pgm.py` is a thin CLI wrapper), *not* pandapower's importer.
 Three cases (`case1888rte`, `case6495rte`, `case6515rte`) will not converge through pandapower's importer at
 all: it assigns each bus a physical `baseKV`, which requires keeping every impedance/tap conversion referenced
 to a consistent side. powsybl's own importer sidesteps this by assigning `nominal_v = 1.0` to every bus and
@@ -133,7 +133,7 @@ through their own importers. See `gridoxide.matpower`'s module docstring for the
 
 Generators are modelled as genuine PV buses in every tool. gridoxide parses PGM's `voltage_regulator`
 component the same way PGM's own `newton_raphson_pf_solver.hpp::set_u_ref_and_bus_types` does
-(`src/pgm/mod.rs::pgm_to_buses_and_branches`).
+(`crates/gridoxide/src/pgm/mod.rs::pgm_to_buses_and_branches`).
 
 Individual tools also run standalone: `matpower_to_pgm.py`, `bench_pgm.py`, `bench_lightsim2grid.py`,
 `bench_pypowsybl.py`, `bench_pandapower.py`, `bench_veragrid.py`, `convert_pandapower_case.py`.
@@ -278,7 +278,7 @@ version of this section instead concluded the gap was two valid solutions from i
 implementations. `check_matpower_residual.py` settles it without reference to any tool, and found:
 
 1. **gridoxide ignored every PGM `shunt` on the PGM-JSON path.** The PGM reader of the Python bindings and
-   `examples/bench_network.rs` built Y-bus from lines and transformers only, never calling
+   `crates/gridoxide/examples/bench_network.rs` built Y-bus from lines and transformers only, never calling
    `pgm::pgm_shunts_1ph` + `network::stamp_shunts` — which the CGMES reader beside it did call, so the helpers
    were well covered while the real entry points skipped them. Discarded 1 shunt in `case14` (19 MVAr) up to
    7,327 totalling ~89.5 GVAr in `case9241pegase`.
@@ -319,7 +319,7 @@ the time-series/QSTS/Monte-Carlo shape, and exists to be the baseline any future
 beating a *single-threaded* CPU solver is not a result.
 
 ```bash
-maturin develop --release --features python,klu
+maturin develop -m crates/gridoxide/Cargo.toml --release --features python,klu
 python3 scripts/bench/bench_batch.py .case-cache/case9241pegase.json klu 256
 ```
 
@@ -395,7 +395,7 @@ deliberately the slowest power flow in this repo and must never be quoted as a s
 ```bash
 python3 -m venv .venv-jax
 .venv-jax/bin/pip install jax numpy maturin
-VIRTUAL_ENV=$PWD/.venv-jax .venv-jax/bin/maturin develop --release --features python,klu
+VIRTUAL_ENV=$PWD/.venv-jax .venv-jax/bin/maturin develop -m crates/gridoxide/Cargo.toml --release --features python,klu
 .venv-jax/bin/python scripts/bench/jax_oracle.py .case-cache/case118.json 8
 ```
 
@@ -435,7 +435,7 @@ between two code paths cannot detect a fault in what they share, which is why ch
 ## 5. Cross-validate CGMES import against pypowsybl
 
 `cross_validate_cgmes_microgrid_be.py` checks gridoxide's CGMES import + solve against pypowsybl's own, on the
-same ENTSO-E MicroGrid-BE-MAS conformance files `tests/cgmes_sv_test.rs` checks against published
+same ENTSO-E MicroGrid-BE-MAS conformance files `crates/gridoxide/tests/cgmes_sv_test.rs` checks against published
 `SvVoltage`. Neither enforces reactive limits here, as that state has them.
 
 ```bash
@@ -455,7 +455,7 @@ profile files — no conversion step on either side. pypowsybl is the only vendo
 import at all (neither PGM nor lightsim2grid has a single CGMES file in its tree).
 
 ```bash
-maturin develop --release --features python,cgmes
+maturin develop -m crates/gridoxide/Cargo.toml --release --features python,cgmes
 python3 scripts/bench/bench_gridoxide_cgmes.py <fixture_name> <profile.xml>...
 python3 scripts/bench/bench_pypowsybl_cgmes.py <fixture_name> <profile.xml>...
 ```
@@ -585,7 +585,7 @@ cargo run --release --example bench_se -- case14 case118 case300 case1354pegase 
     --emit /tmp/se_bench
 
 # 2. time both tools on them
-VIRTUAL_ENV=$PWD/.venv-ls2g .venv-ls2g/bin/maturin develop --release --features python
+VIRTUAL_ENV=$PWD/.venv-ls2g .venv-ls2g/bin/maturin develop -m crates/gridoxide/Cargo.toml --release --features python
 .venv-ls2g/bin/python scripts/bench/bench_se_pgm.py
 ```
 
@@ -624,7 +624,7 @@ caching in `se::functional`, worth 8-16% on the larger cases.
 system is not fully observable") on every case from 300 buses up, on documents its *own* iterative-linear
 method estimates from the same sensors without complaint. The suggested cause does not fit: gridoxide's
 Newton-Raphson converges on the same measurements to 1e-14, and gridoxide's observability analysis flags
-exactly one unobservable state per case — the virtual slack bus it appends per active source (`src/pgm/mod.rs`),
+exactly one unobservable state per case — the virtual slack bus it appends per active source (`crates/gridoxide/src/pgm/mod.rs`),
 which sits at index `n_nodes`, carries no sensor by construction, is pinned rather than estimated, and is not
 part of PGM's problem at all. Every physical node is observable. Reproduces from a plain `PowerGridModel`
 construct-and-call with no gridoxide code in the path; not investigated further.
@@ -678,9 +678,9 @@ Newton-Raphson lands at ~1e-14 p.u. throughout and its iterative-linear at 8.7e-
 with size — the linearization bias inherent to the method, documented in
 `docs/src/state_estimation/iterative.md`, not an implementation artifact.
 
-### Sanity-checking against `examples/bench_se.rs`
+### Sanity-checking against `crates/gridoxide/examples/bench_se.rs`
 
-`examples/bench_se.rs` times gridoxide's two methods against *each other* and reports 117 ms for
+`crates/gridoxide/examples/bench_se.rs` times gridoxide's two methods against *each other* and reports 117 ms for
 Newton-Raphson on case1354pegase where the table above reports 24.5 ms. Both are correct; they are not the
 same problem. `bench_se.rs` also synthesizes bus-injection measurements (11,189 scalar rows vs the emitted
 document's 9,318), and an injection row is a full Y-bus row rather than a two-bus branch row, so its gain
@@ -689,10 +689,10 @@ matrix is substantially denser. The emitted document drops them because PGM has 
 
 ## 8. DC (Bθ) power flow and sensitivity factors
 
-`examples/bench_dc.rs`, on the MATPOWER cases from §4, converted the same way:
+`crates/gridoxide/examples/bench_dc.rs`, on the MATPOWER cases from §4, converted the same way:
 
 ```bash
-python scripts/bench/matpower_to_pgm.py tests/data/benchmark-grids/matpower/case9241pegase.m /tmp/case9241pegase.json
+python scripts/bench/matpower_to_pgm.py testdata/benchmark-grids/matpower/case9241pegase.m /tmp/case9241pegase.json
 cargo build --release --example bench_dc
 ./target/release/examples/bench_dc /tmp/case9241pegase.json 20 solve
 ./target/release/examples/bench_dc /tmp/case1354pegase.json 5 ptdf   # or lodf
@@ -702,7 +702,7 @@ cargo build --release --example bench_dc
 
 `solve` is one full `dc_power_flow` per repeat — branch reduction, island partition, one
 factorization per island, back-substitution and branch flows. The AC column is
-`examples/bench_network.rs` in `warm` mode with the `scalar` backend, i.e. the *fastest* AC
+`crates/gridoxide/examples/bench_network.rs` in `warm` mode with the `scalar` backend, i.e. the *fastest* AC
 configuration, so the ratio is a conservative statement of what DC buys.
 
 | Case | Buses | Branches | DC solve | AC solve (warm, scalar) | Speedup |
@@ -790,8 +790,8 @@ recording:
 - **Residual is the early-warning signal for clamped zero-impedance branches.** A clamped branch
   carries `b ≈ 2.8e5` against ordinary branches' `b ≈ 5–50`, spreading `B`'s condition number by
   four orders of magnitude — and unlike Newton, DC has no iterative refinement to hide that behind.
-  On `tests/data/pgm/powerflow/link/dummy-test`, which is full of them, the residual still comes in
-  under 1e-9 (asserted in `tests/dc_powerflow_test.rs`).
+  On `testdata/pgm/powerflow/link/dummy-test`, which is full of them, the residual still comes in
+  under 1e-9 (asserted in `crates/gridoxide/tests/dc_powerflow_test.rs`).
 
 ### Cross-validation against MATPOWER's own DC formulation
 
@@ -833,12 +833,12 @@ disagreement reaches **5.1e4 MW** on case1888rte — and its max Δangle comes o
 that case's known 9.95-degree shifter. This is the same conversion loss `check_matpower_residual.py`
 documents for AC, and it bites far harder here, because a phase shift enters the DC right-hand
 side directly rather than as a second-order term. It is a limitation of the PGM conversion, not of
-the DC solver: `tests/dc_powerflow_test.rs` exercises phase shifters natively and matches the AC
+the DC solver: `crates/gridoxide/tests/dc_powerflow_test.rs` exercises phase shifters natively and matches the AC
 limit to 1e-6.
 
 ## 9. AC N-1 contingency screening
 
-`examples/bench_contingency.rs`, sweeping single-branch outages through
+`crates/gridoxide/examples/bench_contingency.rs`, sweeping single-branch outages through
 `batch::BatchSolver::solve_contingencies` and comparing against solving each outaged network
 independently — the same work with no factorization reuse, which is what a naive contingency loop
 does.
@@ -876,7 +876,7 @@ rare: 65 of case1354pegase's first 200 branches sever something.
 
 ### Accuracy results
 
-`tests/ac_contingency_test.rs` checks every single-branch contingency on both committed PGM fixtures
+`crates/gridoxide/tests/ac_contingency_test.rs` checks every single-branch contingency on both committed PGM fixtures
 against a direct solve of the network built without that branch — same status, and voltages agreeing
 to the solver's own `1e-6` tolerance. It runs at one thread as well as four: a single worker means
 every scenario shares one `PersistentSolver`, which is the sharpest test of the cache-reuse claim,
@@ -903,7 +903,7 @@ Retaining all is an 8x blowup on SmallGrid, so none is the default, and a campai
 switches it operates.
 
 The buses themselves are a partition of the nodes, so there is no tolerance in comparing them with the
-`TopologicalNode`s the same files publish. `tests/cgmes_switches_test.rs` does: MiniGrid's are the
+`TopologicalNode`s the same files publish. `crates/gridoxide/tests/cgmes_switches_test.rs` does: MiniGrid's are the
 same, and where SmallGrid's and Svedala's divide a published node, only open switches are between the
 parts.
 

@@ -185,7 +185,7 @@ impl BatchSolver {
     /// under [`BatchStart::Template`], from the template's own voltages.
     /// Either way scenarios never influence each other's starting point —
     /// results are identical to a sequential loop over
-    /// `PersistentSolver::solve`, which `tests/batch_solver_test.rs` asserts
+    /// `PersistentSolver::solve`, which `crates/gridoxide/tests/batch_solver_test.rs` asserts
     /// directly.
     ///
     /// A scenario that fails to converge is *not* an error: its report

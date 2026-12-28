@@ -16,7 +16,7 @@ limits, no saturation, no fifth-order machine. Nothing has to be excused before 
 starts, which is what makes a disagreement mean something.
 
 Dynawo's repository ships its own solver's reference curves alongside the case, so the comparison
-needs **no Dynawo install** — the same arrangement `tests/data/ucte/` and `tests/data/iidm/` already
+needs **no Dynawo install** — the same arrangement `testdata/ucte/` and `testdata/iidm/` already
 use for pypowsybl.
 
 ## What the reference file settles before a single step
@@ -90,7 +90,7 @@ all, is derived from the power form. A run that wants Dynawo's answer asks for D
 ## IEEE 14 through CGMES, against Dynawo
 
 Dynawo's IEEE 14 fault case is also there as CGMES with a DY profile
-(`tests/data/benchmark-grids/cgmes-dynamics/ieee14`), five machines of both rotor types, four of which
+(`testdata/benchmark-grids/cgmes-dynamics/ieee14`), five machines of both rotor types, four of which
 saturate, with regulators, governors and loads that follow the voltage. A fault at bus 2 stands for 100 ms.
 Largest differences from Dynawo's own curves after it, read from CGMES and from Dynawo's files:
 

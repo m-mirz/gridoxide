@@ -153,7 +153,7 @@ has one reference, or several whose pickup split is arbitrary.
 
 ### Validated against real data
 
-`tests/dc_powerflow_test.rs`. The load-bearing test is
+`crates/gridoxide/tests/dc_powerflow_test.rs`. The load-bearing test is
 `dc_flows_match_the_lossless_ac_limit`, which checks DC against gridoxide's *own* AC
 branch-flow code (`branch_flow::terminal_flow`, built on `network::branch_calc_param`) on
 a lossless, meshed network carrying both an off-nominal transformer and a phase shifter.
@@ -223,7 +223,7 @@ and their doc comments carry those numbers.
 
 ### Validated against real data
 
-`tests/dc_sensitivity_test.rs`, against oracles that share no code with the sensitivity
+`crates/gridoxide/tests/dc_sensitivity_test.rs`, against oracles that share no code with the sensitivity
 module. PTDF is checked by perturbing an injection and re-solving — exact to round-off,
 since DC is linear, so this is the derivative rather than an approximation of it. LODF is
 checked by actually opening the branch and re-solving, then confirming each surviving
@@ -247,7 +247,7 @@ which reuses only the *symbolic* half — Newton's Jacobian changes numerically 
 iteration of every scenario. Measured at 9x (case118) to 55x (case9241pegase) per scenario
 against independent solves, widening with size because the factorization is what gets hoisted
 (`scripts/bench/README.md` §8). It is not an approximation:
-`tests/dc_batch_test.rs::batch_matches_a_sequential_loop_exactly` checks it against a plain
+`crates/gridoxide/tests/dc_batch_test.rs::batch_matches_a_sequential_loop_exactly` checks it against a plain
 loop over `dc_power_flow` at \\(10^{-12}\\).
 
 **An outage needs no re-solve at all.** `DcSensitivity::outage_flows` gives post-outage flows

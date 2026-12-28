@@ -4,7 +4,7 @@ Before any GPU code was written for gridoxide-gpu: measure on real hardware what
 design depends on.
 
 `probe.cpp` runs four experiments on real Newton-Raphson Jacobians, written with CPU
-reference solutions by [`examples/gpu_probe_dump.rs`](../../examples/gpu_probe_dump.rs):
+reference solutions by [`crates/gridoxide/examples/gpu_probe_dump.rs`](../../crates/gridoxide/examples/gpu_probe_dump.rs):
 
 | | question | decides |
 |---|---|---|
@@ -21,7 +21,7 @@ non-zero. Lines starting `RESULT` are the machine-readable summary.
 On a machine with an NVIDIA GPU, the CUDA 12 toolkit and Rust:
 
 ```bash
-git submodule update --init tests/data/benchmark-grids
+git submodule update --init testdata/benchmark-grids
 CUDA_HOME=/usr/local/cuda probes/cudss_ubatch/run.sh          # cuDSS 1.0.0
 CUDA_HOME=/usr/local/cuda probes/cudss_ubatch/run.sh 0.8.0    # and 0.8.0, the probe alone
 ```

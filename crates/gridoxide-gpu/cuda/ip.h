@@ -1,5 +1,5 @@
 // opf::nlp's interior point on the device: its vector work, one launcher per
-// step of `Engine` (src/opf/nlp.rs), behind src/ip.rs. Each kernel mirrors
+// step of `Engine` (crates/gridoxide/src/opf/nlp.rs), behind src/ip.rs. Each kernel mirrors
 // HostEngine's expression for expression, and this file is compiled without
 // FMA contraction (build.rs), so an element rounds as the host's does; only
 // sums differ, a reduction's order not being the host's.

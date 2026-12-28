@@ -90,7 +90,7 @@ u_1 = \frac{806.90}{5773.50} = 0.13976\ \text{p.u.}
 
 ```console
 $ gridox short-circuit \
-      tests/data/pgm/short_circuit/single_node_source_three_phase_c_maximum/input.json \
+      testdata/pgm/short_circuit/single_node_source_three_phase_c_maximum/input.json \
       --method sources
 
 every external grid behind its own voltage, c_max (largest current)

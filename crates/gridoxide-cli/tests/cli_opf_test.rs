@@ -158,7 +158,7 @@ fn ac_is_the_default() {
 #[test]
 fn a_cgmes_model_takes_its_costs_from_a_gridox_file() {
     let source = std::path::Path::new(crate::REPO)
-        .join("tests/data/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase")
+        .join("testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase")
         .join("MicroGrid-BaseCase-Merged");
     if !source.exists() {
         eprintln!("skipping: {} not found", source.display());

@@ -54,7 +54,7 @@ for scenario in scenarios {
 
 Call `.reset()` (or construct a new solver) if the topology itself changes between solves. This is a
 meaningful win on real-world grids, since a cold solve otherwise redoes COLAMD/AMD/BTF ordering from
-scratch every call. `examples/bench_network.rs` exposes it as an optional `warm` mode; its default
+scratch every call. `crates/gridoxide/examples/bench_network.rs` exposes it as an optional `warm` mode; its default
 `cold` mode still measures "N independent flat-start solves with no shared state," a different and
 also legitimate number. See [Benchmarking](../reference/benchmarking.md) for the measured
 warm-vs-cold figures.

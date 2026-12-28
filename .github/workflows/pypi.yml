@@ -29,13 +29,14 @@ jobs:
       - uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist
+          working-directory: crates/gridoxide
+          args: --release --out ../../dist
           manylinux: auto
           # No `klu` — the published wheel doesn't ship it (see
           # Cargo.toml's `python`/`klu` feature doc comments: klu vendors
           # LGPL-2.1-or-later SuiteSparse source and needs a C compiler +
           # libclang on every target platform). `features = ["python", "cgmes", …]`
-          # already set in pyproject.toml's [tool.maturin], so no
+          # already set in crates/gridoxide/pyproject.toml's [tool.maturin], so no
           # --features flag needed here.
 
       - uses: actions/upload-artifact@v4
@@ -61,7 +62,8 @@ jobs:
 
       - uses: PyO3/maturin-action@v1
         with:
-          args: --release --out dist
+          working-directory: crates/gridoxide
+          args: --release --out ../../dist
 
       - uses: actions/upload-artifact@v4
         with:
@@ -90,7 +92,8 @@ jobs:
       - uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist
+          working-directory: crates/gridoxide
+          args: --release --out ../../dist
 
       - uses: actions/upload-artifact@v4
         with:
@@ -107,7 +110,8 @@ jobs:
       - uses: PyO3/maturin-action@v1
         with:
           command: sdist
-          args: --out dist
+          working-directory: crates/gridoxide
+          args: --out ../../dist
 
       - uses: actions/upload-artifact@v4
         with:

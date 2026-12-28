@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the pypowsybl reference solutions for `tests/iidm_test.rs`.
+"""Regenerate the pypowsybl reference solutions for `crates/gridoxide/tests/iidm_test.rs`.
 
 Same arrangement as `ucte_reference.py`, and for the same reason: an importer
 that parses is not an importer that is right. Run from the repo root with a venv
@@ -7,8 +7,8 @@ that has pypowsybl:
 
     .venv-pypowsybl/bin/python scripts/bench/iidm_reference.py
 
-It rewrites `tests/data/iidm/<case>.pypowsybl.json` for every `.xiidm` fixture
-listed in `tests/data/openrao-fixtures.txt`; commit the result, since the Rust suite reads the JSON and needs
+It rewrites `testdata/iidm/<case>.pypowsybl.json` for every `.xiidm` fixture
+listed in `testdata/openrao-fixtures.txt`; commit the result, since the Rust suite reads the JSON and needs
 neither Python nor pypowsybl.
 
 Unlike the UCTE script this does **not** force a slack bus. IIDM carries no
@@ -35,15 +35,15 @@ import pypowsybl as pp
 import pypowsybl.loadflow as lf
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-FIXTURES = ROOT / "tests" / "data" / "iidm"
-OPENRAO = ROOT / "tests" / "data" / "benchmark-grids" / "powsybl-open-rao"
+FIXTURES = ROOT / "testdata" / "iidm"
+OPENRAO = ROOT / "testdata" / "benchmark-grids" / "powsybl-open-rao"
 
 
 def listed(extension):
-    """The `.{extension}` files in tests/data/openrao-fixtures.txt, as paths
+    """The `.{extension}` files in testdata/openrao-fixtures.txt, as paths
     into the benchmark-grids submodule, sorted by name."""
     found = []
-    for line in (ROOT / "tests" / "data" / "openrao-fixtures.txt").read_text().splitlines():
+    for line in (ROOT / "testdata" / "openrao-fixtures.txt").read_text().splitlines():
         if not line.strip() or line.startswith("#"):
             continue
         name, relative = line.split()[:2]
@@ -94,7 +94,7 @@ def reference(path):
 def main():
     cases = listed("xiidm")
     if not cases:
-        sys.exit("no .xiidm fixtures listed in tests/data/openrao-fixtures.txt")
+        sys.exit("no .xiidm fixtures listed in testdata/openrao-fixtures.txt")
     for name, case in cases:
         try:
             document = reference(case)

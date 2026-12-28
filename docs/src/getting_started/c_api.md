@@ -1,8 +1,8 @@
 # C and C++ API
 
 gridoxide exposes a C ABI so a C++ project can embed it. Enable the `capi`
-feature; the artifacts are a generated `include/gridoxide.h`, a hand-written
-header-only C++ wrapper `include/gridoxide.hpp`, and `libgridoxide.a` /
+feature; the artifacts are a generated `crates/gridoxide/include/gridoxide.h`, a hand-written
+header-only C++ wrapper `crates/gridoxide/include/gridoxide.hpp`, and `libgridoxide.a` /
 `libgridoxide.so`.
 
 ```cpp
@@ -25,8 +25,8 @@ built and tested in CI like `opf`.
 ## The mirror image of everything else here
 
 Four of gridoxide's features consume a C header through `bindgen` so Rust can
-call a library. This one runs `cbindgen` over `src/capi/` so a library can call
-*us*. Same shape in `build.rs`, opposite direction.
+call a library. This one runs `cbindgen` over `crates/gridoxide/src/capi/` so a library can call
+*us*. Same shape in `crates/gridoxide/build.rs`, opposite direction.
 
 ## Scope
 
@@ -162,11 +162,11 @@ per-branch accessor returns `INVALID_ARGUMENT` rather than overrunning it.
 
 ```bash
 # From source: cargo runs as part of the build. Always in step; needs Rust.
-cmake -S capi -B build/capi -DGRIDOXIDE_FROM_SOURCE=ON
+cmake -S crates/gridoxide/capi -B build/capi -DGRIDOXIDE_FROM_SOURCE=ON
 cmake --build build/capi
 
 # Prebuilt: no Rust toolchain anywhere.
-cmake -S capi -B build/capi \
+cmake -S crates/gridoxide/capi -B build/capi \
       -DGRIDOXIDE_LIBRARY=/path/to/libgridoxide.a \
       -DGRIDOXIDE_INCLUDE_DIR=/path/to/include
 cmake --build build/capi
@@ -191,7 +191,7 @@ cargo build --release --features capi
 ```
 
 produces `target/release/libgridoxide.{a,so}` and regenerates
-`include/gridoxide.h`.
+`crates/gridoxide/include/gridoxide.h`.
 
 > **Never combine `capi` with `python`.** `pyo3`'s `extension-module` leaves
 > libpython deliberately unlinked — right for something Python `dlopen`s, wrong
@@ -201,9 +201,9 @@ produces `target/release/libgridoxide.{a,so}` and regenerates
 
 ## The header is generated and committed
 
-`include/gridoxide.h` is cbindgen's output and is **committed**, so a consumer
+`crates/gridoxide/include/gridoxide.h` is cbindgen's output and is **committed**, so a consumer
 of a prebuilt release needs no Rust toolchain to get a header. Nothing then
-forces it to match the code, so `tests/capi_test.rs` fails if it has drifted —
+forces it to match the code, so `crates/gridoxide/tests/capi_test.rs` fails if it has drifted —
 the same guard `test_committed_documents_match_a_fresh_conversion` provides for
 the committed OPF fixtures.
 
@@ -220,7 +220,7 @@ source.
 
 ## How it is tested
 
-`tests/capi_test.rs` drives the exported functions through raw pointers exactly
+`crates/gridoxide/tests/capi_test.rs` drives the exported functions through raw pointers exactly
 as C++ would, but needs no C compiler, so it runs wherever `cargo test` does.
 The strongest check there is that **the ABI reproduces a direct Rust solve
 bit-for-bit** — not to a tolerance, since both paths run the same iteration on
@@ -228,6 +228,6 @@ the same matrix, so any difference at all is a marshalling error rather than
 numerical weather. The array path is checked the same way against the document
 path, which is what makes the `#[repr(C)]` layouts trustworthy.
 
-`capi/examples/powerflow.c` and `.cpp` cover what only a real compiler can: that
+`crates/gridoxide/capi/examples/powerflow.c` and `.cpp` cover what only a real compiler can: that
 the header parses as C11 and C++17, that the struct layouts agree, and that the
 symbols link. CI compiles and runs both.

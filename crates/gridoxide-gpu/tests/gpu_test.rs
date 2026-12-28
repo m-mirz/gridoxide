@@ -19,11 +19,11 @@ use gridoxide_gpu::{
 
 fn read(rel: &str) -> MatpowerNetwork {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/data/benchmark-grids")
+        .join("../../testdata/benchmark-grids")
         .join(rel);
     assert!(
         path.exists(),
-        "{} not found — run `git submodule update --init tests/data/benchmark-grids`",
+        "{} not found — run `git submodule update --init testdata/benchmark-grids`",
         path.display()
     );
     gridoxide::matpower::read(&path).unwrap()

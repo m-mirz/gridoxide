@@ -3,7 +3,7 @@
 MATPOWER's case format is the one the standard transmission test cases are
 published in: the IEEE cases, PEGASE, RTE, PGLib. A case file is a MATLAB
 function that assigns literal matrices to `mpc.baseMVA`, `mpc.bus`, `mpc.gen`
-and `mpc.branch`, and those four are what `src/matpower.rs` reads.
+and `mpc.branch`, and those four are what `crates/gridoxide/src/matpower.rs` reads.
 
 ```rust
 use gridoxide::powerflow::{NetworkView, PowerFlowOptions, run_power_flow};
@@ -68,7 +68,7 @@ benchmark-grids keeps plain-data copies of such cases under `matpower-plain/`.
 
 ## How it is tested
 
-`tests/matpower_test.rs` reads the transmission cases from case14 to
+`crates/gridoxide/tests/matpower_test.rs` reads the transmission cases from case14 to
 case9241pegase and six distribution feeders, solves each from a flat start, and
 substitutes the solution into the power-flow equations rebuilt from the raw
 matrices with MATPOWER's own formulas. Every case lands below 1e-7 p.u., and

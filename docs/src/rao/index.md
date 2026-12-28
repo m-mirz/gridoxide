@@ -111,7 +111,7 @@ a Newton-Raphson solve per outer iteration.
 The next three pages share one network, OpenRAO's `3nodes_pst.uct` — five buses, three countries,
 six branches, one phase shifter — small enough that every number on them can be checked with a
 calculator. It is read from the `benchmark-grids` submodule, at
-`tests/data/benchmark-grids/powsybl-open-rao/files/cases/flowbased_computation/3nodes_pst.uct`.
+`testdata/benchmark-grids/powsybl-open-rao/files/cases/flowbased_computation/3nodes_pst.uct`.
 
 ```text
                  ┌─── FFR1AA1 ───┐
@@ -147,15 +147,15 @@ worth asking on its own:
 
 ```bash
 # Where does it hurt?
-gridox security tests/data/benchmark-grids/powsybl-open-rao/files/cases/flowbased_computation/3nodes_pst.uct \
+gridox security testdata/benchmark-grids/powsybl-open-rao/files/cases/flowbased_computation/3nodes_pst.uct \
     --crac docs/examples/pst-worked-example.crac.json
 
 # What should we do about it?
-gridox rao tests/data/benchmark-grids/powsybl-open-rao/files/cases/flowbased_computation/3nodes_pst.uct \
+gridox rao testdata/benchmark-grids/powsybl-open-rao/files/cases/flowbased_computation/3nodes_pst.uct \
     --crac docs/examples/pst-worked-example.crac.json --depth 2
 
 # ... under the reference's own settings, rather than gridoxide's defaults.
-gridox rao tests/data/ucte/3nodes_pst.uct \
+gridox rao testdata/ucte/3nodes_pst.uct \
     --crac docs/examples/pst-worked-example.crac.json \
     --parameters RaoParameters.json
 ```
@@ -164,7 +164,7 @@ gridox rao tests/data/ucte/3nodes_pst.uct \
 the flow model, MNEC handling, the second-preventive execution condition, the curative stop
 criterion and the search thresholds. Without it a run is max-min-margin on DC with no MNECs and no
 second pass, which is a fraction of what the optimizer does. Settings the file states and gridoxide does not read are ignored rather than refused, and
-`src/rao/parameters.rs` lists which and why.
+`crates/gridoxide/src/rao/parameters.rs` lists which and why.
 
 Both take any [format](../getting_started/model.md#what-it-reads) a model is read from. For CGMES that is
 the directory holding the profiles, or any one of them:
@@ -181,7 +181,7 @@ gridoxide's own `<network>.rao.json` companion.
 ## What is validated
 
 197 scenarios from powsybl-open-rao's own Cucumber suite read from the `benchmark-grids` submodule
-and selected by the lists under `tests/data/rao/`, are the gate here. They are the only check in
+and selected by the lists under `testdata/rao/`, are the gate here. They are the only check in
 this repository that gridoxide did not write for itself: they state margins to the decimal and name
 which remedial actions should be used, and their authors wrote them to judge a different
 implementation.
@@ -207,7 +207,7 @@ worse: some are its `BestTapFinder` rounding a set-point on minimum margin alone
 cost its own javadoc warns about; two are gridoxide securing the network more cheaply than the
 reference asks under `MIN_COST`, which is the objective working rather than a defect; the rest are
 ties reached by a different route. The gate names each with the measurement behind it and refuses to
-let a scenario disagree without one — see `RECORDED_DISAGREEMENTS` in `tests/rao_cucumber_test.rs`.
+let a scenario disagree without one — see `RECORDED_DISAGREEMENTS` in `crates/gridoxide/tests/rao_cucumber_test.rs`.
 
 ## What is not here
 

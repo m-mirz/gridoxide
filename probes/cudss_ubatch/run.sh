@@ -53,7 +53,7 @@ export CUDSS_THREADING_LIB="$cudss/lib/libcudss_mtlayer_gomp.so.0"
 for case in case1354pegase case2869pegase case9241pegase; do
   dump="$work/dump-$case"
   [ -f "$dump/meta.txt" ] || "$repo/target/release/examples/gpu_probe_dump" \
-    "$repo/tests/data/benchmark-grids/matpower/$case.m" 64 "$dump"
+    "$repo/testdata/benchmark-grids/matpower/$case.m" 64 "$dump"
   for B in 64 256 1024 2048; do
     out="$here/results/$case-B$B-cudss$version.txt"
     echo "== $case B=$B"

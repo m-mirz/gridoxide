@@ -1,6 +1,6 @@
 //! The `gridox estimate` subcommand, in both domains.
 //!
-//! The numbers are gated in `tests/state_estimation_test.rs`. What is pinned
+//! The numbers are gated in `crates/gridoxide/tests/state_estimation_test.rs`. What is pinned
 //! here is that the command reaches them.
 //!
 //! The other thing pinned here is that the report says *which* domain answered.
@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 fn document() -> PathBuf {
-    PathBuf::from(crate::REPO).join("tests/data/pgm/state_estimation/transmission-case/input.json")
+    PathBuf::from(crate::REPO).join("testdata/pgm/state_estimation/transmission-case/input.json")
 }
 
 fn estimate(extra: &[&str]) -> Output {

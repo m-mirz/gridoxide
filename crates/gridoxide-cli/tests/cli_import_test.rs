@@ -37,7 +37,7 @@ fn names(dir: &Path) -> Vec<String> {
 #[test]
 fn an_imported_case_is_optimized_with_its_own_costs() {
     let case = Path::new(crate::REPO)
-        .join("tests/data/benchmark-grids/pglib")
+        .join("testdata/benchmark-grids/pglib")
         .join("pglib_opf_case14_ieee.m");
     let dir = fresh("import-case14");
     let (case, model) = (case.to_str().unwrap(), dir.to_str().unwrap());

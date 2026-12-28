@@ -8,11 +8,12 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
 
-const CASE14: &str = "tests/data/benchmark-grids/matpower/case14.m";
+const CASE14: &str = "testdata/benchmark-grids/matpower/case14.m";
 const UCTE: &str =
-    "tests/data/benchmark-grids/powsybl-open-rao/files/cases/epic13/TestCase12NodesForCurative.uct";
-const IIDM: &str = "tests/data/benchmark-grids/powsybl-open-rao/converted/TestCase12Nodes.xiidm";
-const MICROGRID: &str = "tests/data/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase/MicroGrid-BaseCase-Merged";
+    "testdata/benchmark-grids/powsybl-open-rao/files/cases/epic13/TestCase12NodesForCurative.uct";
+const IIDM: &str = "testdata/benchmark-grids/powsybl-open-rao/converted/TestCase12Nodes.xiidm";
+const MICROGRID: &str =
+    "testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase/MicroGrid-BaseCase-Merged";
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -34,7 +35,7 @@ impl Server {
         let case = repo_root().join(CASE14);
         assert!(
             case.is_file(),
-            "missing test data {} — run `git submodule update --init tests/data/benchmark-grids`",
+            "missing test data {} — run `git submodule update --init testdata/benchmark-grids`",
             case.display()
         );
         let mut child = Command::new(env!("CARGO_BIN_EXE_gridmcp"))
@@ -131,7 +132,7 @@ fn finds_networks() {
     let mut s = Server::start();
     let text = s.ok(
         "list_networks",
-        json!({ "root": "tests/data/benchmark-grids", "limit": 10000 }),
+        json!({ "root": "testdata/benchmark-grids", "limit": 10000 }),
     );
     assert!(text.contains("matpower/case14.m  MATPOWER"), "{text}");
     assert!(

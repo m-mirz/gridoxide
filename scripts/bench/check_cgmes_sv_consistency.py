@@ -35,7 +35,7 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-CGMES_DIR = REPO_ROOT / "tests" / "data" / "CGMES-Test-Configurations" / "v3.0"
+CGMES_DIR = REPO_ROOT / "testdata" / "CGMES-Test-Configurations" / "v3.0"
 
 
 def _tag(body, tag):

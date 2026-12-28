@@ -49,7 +49,7 @@ injections produce. The direct term exists because the shifting branch's own flo
 Drop the direct term and you get a sensitivity that is correct everywhere except on the one branch
 the operator is actually moving — which is exactly the branch most likely to be the CNEC.
 
-`tests/rao_linear_test.rs` checks the analytic derivative against a finite difference on every
+`crates/gridoxide/tests/rao_linear_test.rs` checks the analytic derivative against a finite difference on every
 branch, which is the load-bearing test of this layer: everything else here is bookkeeping around one
 quantity, and if that quantity is wrong the optimizer confidently moves shifters the wrong way.
 
@@ -333,7 +333,7 @@ self-consistent and worse.
 ### What the code does
 
 ```console
-$ gridox rao tests/data/benchmark-grids/powsybl-open-rao/files/cases/flowbased_computation/3nodes_pst.uct \
+$ gridox rao testdata/benchmark-grids/powsybl-open-rao/files/cases/flowbased_computation/3nodes_pst.uct \
       --crac docs/examples/pst-worked-example.crac.json
 
 preventive perimeter (1 state(s)): -114.0 -> 689.7 MW (+803.7), 0 leaf/leaves

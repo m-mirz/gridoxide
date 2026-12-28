@@ -21,7 +21,7 @@
 //! exactly one numeric factorization.
 //!
 //! This is not an approximation, and
-//! `tests/dc_batch_test.rs::batch_matches_a_sequential_loop_exactly` asserts it
+//! `crates/gridoxide/tests/dc_batch_test.rs::batch_matches_a_sequential_loop_exactly` asserts it
 //! against a plain loop over [`dc_power_flow`] to 1e-12.
 //!
 //! # Contingencies

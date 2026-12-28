@@ -119,7 +119,7 @@ an ordinary PQ contribution.
 
 ## Where this fits in gridoxide today
 
-`src/cgmes.rs`'s `StaticVarCompensator` conversion mirrors `SynchronousMachine`'s existing `RegulatingControl`-driven PV
+`crates/gridoxide/src/cgmes.rs`'s `StaticVarCompensator` conversion mirrors `SynchronousMachine`'s existing `RegulatingControl`-driven PV
 upgrade:
 
 - If the SVC has an enabled, voltage-mode `RegulatingControl`, the controlled bus (concept 3 — possibly
@@ -158,7 +158,7 @@ scope elsewhere:
 
 | Tool | Rating storage (§1) | Regulation (§2) | Remote (§3) |
 |---|---|---|---|
-| **gridoxide** | ohm rating → per-unit Q limit at \\(V=1\\), anchored to the SVC's own bus (`src/cgmes.rs`) | hard pin only | ✅ |
+| **gridoxide** | ohm rating → per-unit Q limit at \\(V=1\\), anchored to the SVC's own bus (`crates/gridoxide/src/cgmes.rs`) | hard pin only | ✅ |
 | powsybl-core | `bMin`/`bMax` in siemens, via `getB() = 1 / rating` in `StaticVarCompensatorConversion.java`; zero/absent rating → `±Double.MAX_VALUE` | data model only: `voltageSetpoint`, `reactivePowerSetpoint`, `RegulationMode` (`VOLTAGE`/`REACTIVE_POWER`). No `slope` field in core IIDM — droop is the optional `VoltagePerReactivePowerControl` extension (added only if `slope >= 0`), dead-band the `StandbyAutomaton` extension | ✅ |
 | powsybl-open-loadflow | consumes `getBmin()`/`getBmax()` as `ReactiveLimits` (`LfStaticVarCompensatorImpl`) | all three: `BUS_TARGET_V` hard pin by default; droop folded into that same equation by `AcEquationSystemCreator.createGeneratorLocalVoltageControlEquation` when the extension and solver flag are both present; standby dead-band via the dedicated `MonitoringVoltageOuterLoop` | ✅ `VoltageControl.controlledBus` |
 | VeraGrid | stepped `Bmin`/`Bmax` on its `ControllableShunt` | regulates a `control_bus`'s voltage to `Vset` | ✅ |

@@ -88,11 +88,11 @@ fn masks_leave_unselected_systems_as_they_were() {
 
 fn load(rel: &str) -> (Vec<Bus>, YBusSparse) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/data/benchmark-grids")
+        .join("../../testdata/benchmark-grids")
         .join(rel);
     assert!(
         path.exists(),
-        "{} not found — run `git submodule update --init tests/data/benchmark-grids`",
+        "{} not found — run `git submodule update --init testdata/benchmark-grids`",
         path.display()
     );
     let net = gridoxide::matpower::read(&path).unwrap();
@@ -179,7 +179,7 @@ fn a_large_batch_matches_the_stand_in() {
 #[test]
 fn n1_on_the_device_matches_the_stand_in() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/data/benchmark-grids/matpower/case1354pegase.m");
+        .join("../../testdata/benchmark-grids/matpower/case1354pegase.m");
     let net = gridoxide::matpower::read(&path).unwrap();
     let (base, _) = load("matpower/case1354pegase.m");
     let n_branches = net.lines.len() + net.transformers.len();

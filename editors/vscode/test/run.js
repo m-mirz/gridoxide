@@ -9,8 +9,8 @@ const { runTests } = require("@vscode/test-electron");
 
 async function main() {
   const root = path.resolve(__dirname, "..");
-  const data = path.resolve(root, "../../tests/data/benchmark-grids/matpower/case14.m");
-  if (!fs.existsSync(data)) throw new Error(`no test data at ${data}: git submodule update --init tests/data/benchmark-grids`);
+  const data = path.resolve(root, "../../testdata/benchmark-grids/matpower/case14.m");
+  if (!fs.existsSync(data)) throw new Error(`no test data at ${data}: git submodule update --init testdata/benchmark-grids`);
   const server = path.join(root, "server", process.platform === "win32" ? "gridmcp.exe" : "gridmcp");
   if (!fs.existsSync(server)) throw new Error(`no ${server}: build gridmcp and copy it there`);
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "gridoxide-test-"));

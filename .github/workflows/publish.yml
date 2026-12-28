@@ -32,9 +32,8 @@ jobs:
       contents: read
       id-token: write   # trusted publishing: OIDC token exchanged for a crates.io token
     steps:
-      # No `submodules:` — the two git submodules under tests/data/ hold only
-      # test fixtures, and Cargo.toml's `exclude` keeps that whole directory
-      # out of the packaged .crate anyway.
+      # No `submodules:` — the git submodules, all under testdata/, hold only
+      # test fixtures, which are in no crate's directory and so in no .crate.
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
