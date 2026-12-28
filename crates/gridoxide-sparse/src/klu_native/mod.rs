@@ -61,11 +61,23 @@
 //! in 8. Scaling costs 11–15% of a power-flow solve; a caller that knows its
 //! matrices are well scaled can switch it off.
 //!
-//! **Module layout** (mirrors the phased port plan; each submodule's doc
-//! comment names the specific upstream `.c` file(s) it was translated from):
-//! `types` (shared sentinel/`Options` plumbing) → `btf` → `amd` → `kernel`/
-//! `factor` → `scale` → `refactor` → `solve`, with the public API
-//! (`KluNativeSystem`) assembled here.
+//! **Module layout.** `docs/src/solvers/klu.md` ("Inside KLU") explains the
+//! algorithm step by step, on matrices small enough to check by hand. Its
+//! steps are here:
+//!
+//! | Step | Where |
+//! |---|---|
+//! | 0. CSC assembly | `build_csc_structure` and `pack_values`, in this file |
+//! | 1a. maximum transversal | `btf/maxtrans.rs` |
+//! | 1b. strongly connected components | `btf/strongcomp.rs`; `btf/mod.rs` combines the two |
+//! | 2. AMD | `amd/`, run on each block by `analyze.rs` |
+//! | 3. factor | `kernel.rs` for one block, `factor.rs` for all of them |
+//! | 4. solve | `solve.rs` |
+//! | 5. refactor | `refactor.rs` |
+//!
+//! Row scaling is in `scale.rs`, what the modules share in `types.rs`, and the
+//! public API (`KluNativeSystem`) in this file. Each submodule's doc comment
+//! names the upstream `.c` files it was translated from.
 
 pub mod types;
 

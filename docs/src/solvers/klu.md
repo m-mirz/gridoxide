@@ -449,5 +449,6 @@ The port implements KLU for the configuration gridoxide uses:
 - **No `maxwork` limit** on the maximum transversal — it defaults to "no limit" upstream and is never
   overridden, so the port always runs the matching to completion.
 
-The port takes the same iterations as the original C on the benchmark grids, to the same voltages. See
+The port takes the same iterations as the original C on the benchmark grids, to the same voltages. The
+documentation of its module, `klu_native`, lists where each step of this page is implemented. See
 [Provenance and Licensing](../reference/provenance.md) for its licence.
