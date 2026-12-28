@@ -7,7 +7,7 @@ resolver = "3"
 
 # Shared by every crate in the workspace, so they release in lockstep.
 [workspace.package]
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 repository = "https://github.com/m-mirz/gridoxide"
 
