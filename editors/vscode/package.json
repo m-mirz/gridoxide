@@ -2,7 +2,7 @@
   "name": "gridoxide",
   "displayName": "gridoxide — power flow",
   "description": "An MCP server that lets chat find, summarise and solve the power networks of your workspace: CGMES, MATPOWER, UCTE-DEF, IIDM, PSS/E, PowerFactory and pandapower",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "publisher": "m-mirz",
   "icon": "icon.png",
   "license": "SEE LICENSE IN LICENSE",
