@@ -16,7 +16,7 @@ print(after.v_pu["bus 9"] - before.v_pu["bus 9"])
 
 variant = m.copy()                              # changes apart from m
 variant.generators["gen 2"].p_max = 60
-print(variant.optimal_power_flow().cost)        # needs the `opf` feature
+print(variant.optimal_power_flow().cost)
 ```
 
 In Rust it is `gridoxide::model::Model`, and `gridoxide::load::model` reads a file into one.
@@ -346,7 +346,7 @@ contingencies and results.
 ## Simulation over time
 
 `m.simulate(events)` finds how the machines and voltages move after a disturbance, from the state a power
-flow finds. It needs the `dynamics` feature, and what each generator does:
+flow finds. In Rust it needs the `dynamics` feature. It takes what each generator does:
 
 ```python
 m.generators["g"].dynamics = {
