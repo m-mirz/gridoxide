@@ -54,18 +54,11 @@ defaulting.
 
 ## Where this fits in gridoxide today
 
-The conversion (`crates/gridoxide/src/cgmes.rs`) applies concept 1 by mirroring `StaticVarCompensator`'s block almost
-exactly — same `RegulatingCondEq`/`RegulatingControl`-driven PV-bus upgrade, same fallback to a fixed
-injection when not actively regulating — with concept 2's sign convention:
+Concept 1 is applied as for a [`StaticVarCompensator`](./static_var_compensator.md): an injection whose
+`RegulatingControl` regulates voltage makes its bus a PV bus, and any other is a fixed injection, with
+concept 2's sign convention:
 
-```rust
-for mrid in by_type(ds, "ExternalNetworkInjection") {
-    let eni = own(ds, mrid, "ExternalNetworkInjection")?;
-    ...
-    buses[bus].p_spec += -eni.get_f64("ExternalNetworkInjection.p").unwrap_or(0.0) * 1e6 / s_base_va;
-    buses[bus].q_spec += -eni.get_f64("ExternalNetworkInjection.q").unwrap_or(0.0) * 1e6 / s_base_va;
-    ...
-```
+\\[ P_{bus} \mathrel{-}= p, \qquad Q_{bus} \mathrel{-}= q \\]
 
 Both P *and* Q are negated here, as for every other injection class.
 
@@ -78,7 +71,7 @@ unbounded `maxP` has nothing to distort.
 
 | Tool | Internal type (§1) | Sign (§2) | Boundary folding (§3) |
 |---|---|---|---|
-| **gridoxide** | bus-level injection; PV upgrade if voltage-regulating, else fixed P/Q (`crates/gridoxide/src/cgmes.rs`) | both negated | ❌ no boundary-line model |
+| **gridoxide** | bus-level injection; PV upgrade if voltage-regulating, else fixed P/Q | both negated | ❌ no boundary-line model |
 | powsybl-core | IIDM `Generator` (`EnergySource.OTHER`) for *both* CGMES classes, distinguished only by a `PROPERTY_CGMES_ORIGINAL_CLASS` string for round-trip export | both negated: `targetP = -updatedPowerFlow.p()`, `targetQ = -updatedPowerFlow.q()` — same in `EquivalentInjectionConversion.update()` | ✅ for `EquivalentInjection` at a boundary point (folded into a `BoundaryLine`); n/a for `ExternalNetworkInjection` |
 | powsybl-open-loadflow | none of its own — nothing in the tool references `ExternalNetworkInjection` or its origin-class property; it is an ordinary generator by the time the solver sees it | inherited | inherited |
 

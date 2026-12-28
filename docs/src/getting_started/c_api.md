@@ -1,8 +1,8 @@
 # C and C++ API
 
 gridoxide exposes a C ABI so a C++ project can embed it. Enable the `capi`
-feature; the artifacts are a generated `crates/gridoxide/include/gridoxide.h`, a hand-written
-header-only C++ wrapper `crates/gridoxide/include/gridoxide.hpp`, and `libgridoxide.a` /
+feature; the artifacts are the header `crates/gridoxide/include/gridoxide.h`, a header-only
+C++ wrapper `gridoxide.hpp` beside it, and `libgridoxide.a` /
 `libgridoxide.so`.
 
 ```cpp
@@ -21,12 +21,6 @@ const auto [p, q] = pf.branch_flow();
 Unlike `klu`, `opf-highs` and `opf-ipopt`, this feature needs
 **nothing installed** — it is pure Rust plus a build-time crate — so it is
 built and tested in CI like `opf`.
-
-## The mirror image of everything else here
-
-Four of gridoxide's features consume a C header through `bindgen` so Rust can
-call a library. This one runs `cbindgen` over `crates/gridoxide/src/capi/` so a library can call
-*us*. Same shape in `crates/gridoxide/build.rs`, opposite direction.
 
 ## Scope
 
@@ -199,35 +193,19 @@ produces `target/release/libgridoxide.{a,so}` and regenerates
 > invocation. The same trap the `python` feature already documents for tests
 > and examples.
 
-## The header is generated and committed
+## Versions of the header and the library
 
-`crates/gridoxide/include/gridoxide.h` is cbindgen's output and is **committed**, so a consumer
-of a prebuilt release needs no Rust toolchain to get a header. Nothing then
-forces it to match the code, so `crates/gridoxide/tests/capi_test.rs` fails if it has drifted —
-the same guard `test_committed_documents_match_a_fresh_conversion` provides for
-the committed OPF fixtures.
-
-Accessors are written out longhand rather than through a `macro_rules!`, however alike two of them
-are: **cbindgen does not expand macros**, so a function one defines exists in the library and is
-absent from the header, and a consumer meets a symbol that links but does not declare. The test names
-any exported function the header does not declare.
-
-`GRIDOXIDE_ABI_VERSION` is injected into the header from the Rust constant
-rather than written twice, so the two cannot disagree.
-`gridoxide::check_abi_compatibility()` compares them at run time — worth calling
-once at startup when linking a prebuilt library, pointless when building from
+The header is part of the repository, so a consumer of a prebuilt release needs no Rust toolchain.
+`gridoxide::check_abi_compatibility()` compares its `GRIDOXIDE_ABI_VERSION` with the library's at run
+time — worth calling once at startup when linking a prebuilt library, pointless when building from
 source.
 
 ## How it is tested
 
-`crates/gridoxide/tests/capi_test.rs` drives the exported functions through raw pointers exactly
-as C++ would, but needs no C compiler, so it runs wherever `cargo test` does.
+The exported functions are called through raw pointers, as C++ would.
 The strongest check there is that **the ABI reproduces a direct Rust solve
-bit-for-bit** — not to a tolerance, since both paths run the same iteration on
-the same matrix, so any difference at all is a marshalling error rather than
-numerical weather. The array path is checked the same way against the document
-path, which is what makes the `#[repr(C)]` layouts trustworthy.
+bit-for-bit** — not to a tolerance, since both run the same iteration on the same matrix. The same holds for a
+network passed as arrays.
 
-`crates/gridoxide/capi/examples/powerflow.c` and `.cpp` cover what only a real compiler can: that
-the header parses as C11 and C++17, that the struct layouts agree, and that the
-symbols link. CI compiles and runs both.
+`crates/gridoxide/capi/examples/powerflow.c` and `.cpp` are complete programs to start from. They compile
+as C11 and C++17, and CI runs both.

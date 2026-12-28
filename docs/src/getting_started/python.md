@@ -254,35 +254,20 @@ ship in the pip package itself and are installed as console scripts:
 
   or `gridoxide-matpower case14.m case14.json`.
 
-`scripts/bench/generate_grid.py` and `matpower_to_pgm.py` are thin CLI wrappers delegating to these
-same package modules, so the conversion logic only lives in one place.
-
 A pandapower network needs no converter: save it with `pandapower.to_json(net, "net.json")` and read it
 with `Model.load("net.json")` (see [Reading PSS/E, PowerFactory and pandapower Input](../import/converted.md)).
 
-## How the extension is built
+## Building it
 
-`crates/gridoxide/src/python.rs` exposes `PersistentSolver` and PGM-JSON loading as `gridoxide._gridoxide`, a private
-compiled extension module built with [maturin](https://www.maturin.rs/):
+The package is built with [maturin](https://www.maturin.rs/):
 
 ```bash
 maturin develop -m crates/gridoxide/Cargo.toml --release --features python,klu
 ```
 
-It is gated entirely behind the opt-in `python` Cargo feature and compiled by nothing else, so a
-plain `cargo build`/`cargo test` never touches it — the feature must never be combined with a plain
-`cargo` invocation.
+The `python` feature must never be combined with a plain `cargo` invocation.
 
-This is a mixed Rust/Python maturin project (`crates/gridoxide/pyproject.toml`'s `python-source = "python"` plus
-`module-name = "gridoxide._gridoxide"`): pure-Python code lives in `crates/gridoxide/python/gridoxide/` and ships in
-the same wheel as the compiled extension, re-exported through `crates/gridoxide/python/gridoxide/__init__.py` so
-callers only ever write `import gridoxide`.
-
-`crates/gridoxide/python/tests/` holds a pytest suite (`scalar`/`block` only — no `klu`, matching what's published)
-checked against this project's own committed PGM reference fixtures, run by
-`.github/workflows/python.yml` on every push/PR. `.github/workflows/pypi.yml` builds wheels
-(Linux/Windows/macOS) plus an sdist and publishes to PyPI via
-[trusted publishing](https://docs.pypi.org/trusted-publishers/) on `v*` tags. The published wheel
-**deliberately omits the `klu` backend** — LGPL-2.1-or-later vendored SuiteSparse source, plus a C
+The wheels on PyPI
+**deliberately omit the `klu` backend** — LGPL-2.1-or-later vendored SuiteSparse source, plus a C
 compiler and libclang needed on every target platform. See
 [Provenance and Licensing](../reference/provenance.md).

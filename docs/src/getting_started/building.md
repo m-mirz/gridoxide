@@ -93,10 +93,8 @@ cargo test
 ```
 
 Note that `cargo test` never compiles the `python` feature — the feature must not be combined with a
-plain `cargo` invocation at all (see [Python bindings](./python.md)). Tests for the optional
-backends live in their own files (`crates/gridoxide/tests/block_jacobian_test.rs`, `crates/gridoxide/tests/klu_jacobian_test.rs`,
-`crates/gridoxide/tests/klu_native_jacobian_test.rs`) and only run when the
-matching feature is enabled.
+plain `cargo` invocation at all (see [Python bindings](./python.md)). Tests of an
+optional feature only run when that feature is enabled.
 
 ## Next steps
 

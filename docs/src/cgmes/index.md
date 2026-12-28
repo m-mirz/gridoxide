@@ -53,8 +53,8 @@ former.
 
 ## Validation
 
-`crates/gridoxide/tests/cgmes_sv_test.rs` solves ENTSO-E's conformity grids and compares every node's voltage, and what
-the generators feed in, with the solution published in their SV profiles. It does so with reactive
+ENTSO-E's conformity grids are solved and every node's voltage, and what the generators feed in, is
+compared with the solution published in their SV profiles. This is with reactive
 limits enforced, as the published solutions have them, and from both kinds of nodes, which give the
 same. The fixtures are a git submodule (see `testdata/README.md`).
 

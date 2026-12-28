@@ -12,16 +12,14 @@ its constant-factor arithmetic is.
 
 Two things make this work beyond a sparse matrix type:
 
-- **Sparse-aware assembly.** Both the Jacobian build (`solver::build_jacobian_triplets`) and the
-  linear initial-guess warm start (`network::linear_initial_guess`) walk each bus's actual
-  admittance neighbors (via `network::YBusSparse::row`) instead of looping over every possible bus
+- **Sparse-aware assembly.** Building the Jacobian and the linear initial guess walks each bus's
+  actual admittance neighbors instead of looping over every possible bus
   pair. The O(n²)/O(m²) assembly cost has to go too, or a sparse *solve* alone doesn't fix the
   bottleneck.
 - **Symbolic factorization reuse.** A Newton-Raphson Jacobian has the same sparsity *pattern* every
-  iteration — same bus topology, only numeric values change — so `solver::newton_raphson` computes
+  iteration — same bus topology, only numeric values change — so the solver computes
   the symbolic factorization (fill-reducing ordering) once and reuses it for a cheap numeric-only
-  refactorization on each iteration (`sparse::RealSparseSystem`), mirroring what PGM's own solver
-  does internally.
+  refactorization on each iteration, as PGM's own solver does.
 
 [Inside KLU](./klu.md) walks through exactly what "symbolic factorization" and "numeric-only
 refactorization" mean, step by step, on a real Jacobian.
@@ -54,16 +52,10 @@ for scenario in scenarios {
 
 Call `.reset()` (or construct a new solver) if the topology itself changes between solves. This is a
 meaningful win on real-world grids, since a cold solve otherwise redoes COLAMD/AMD/BTF ordering from
-scratch every call. `crates/gridoxide/examples/bench_network.rs` exposes it as an optional `warm` mode; its default
-`cold` mode still measures "N independent flat-start solves with no shared state," a different and
-also legitimate number. See [Benchmarking](../reference/benchmarking.md) for the measured
+scratch every call. See [Benchmarking](../reference/benchmarking.md) for the measured
 warm-vs-cold figures.
 
-## The backend interface
-
-`crates/gridoxide-sparse/src/sparse.rs` is the thin backend wrapper around [`faer`](https://crates.io/crates/faer), and
-intentionally the only file that imports `faer` types directly, so a different sparse-solver backend
-can be swapped in behind the same interface without touching the rest of the codebase.
+## The backends
 
 The default backend is `KluNative`, the Rust port of KLU: on the power-flow Jacobians gridoxide is
 benchmarked on it is about six times faster than `Scalar` (case9241pegase: 15 ms against 87) and within
@@ -71,46 +63,36 @@ benchmarked on it is about six times faster than `Scalar` (case9241pegase: 15 ms
 factorization when a refactor meets a zero pivot, as SuiteSparse's KLU is used. `solver::newton_raphson` uses it, as does every
 `Default` that names a backend (`PowerFlowOptions`, `SeOptions`, `DynamicsOptions`, the Python
 constructors, the C API's `gridoxide_options_default`). `newton_raphson_with_backend` accepts any of
-`solver::JacobianBackend`'s variants: `Scalar` (`faer`) and the alternatives below.
+`solver::JacobianBackend`'s variants: `Scalar`, which uses [`faer`](https://crates.io/crates/faer), and the alternatives below.
 
 ### `Block`
 
-`crates/gridoxide-sparse/src/block_sparse.rs`, no extra build requirements. Groups each bus's own (angle,
+No extra build requirements. Groups each bus's own (angle,
 voltage-magnitude) unknowns into one dense 2×2 block, mirroring power-grid-model's block-per-bus
-matrix structure, with a hand-written Gilbert-Peierls sparse block LU (`block_sparse::BlockLu`).
+matrix structure, with a Gilbert-Peierls sparse block LU.
 Symmetric power flow only. Consistently faster than `Scalar`.
 
 ### `Klu`
 
-`crates/gridoxide-sparse/src/sparse_klu.rs`, needs `cargo build --features klu`. The same scalar Jacobian as `Scalar`, solved
+Needs `cargo build --features klu`. The same scalar Jacobian as `Scalar`, solved
 by [SuiteSparse's KLU](https://github.com/DrTimothyAldenDavis/SuiteSparse) instead of `faer`,
-vendored and compiled from source (`crates/gridoxide-sparse/vendor/suitesparse/`) rather than depending on a third-party Rust
-wrapper crate. Needs a C compiler and `libclang` (for `bindgen`) at build time.
+compiled from source. Needs a C compiler and `libclang` (for `bindgen`) at build time.
 
 **KLU and BTF (one of KLU's own dependencies) are LGPL-2.1-or-later**. See [Provenance and Licensing](../reference/provenance.md).
 
 ### `KluNative`
 
-`crates/gridoxide-sparse/src/klu_native/`, no extra build requirements. A from-scratch Rust *translation* of the same KLU
+No extra build requirements. A from-scratch Rust *translation* of the same KLU
 algorithm `Klu` links over FFI: BTF block-triangular preprocessing, per-block AMD ordering, a
 partial-pivoting Gilbert-Peierls LU kernel with Eisenstat-Liu pruning, and cheap numeric-only
 refactorization — all faithfully ported, not a simplified reimplementation. No C compiler or
 `libclang` needed, so unlike `Klu` it is **always built**.
 
 Validated end-to-end against real KLU on all 13 real MATPOWER benchmark cases (14 to 9,241 buses):
-identical iteration counts and identical converged voltages on every case. One known, documented gap
-— row scaling (`klu_native::scale`) is ported and independently tested but not yet wired into the
-factor/refactor path (see `crates/gridoxide-sparse/src/klu_native/mod.rs`'s module doc comment). That is a
-numerical-stability preconditioning step, not a correctness one, so it doesn't affect the results
-above.
-
+identical iteration counts and identical converged voltages on every case.
 [Inside KLU](./klu.md) is a walkthrough of this port specifically.
 
 ## How they compare
-
-The three alternatives are strictly parallel to `Scalar`, not replacements. A bug in any of them
-can't affect `newton_raphson`'s default behavior, and every existing test keeps using `Scalar` unless
-it explicitly opts into a different backend.
 
 All four backends produce **identical converged voltages at every scale** — these are purely
 performance comparisons, not correctness trade-offs. In rough terms:

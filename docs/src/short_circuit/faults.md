@@ -65,8 +65,6 @@ fastest way to tell whether an answer is sane:
 A second useful check: a delta winding blocks zero-sequence current. If a node sits behind one and
 still shows zero-sequence voltage, the transformer's zero-sequence branch is wrong.
 
-Both properties are asserted directly in `crates/gridoxide/python/tests/test_short_circuit.py`.
-
 ## Multiple simultaneous faults
 
 The method of sources takes several faults at once, on the same bus or on different ones, subject to one

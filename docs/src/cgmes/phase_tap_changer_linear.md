@@ -73,43 +73,14 @@ active-power or current target. Every tap changer conversion (`RatioTapChanger`,
 `PhaseTapChanger` variants) computes the complex ratio/angle for *whatever step CGMES's SSH profile
 already says it's at* and bakes that into the transformer's `tap` field before Newton-Raphson ever runs.
 
-`phase_tap_linear` (`crates/gridoxide/src/cgmes.rs`) is concepts 1 and 2 for the single current step — no step table is
-built, since nothing in gridoxide exports one:
-
-```rust
-fn phase_tap_linear(ptc: &Element, mrid: &str, xtx: f64, at: Option<f64>) -> Result<TapEffect, CgmesError> {
-    ...
-    let angle_rad_at = |s: f64| -> f64 { ((s - neutral) * inc_deg).to_radians() };
-
-    let alpha = angle_rad_at(step);
-    let tap = Complex::from_polar(1.0, alpha);
-
-    let alpha_max = (low..=high).map(|s| angle_rad_at(s as f64)).fold(f64::MIN, f64::max);
-    let x_min = ptc.get_f64("PhaseTapChangerLinear.xMin");
-    let x_max = ptc.get_f64("PhaseTapChangerLinear.xMax");
-    let x_override = match (x_min_max(x_min, x_max, xtx), alpha_max != 0.0) {
-        (Some((x_min, x_max)), true) => {
-            let ratio = (alpha / 2.0).sin() / (alpha_max / 2.0).sin();
-            Some(x_min + (x_max - x_min) * ratio * ratio)
-        }
-        (Some(_), false) => Some(0.0),
-        (None, _) => None,
-    };
-
-    Ok(TapEffect { tap, x_override })
-}
-```
-
-The x-interpolation helper is shared with `phase_tap_symmetrical`, matching concept 2's "one rule for both
-classes" — generalized to take raw `xMin`/`xMax` rather than a `PhaseTapChangerNonLinear` reference, since
-`PhaseTapChangerLinear` is a structurally distinct, shallower CGMES class carrying its own same-named
-fields, not a sibling subtype of Symmetrical/Asymmetrical.
+Concepts 1 and 2 are applied to the single current step. The interpolation of `x` is the same for the
+linear and symmetrical classes, as concept 2 has it.
 
 ## Tool reference
 
 | Tool | Per-step model (§1) | x interpolation (§2) | Tap movement (§3) |
 |---|---|---|---|
-| **gridoxide** | all four CGMES flavors, evaluated for the current SSH step only — no step table | ✅ shared Linear/Symmetrical helper (`phase_tap_linear`, `phase_tap_symmetrical`) | fixed at conversion; no outer loop |
+| **gridoxide** | all four CGMES flavors, evaluated for the current SSH step only — no step table | ✅ shared Linear/Symmetrical helper | fixed at conversion; no outer loop |
 | powsybl-core | all four, normalized at import into one flat `PhaseTapChangerStep` table (`{rho, alpha, r, x, g, b}`); `CgmesPhaseTapChangerBuilder.addSteps()` dispatches on `isLinear()`/`isTabular()`/`isAsymmetrical()`/`isSymmetrical()`, originating class kept only as a property for SSH round-trip | ✅ `getStepXforLinearAndSymmetrical`, shared by `addStepsLinear()` and `addStepsSymmetrical()` | data model only — carries a tap position, doesn't move it |
 | powsybl-open-loadflow | consumes the normalized table; nothing downstream distinguishes a Linear-derived changer from any other (regulation mode is `CURRENT_LIMITER` vs `ACTIVE_POWER_CONTROL`, not the CGMES class) | inherited from the imported table | ✅ `PhaseControlOuterLoop` / `AcIncrementalPhaseControlOuterLoop`, the latter using a \\(dP/d\alpha_1\\) sensitivity to size discrete moves |
 | lightsim2grid | a single fixed per-transformer angle `shift_` (radians) alongside the magnitude `ratio_` — structurally a fixed ratio+angle tap, no per-step flavors | ❌ | fixed input; changeable only via `GridModel::change_shift_trafo(...)` between solves. Its pandapower import rejects "ideal phase shifter" transformers outright (`RuntimeError("Ideal phase shifters are not modeled...")`) |

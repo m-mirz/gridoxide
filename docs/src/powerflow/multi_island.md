@@ -173,7 +173,7 @@ pub enum IslandStatus {
 
 `Singular` **cannot, in general, be attributed to a specific island** — the shared-solve
 caveat from §4, concretely. Every backend solves one combined sparse factorization, and
-singularity is detected via a finiteness check on the *result vector* (`sparse.rs`), not a
+singularity is detected via a finiteness check on the *result vector*, not a
 specific failing pivot or row. When the overall solve reports `Singular`, every component
 whose own post-hoc mismatch is still above tolerance gets marked `Singular` too —
 best-effort, not precise. A component whose own mismatch is already below tolerance is
@@ -185,30 +185,26 @@ check meaningful even after an overall `Singular` result.
 
 ### CGMES's own de-energized buses
 
-**`cgmes.rs`'s de-energized-bus block** — uses CGMES's own `TopologicalIsland`
+Which buses of a CGMES grid are de-energized follows from its own `TopologicalIsland`
 membership (a semantic guarantee from the standard: "only energised
 TopologicalNode-s shall be part of the topological island"), which encodes real domain
-knowledge the raw admittance graph doesn't have. The generic pass does not replace this block: a
+knowledge the raw admittance graph doesn't have. The generic pass does not replace this: a
 connection the converter failed to read would then be reported as a `NoReferenceBus` island
 rather than surfacing as the connectivity error it is.
 
-The generic pass layers on top of CGMES's own block, unconditionally, for every entry
+The generic pass layers on top of it, unconditionally, for every entry
 point — a harmless, idempotent no-op for input that's already de-energization-resolved
 by CGMES's own `TopologicalIsland` logic, and the mechanism that gives CGMES richer
 per-island reporting once a file genuinely declares more than one `TopologicalIsland`.
 
 ### Validated
 
-`crates/gridoxide/tests/multi_island_test.rs` covers, entirely through the public API (no internal-only
-test module needed, since `PersistentSolver::solve` is itself public and does the full
-partitioning/reporting internally): two well-formed islands matching independent
-single-island solves exactly; a no-slack island correctly placeholder-reported without
-poisoning a well-formed neighbor; an ambiguous
-(two-slack) island likewise not poisoning a neighbor; all three non-trivial statuses
-coexisting in one call, in `connected_components`'s bus-index-ascending order; and an
-easy-converging island correctly reported `Converged` even while a deliberately hard one
-drags the overall solve to `MaxIterationsReached` — exercised by calling
-`PersistentSolver::solve` directly with a custom low `max_iter`.
+- Two well-formed islands give what each gives when solved alone, exactly.
+- An island without a slack is reported with placeholder values, and one with two slacks as ambiguous.
+  Neither affects a well-formed neighbour.
+- All these statuses can occur in one call.
+- An island that converges easily is reported `Converged` even where a hard one takes the overall solve
+  to `MaxIterationsReached`.
 
 ## Tool reference
 

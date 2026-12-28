@@ -153,21 +153,16 @@ has one reference, or several whose pickup split is arbitrary.
 
 ### Validated against real data
 
-`crates/gridoxide/tests/dc_powerflow_test.rs`. The load-bearing test is
-`dc_flows_match_the_lossless_ac_limit`, which checks DC against gridoxide's *own* AC
-branch-flow code (`branch_flow::terminal_flow`, built on `network::branch_calc_param`) on
-a lossless, meshed network carrying both an off-nominal transformer and a phase shifter.
+DC flows are compared with gridoxide's own AC branch flows on a lossless, meshed network
+carrying both an off-nominal transformer and a phase shifter.
 That is a genuinely independent path — complex π-model arithmetic against real Bθ
 assembly — and the two agree to \\(10^{-6}\\), the cubic term the linearization drops. A
 flipped \\(\varphi\\) sign or a \\(1/k^2\\) where \\(1/k\\) belongs fails it by several
 orders of magnitude.
 
-Alongside it: exact power conservation on `symmetric/transmission-case` (\\(10^{-9}\\)),
-the link-sign regression on `link/dummy-test`, and the flat-branch-index contract against
-`branch_flow::branch_params`.
+Power is conserved exactly on `symmetric/transmission-case` (\\(10^{-9}\\)).
 
-`dc_angle_error_tracks_the_voltage_assumption_it_rests_on` is worth reading for what it
-measures. On `symmetric/transmission-case` the worst DC-versus-AC angle gap is 0.041 rad
+On `symmetric/transmission-case` the worst DC-versus-AC angle gap is 0.041 rad
 — about half the network's entire 0.087 rad angle span. That is not an implementation
 error: this fixture's AC voltages run to **1.19 p.u.**, and since flow goes as
 \\(V_i V_j b \sin\delta\\), a bus at 1.19 p.u. carries its power at a visibly smaller
@@ -218,13 +213,11 @@ a structural fact, not a numerical accident, which is why it is not papered over
 large number.
 
 **Prefer columns and rows to matrices.** A dense PTDF on `case9241pegase` is 1.19 GB and
-a dense LODF 2.06 GB. `ptdf_dense`/`lodf_dense` exist for small networks and for tests,
-and their doc comments carry those numbers.
+a dense LODF 2.06 GB. `ptdf_dense`/`lodf_dense` are for small networks.
 
 ### Validated against real data
 
-`crates/gridoxide/tests/dc_sensitivity_test.rs`, against oracles that share no code with the sensitivity
-module. PTDF is checked by perturbing an injection and re-solving — exact to round-off,
+Against oracles that share no code with the sensitivities. PTDF is checked by perturbing an injection and re-solving — exact to round-off,
 since DC is linear, so this is the derivative rather than an approximation of it. LODF is
 checked by actually opening the branch and re-solving, then confirming each surviving
 branch picked up the predicted fraction. Both hold to \\(10^{-9}\\).
@@ -247,8 +240,7 @@ which reuses only the *symbolic* half — Newton's Jacobian changes numerically 
 iteration of every scenario. Measured at 9x (case118) to 55x (case9241pegase) per scenario
 against independent solves, widening with size because the factorization is what gets hoisted
 (`scripts/bench/README.md` §8). It is not an approximation:
-`crates/gridoxide/tests/dc_batch_test.rs::batch_matches_a_sequential_loop_exactly` checks it against a plain
-loop over `dc_power_flow` at \\(10^{-12}\\).
+it agrees with a plain loop over single solves to \\(10^{-12}\\).
 
 **An outage needs no re-solve at all.** `DcSensitivity::outage_flows` gives post-outage flows
 as \\(f + \mathrm{LODF}[:, l]\cdot f_l\\) — one triangular solve against the same

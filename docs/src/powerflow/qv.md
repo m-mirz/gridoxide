@@ -79,8 +79,8 @@ and \\(dQ/du = 0\\) gives the nose directly:
 \\[ u_{nose} = \frac{E^{4} + 4x^{2}P^{2}}{4E^{2}}, \qquad
    Q_{nose} = \frac{4x^{2}P^{2} - E^{4}}{4E^{2}x} \\]
 
-`crates/gridoxide/tests/qv_test.rs` matches both to \\(10^{-5}\\) in \\(Q\\) across a range of
-reactances and loadings — the solver checked against arithmetic rather than
+The solver matches both to \\(10^{-5}\\) in \\(Q\\) across a range of
+reactances and loadings — checked against arithmetic rather than
 against itself.
 
 ## Q-V and P-V do not agree on the weakest bus
@@ -108,9 +108,7 @@ margin is one bus's **local reactive headroom** at the current operating point.
 A bus can be locally weak without participating much in the system's collapse
 mode, and the reverse.
 
-This is why utilities run both rather than either, and why `crates/gridoxide/tests/qv_test.rs`
-deliberately does *not* assert that they agree — a test to that effect would have
-been asserting something untrue about the physics.
+This is why utilities run both rather than either.
 
 ## Reading the result
 

@@ -129,15 +129,14 @@ their share is only exact at the voltage the bus was held at.
 
 ### Validated against real data
 
-`crates/gridoxide/tests/q_limits_test.rs` checks the mechanics directly: a 3-bus fixture with one PV bus whose `q_min` is
+The mechanics are checked on 3 buses with one PV bus whose `q_min` is
 set tight enough to force a violation, confirmed to switch to `PQ`, pin `q_spec` at exactly `q_min`, and
 converge to the same voltages across every Jacobian backend (`Scalar`, `Block`, `Klu`) — as well as a
 control case with a *loose* `q_min` that shouldn't trigger any switch at all, converging to the same answer
 as plain unconstrained Newton-Raphson.
 
-Beyond the unit fixture, this has been exercised against all 12 real MATPOWER benchmark cases
-(`gridoxide.matpower` — `crates/gridoxide/python/gridoxide/matpower.py`, with `scripts/bench/matpower_to_pgm.py` as a thin
-CLI wrapper around it — populates `voltage_regulator.q_min`/`q_max` from each case's own `gen` matrix): 11 of the 12 have at least one PV bus whose unconstrained \\(Q\\) genuinely exceeds its nameplate
+It has also been run on all 12 real MATPOWER benchmark cases, with the limits of each case's own `gen`
+matrix: 11 of the 12 have at least one PV bus whose unconstrained \\(Q\\) genuinely exceeds its nameplate
 limit — from 4 violations on the smallest case up to 166 simultaneous violations on `case3120sp`.
 
 ## Tool reference
@@ -193,8 +192,8 @@ several machines at *different* buses holding one remote bus — needs extra equ
 Newton system, and is not built, because no fixture exercises it.
 
 On RealGrid 62 of the 416 nodes that generators hold are held by more than one. Their limits are
-symmetric there, so both rules split alike, and `crates/gridoxide/tests/cgmes_sv_test.rs` holds 99 in 100 of
-RealGrid's generators within 10 MVAr of their published `SvPowerFlow`. Where two controllers state
+symmetric there, so both rules split alike, and 99 in 100 of
+RealGrid's generators are within 10 MVAr of their published `SvPowerFlow`. Where two controllers state
 different targets for one bus, the network's notes say which was kept.
 
 ### What a machine past its limit means

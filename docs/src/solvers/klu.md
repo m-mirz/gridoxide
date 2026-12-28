@@ -9,25 +9,25 @@ KLU is the sparse LU solver gridoxide uses for that step. It was designed by Tim
 Palamadai specifically for circuit-simulation matrices — very sparse, unsymmetric, with a strong
 zero-free diagonal — which describes a power-flow Jacobian almost exactly. gridoxide has two KLU
 backends (`JacobianBackend::Klu`, the vendored C via FFI, and `JacobianBackend::KluNative`, a
-from-scratch Rust port of the same algorithm in `crates/gridoxide-sparse/src/klu_native/`), and both run the pipeline
+from-scratch Rust port of the same algorithm), and both run the pipeline
 described below.
 
 This page walks that pipeline one phase at a time, on matrices small enough to check by hand. Every
-number shown was produced by running the actual `crates/gridoxide-sparse/src/klu_native/` code on the matrix shown.
+number shown was produced by running the port on the matrix shown, without [row scaling](#what-the-port-covers).
 
 ## The pipeline at a glance
 
 KLU splits the work into a **symbolic** phase that depends only on *where* the nonzeros are, and a
 **numeric** phase that depends on their values:
 
-| Phase | What it does | Depends on | Code |
-|---|---|---|---|
-| 0. CSC assembly | triplets → compressed sparse column | pattern | `klu_native/mod.rs` |
-| 1. BTF | permute to block upper-triangular form | pattern | `klu_native/btf/` |
-| 2. AMD | reorder inside each block to reduce fill | pattern | `klu_native/amd/` |
-| 3. Factor | Gilbert-Peierls LU with partial pivoting | values | `klu_native/kernel.rs`, `factor.rs` |
-| 4. Solve | permuted forward/back substitution | values | `klu_native/solve.rs` |
-| 5. Refactor | redo phase 3 with new values, same pattern | values | `klu_native/refactor.rs` |
+| Phase | What it does | Depends on |
+|---|---|---|
+| 0. CSC assembly | triplets → compressed sparse column | pattern |
+| 1. BTF | permute to block upper-triangular form | pattern |
+| 2. AMD | reorder inside each block to reduce fill | pattern |
+| 3. Factor | Gilbert-Peierls LU with partial pivoting | values |
+| 4. Solve | permuted forward/back substitution | values |
+| 5. Refactor | redo phase 3 with new values, same pattern | values |
 
 The split is the whole point. Phases 1–2 are the expensive combinatorial work, and in a power flow
 the Jacobian's *pattern* never changes between Newton iterations — only its numbers do. So gridoxide
@@ -36,12 +36,9 @@ iteration. Phase 5 exists precisely because it can skip everything phase 3 does 
 
 ## Step 0: triplets to CSC
 
-`jacobian::JacobianPattern` derives the Jacobian's sparsity pattern once per topology and hands the
-backend `(row, col, value)` triplets in whatever order its assembly walk happens to produce them —
-once, at `LinearSolver::new`. (`solver::jacobian_triplets_reference`/`build_jacobian_triplets` still
-assemble the same thing the naive way, but only under `#[cfg(test)]`, as the oracle `JacobianPattern`
-is checked against bit-for-bit.) KLU wants **compressed sparse column** (CSC): one array of column
-start offsets, one of row indices sorted within each column, one of values.
+The Jacobian's sparsity pattern is derived once per topology, as `(row, col, value)` triplets in
+whatever order the assembly produces them. KLU wants **compressed sparse column** (CSC): one array of
+column start offsets, one of row indices sorted within each column, one of values.
 
 Take this 4×4 matrix, which we'll reuse for the next several steps:
 
@@ -53,7 +50,7 @@ r2      .   4   2   1
 r3      5   .   1   .
 ```
 
-As triplets and then as CSC (`build_csc_structure` in `klu_native/mod.rs`):
+As CSC:
 
 ```
 col_ptr = [0, 1, 3, 6, 8]     // column j occupies row_idx[col_ptr[j] .. col_ptr[j+1]]
@@ -62,13 +59,10 @@ values  = [5,  1, 4,  2, 2, 1,  3, 1]
           |c0|  c1  |    c2    |  c3 |
 ```
 
-`build_csc_structure` also merges duplicate `(row, col)` pairs and returns a `groups` mapping from
-each CSC slot back to the triplets that fed it. That mapping is what makes cheap refactorization
-possible later: on the next Newton iteration, the same assembly order maps to the same CSC slots, so
-new values can be packed in without re-deriving the structure. It is also why later iterations hand
-over *only* the values — `JacobianPattern` refills one reused `Vec<f64>` positionally matching that
-first triplet order, and `LinearSolver::factor_and_solve_values` packs it straight into the cached
-slots, with no `(row, col)` pair rebuilt after the first iteration.
+Duplicate `(row, col)` pairs are merged, and a mapping from each CSC slot back to the triplets that fed
+it is kept. That mapping is what makes cheap refactorization possible later: on the next Newton
+iteration the same assembly order maps to the same CSC slots, so only the values are handed over and
+the structure is not derived again.
 
 ## Step 1: BTF — finding block triangular structure
 
@@ -83,7 +77,7 @@ BTF gets there in two moves.
 
 First find a **matching** — a set of nonzeros, no two sharing a row or column, as large as possible.
 This is bipartite matching between rows and columns, solved by augmenting paths
-(`btf/maxtrans.rs`, a port of Duff's MC21 algorithm).
+(Duff's MC21 algorithm).
 
 For the matrix above, the matching found is:
 
@@ -97,8 +91,7 @@ Read it as "row *i* is matched to column `match[i]`": row 0 ↔ column 1 (value 
 diagonal.
 
 If `nmatch < n`, the matrix is *structurally* singular — no permutation can fill the diagonal — and
-`btf_order` completes the permutation arbitrarily so later phases still have a bijection to work
-with, marking the fake entries with the `flip` sentinel (`klu_native/types.rs`). The factorization
+the permutation is completed arbitrarily so later phases still have a bijection to work with. The factorization
 then fails on a zero pivot, which is exactly how gridoxide reports `SolveStatus::Singular` for a
 disconnected island with no reference bus.
 
@@ -107,8 +100,7 @@ disconnected island with no reference bus.
 With the matching in hand, build a directed graph: one node per column, and an edge \\(j \to k\\)
 whenever column \\(j\\) has a nonzero in the row that is matched to column \\(k\\). Its **strongly
 connected components** are exactly the irreducible diagonal blocks, and a topological order of the
-components gives the block ordering. `btf/strongcomp.rs` is Tarjan's algorithm, iterative rather
-than recursive.
+components gives the block ordering. Tarjan's algorithm finds them.
 
 For our matrix, the edges are:
 
@@ -142,8 +134,7 @@ positions 0..2, block 1 is position 2, block 2 is position 3. Applying them:
 
 Block upper-triangular, with a 2×2 block and two 1×1 blocks. Instead of one 4×4 LU, KLU will do one
 2×2 LU and two divisions. The two entries above the diagonal blocks (the `2` and the `1` in the last
-column) are stored separately, as the **off-diagonal** part — `factor.rs` keeps them in their own CSC
-arrays (`off_p`/`off_i`/`off_x`) because they're not part of any block's LU; they only appear during
+column) are stored separately, as the **off-diagonal** part, because they're not part of any block's LU; they only appear during
 the solve.
 
 ### What BTF does on a real power-flow Jacobian: nothing
@@ -201,7 +192,7 @@ star, natural order  [0,1,2,3,4]:  nnz(L)=10  nnz(U)=10  total LU nnz = 25   (fu
 star, AMD order      [4,3,2,1,0]:  nnz(L)=4   nnz(U)=4   total LU nnz = 13   (zero fill)
 ```
 
-25 versus 13 on a 5×5 — and the gap widens quadratically with size. AMD (`klu_native/amd/`) is a
+25 versus 13 on a 5×5 — and the gap widens quadratically with size. AMD is a
 greedy heuristic: repeatedly eliminate the node of smallest *approximate* degree, where "approximate"
 is the trick that makes it fast — it bounds each node's degree using quotient-graph element
 absorption rather than recomputing it exactly.
@@ -209,9 +200,8 @@ absorption rather than recomputing it exactly.
 Two details of how KLU uses it:
 
 - AMD orders the **symmetrized** pattern \\(A + A^T\\), so it produces one permutation applied to both
-  rows and columns of the block. That's why `analyze.rs` applies `pblk` to `p` and `q` identically.
-- Blocks of size ≤ 3 skip AMD and keep their natural order (`analyze_worker`'s own threshold, matched
-  exactly in `analyze.rs`) — for a 3×3 there is nothing to gain.
+  rows and columns of the block.
+- Blocks of size ≤ 3 skip AMD and keep their natural order — for a 3×3 there is nothing to gain.
 
 On the real Jacobians, this is where the savings actually come from:
 
@@ -271,11 +261,11 @@ then \\(L(2,1) = 1/3\\) gives \\(x_2 = 4 + 1/6 = 4.1\overline{6}\\).
 
 ### 3c. Pivot: pick the diagonal if you can live with it
 
-Everything still below the diagonal is a pivot candidate. KLU's rule (`lpivot`) is *diagonal
+Everything still below the diagonal is a pivot candidate. KLU's rule is *diagonal
 preference with a threshold*: take the entry the ordering intended for the diagonal, provided it's at
 least `tol` times the largest candidate in the column; otherwise take the largest.
 
-`tol` defaults to **0.001** (`klu_defaults.c`, mirrored in `types.rs`), which is deliberately loose —
+`tol` defaults to **0.001**, which is deliberately loose —
 KLU assumes its input has a strong diagonal and would rather preserve the fill-reducing ordering than
 chase the last digit of stability. Two 2×2 matrices show both sides:
 
@@ -296,7 +286,7 @@ is the whole point of pivoting.
 
 ### 3d. Prune
 
-After each pivot, `prune` applies Eisenstat-Liu symmetric pruning: once a column of \\(L\\) is known
+After each pivot comes Eisenstat-Liu symmetric pruning: once a column of \\(L\\) is known
 to be "covered" by a symmetric counterpart in \\(U\\), the DFS in step 3a no longer needs to scan
 past a certain point in it. This changes nothing about the result — it only shortens future searches,
 and it is why KLU's symbolic step stays near-linear instead of degrading on later columns.
@@ -329,7 +319,7 @@ sparse column.
 
 ## Step 4: solve — permutations, then blocks in reverse
 
-With the factors in hand, `solve.rs` computes
+With the factors in hand, the solve computes
 
 \\[ x = Q \left( (LU + \text{Off})^{-1} \, P \, b \right) \\]
 
@@ -405,17 +395,12 @@ solve 2 (new values):       x = [1.6, 1.6527777777777786, 1.3333333333333333, 1.
      dense cross-check:         [1.6, 1.6527777777777781, 1.3333333333333333, 1.5277777777777777]
 ```
 
-`KluNativeSystem::factor_and_solve_values` is the entry point the Newton loop uses: it packs the new
-values into the cached CSC slots (via `groups` from step 0), refactors in place, and solves.
-`factor_and_solve` is the same path for a caller that still holds full triplets — it reads nothing
-but their value component. The port's `refactor_block_in_place`
-overwrites the existing value fields rather than rebuilding `Vec`s — profiling showed those
-per-column allocations were the dominant reason the Rust backend ran ~2× slower than the C one.
+The new values go into the cached CSC slots and the factors are overwritten in place.
 
 The risk of reusing pivots is real but bounded: if the new values make an old pivot choice unstable,
-the result degrades rather than being caught by a fresh pivot search. `factor_and_solve` guards
-against the extreme case by rejecting a non-finite solution, and returns `None` so the caller can
-report `SolveStatus::Singular`.
+the result degrades. A pivot that becomes zero, or a solution that is not finite, is caught, and the
+matrix is factored afresh with a new pivot search. If that fails too, the solve reports
+`SolveStatus::Singular`.
 
 ## The whole pipeline on a real Jacobian
 
@@ -449,40 +434,20 @@ k=2  udiag =  9.413792   L = []                                U = [(0, −1.462
   correction in per unit.
 - **Refactor**: iteration 2 rebuilds `J` with the updated voltages and reuses everything above.
 
-## What this port deliberately leaves out
+## What the port covers
 
-`crates/gridoxide-sparse/src/klu_native/` implements KLU for exactly the configuration gridoxide uses, and the omissions are
-documented rather than silent:
+The port implements KLU for the configuration gridoxide uses:
 
-- **Row scaling is ported but not wired in.** `scale.rs` implements both of KLU's variants and is
-  differentially tested against the C, but `factor`/`refactor` currently run as if scaling were
-  disabled. Scaling changes *which* candidate pivots partial pivoting compares — a stability
-  preconditioner, not a correctness requirement — and a per-unit power-flow Jacobian is not
-  pathologically scaled. The differential tests (unscaled Rust vs. scaled C, same matrices) agree to
-  1e-8.
+- **Rows are scaled**, as KLU does by default: each row is divided by its largest magnitude. This changes
+  *which* candidate pivots partial pivoting compares, never what the solution is. Power-flow Jacobians do
+  not need it. State estimation does: it weights each measurement by \\(1/\sigma^2\\), and unscaled its
+  steps can stall above the tolerance.
 - **Real `f64` only, single right-hand side, `int32`-range indices.** No complex arithmetic, no
   batched multi-RHS, no `DLONG`. Newton-Raphson needs one real solve per iteration.
 - **AMD only.** COLAMD, user-supplied orderings, and the user-callback ordering are all reachable in
-  real KLU but never selected by gridoxide, so `Options` has no `ordering` field to select them.
+  real KLU but never selected by gridoxide, so there is no choice of ordering.
 - **No `maxwork` limit** on the maximum transversal — it defaults to "no limit" upstream and is never
   overridden, so the port always runs the matching to completion.
 
-## Where to look in the code
-
-| File | Ports | Contents |
-|---|---|---|
-| `crates/gridoxide-sparse/src/klu_native/types.rs` | `klu_internal.h`, `klu_defaults.c` | `EMPTY`/`flip` sentinels, `Options` |
-| `crates/gridoxide-sparse/src/klu_native/btf/maxtrans.rs` | `btf_maxtrans.c` | step 1a, bipartite matching |
-| `crates/gridoxide-sparse/src/klu_native/btf/strongcomp.rs` | `btf_strongcomp.c` | step 1b, Tarjan SCC |
-| `crates/gridoxide-sparse/src/klu_native/btf/mod.rs` | `btf_order.c` | step 1, both halves combined |
-| `crates/gridoxide-sparse/src/klu_native/amd/` | `amd_order.c`, `amd_2.c` | step 2, approximate minimum degree |
-| `crates/gridoxide-sparse/src/klu_native/analyze.rs` | `klu_analyze.c` | steps 1–2 driver, produces `Symbolic` |
-| `crates/gridoxide-sparse/src/klu_native/kernel.rs` | `klu_kernel.c` | step 3, one block: DFS, pivot, prune |
-| `crates/gridoxide-sparse/src/klu_native/factor.rs` | `klu_factor.c` | step 3 driver, off-diagonal bookkeeping |
-| `crates/gridoxide-sparse/src/klu_native/scale.rs` | `klu_scale.c` | row scaling (not wired in) |
-| `crates/gridoxide-sparse/src/klu_native/refactor.rs` | `klu_refactor.c` | step 5 |
-| `crates/gridoxide-sparse/src/klu_native/solve.rs` | `klu_solve.c` | step 4 |
-| `crates/gridoxide-sparse/src/sparse_klu.rs` | — | the FFI backend, same algorithm via vendored C |
-
-`crates/gridoxide-sparse/src/klu_native/PROVENANCE.md` maps each file to its upstream source and license; the vendored C it
-was ported from lives in `crates/gridoxide-sparse/vendor/suitesparse/`.
+The port takes the same iterations as the original C on the benchmark grids, to the same voltages. See
+[Provenance and Licensing](../reference/provenance.md) for its licence.

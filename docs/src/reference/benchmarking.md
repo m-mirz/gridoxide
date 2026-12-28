@@ -35,10 +35,9 @@ The GPU batch power flow carries NVTX ranges (`batch.*`) for Nsight Systems: see
 
 ## The two benchmark shapes
 
-**Synthetic radial distribution grid** (§1–3). `crates/gridoxide/examples/bench_network.rs` and
-`scripts/bench/bench_gridoxide_native.py` time gridoxide against power-grid-model on generated MV/LV
-topology at controllable scale. Its `cold` mode measures N independent flat-start solves with no
-shared state; the optional `warm` mode measures repeated solves through a `PersistentSolver` — see
+**Synthetic radial distribution grid** (§1–3). gridoxide is timed against power-grid-model on generated MV/LV
+topology at controllable scale. `cold` measures N independent flat-start solves with no
+shared state; `warm` measures repeated solves through a `PersistentSolver` — see
 [Backends and Factorization Reuse](../solvers/backends.md).
 
 **Real power-system test cases** (§4). Twelve real IEEE/MATPOWER grids, 14 to 9,241 buses, comparing
