@@ -8,7 +8,7 @@
 //! `solver::newton_raphson_cached`: same unknown ordering, same
 //! `effective_injection − power_injections` mismatch, same convergence test on
 //! `max|mismatch|`. With `Δλ` pinned to zero it reduces to that loop term for
-//! term, and `tests/continuation_test.rs` asserts exactly that — it is the
+//! term, and `crates/gridoxide/tests/continuation_test.rs` asserts exactly that — it is the
 //! cheapest guard against the augmented form quietly disagreeing with the
 //! solver it is supposed to extend.
 

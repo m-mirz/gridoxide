@@ -1,0 +1,1934 @@
+//! PyO3 bindings, built into the private `gridoxide._gridoxide` compiled
+//! extension module and re-exported by `python/gridoxide/__init__.py` — this
+//! is a mixed Rust/Python maturin project (`pyproject.toml`'s
+//! `python-source = "python"` + `module-name = "gridoxide._gridoxide"`) so
+//! that `python/gridoxide/matpower.py` can ship alongside this compiled
+//! extension in the same installed package. Only built via `maturin`
+//! (`maturin develop -m crates/gridoxide/Cargo.toml --features python`), never via a plain `cargo
+//! build`/`cargo test` — see the `python` feature's doc comment in
+//! Cargo.toml for why.
+//!
+//! Mirrors `solver::PersistentSolver`'s "construct once per topology, call
+//! `.solve()` as many times as needed" pattern directly, since that's
+//! exactly the shape every other tool in `scripts/bench/` already exposes
+//! (PGM's `PowerGridModel.calculate_power_flow`, lightsim2grid's
+//! `GridModel.ac_pf`, pandapower's `pp.runpp`) — a Python caller times
+//! `solve()` itself with `time.perf_counter()`, the same methodology
+//! `bench_pgm.py`/`bench_lightsim2grid.py`/etc. already use, so
+//! `scripts/bench/bench_gridoxide_native.py` doesn't need any bespoke
+//! protocol on top of this.
+
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+
+use crate::network::build_ybus;
+use crate::pgm::PgmInput;
+use crate::powerflow::linear::DcApproximation;
+use crate::powerflow::solver::{JacobianBackend, SolveStatus};
+
+mod arrays;
+mod batch;
+mod dc_power_flow;
+mod estimation;
+#[cfg(feature = "gpu")]
+mod gpu;
+mod model;
+mod security;
+
+fn parse_backend(name: &str) -> PyResult<JacobianBackend> {
+    match name {
+        "scalar" => Ok(JacobianBackend::Scalar),
+        "block" => Ok(JacobianBackend::Block),
+        #[cfg(feature = "klu")]
+        "klu" => Ok(JacobianBackend::Klu),
+        #[cfg(not(feature = "klu"))]
+        "klu" => Err(PyValueError::new_err(
+            "the 'klu' backend needs the crate's `klu` Cargo feature enabled too \
+             (maturin develop -m crates/gridoxide/Cargo.toml --features python,klu)",
+        )),
+        "klu_native" => Ok(JacobianBackend::KluNative),
+        other => Err(PyValueError::new_err(format!(
+            "unknown backend '{other}', expected 'scalar', 'block', 'klu', or 'klu_native'"
+        ))),
+    }
+}
+
+/// `parameter` is the name the caller has for it, which the error names.
+fn parse_dc_approximation(name: &str, parameter: &str) -> PyResult<DcApproximation> {
+    match name {
+        "ignore_r" => Ok(DcApproximation::IgnoreR),
+        "ignore_g" => Ok(DcApproximation::IgnoreG),
+        other => Err(PyValueError::new_err(format!(
+            "unknown {parameter} '{other}', expected 'ignore_r' (b = 1/x) or \
+             'ignore_g' (b = x/(r²+x²))"
+        ))),
+    }
+}
+
+/// One machine running out of reactive capability, as
+/// [`continuation`] found it.
+#[pyclass]
+struct ContinuationEvent {
+    #[pyo3(get)]
+    bus: usize,
+    /// `"max"` or `"min"`.
+    #[pyo3(get)]
+    limit: String,
+    /// The λ at which it saturated — located, not rounded to a step.
+    ///
+    /// Trailing underscore because `lambda` is a Python keyword and
+    /// `event.lambda` will not parse. The rest of the binding spells λ out
+    /// (`lambdas`, `lambda_max`), which collides with nothing.
+    #[pyo3(name = "lambda_", get)]
+    lambda: f64,
+}
+
+/// The P-V curve and the loadability limit at the end of it.
+#[pyclass]
+struct ContinuationCurve {
+    /// λ at every point, in walk order. λ = 0 is the base case.
+    #[pyo3(get)]
+    lambdas: Vec<f64>,
+    /// Cumulative arclength — the parameter the walk advances in, and the one
+    /// that stays meaningful through the nose where λ does not.
+    #[pyo3(get)]
+    arclengths: Vec<f64>,
+    /// `voltage_mag[point][bus]`, per-unit.
+    #[pyo3(get)]
+    voltage_mag: Vec<Vec<f64>>,
+    /// `"upper"` or `"lower"` per point.
+    #[pyo3(get)]
+    branch: Vec<String>,
+    #[pyo3(get)]
+    events: Vec<Py<ContinuationEvent>>,
+    /// `None` when the walk stopped for some other reason — in which case the
+    /// last λ is a lower bound on the limit, not the limit.
+    #[pyo3(get)]
+    lambda_max: Option<f64>,
+    /// `"saddle_node"` or `"limit_induced"`. They are different answers: at a
+    /// limit-induced maximum the Jacobian is *not* singular, and the limit is
+    /// the point a machine saturated.
+    #[pyo3(get)]
+    critical_kind: Option<String>,
+    /// The bus whose voltage collapses.
+    #[pyo3(get)]
+    critical_bus: Option<usize>,
+    /// `(bus, share)` sorted by share of the collapse mode, largest first.
+    #[pyo3(get)]
+    weakest: Vec<(usize, f64)>,
+    /// Additional load carried at the limit, MW on `base_mva`.
+    #[pyo3(get)]
+    margin_mw: Option<f64>,
+    #[pyo3(get)]
+    margin_pu: Option<f64>,
+    #[pyo3(get)]
+    status: String,
+    #[pyo3(get)]
+    warnings: Vec<String>,
+}
+
+/// Traces the P-V curve of a PGM-format JSON network to the point of voltage
+/// collapse.
+///
+/// Answers the question an ordinary power flow cannot: *how much further can
+/// this be loaded?* At the collapse point the Jacobian is singular, so Newton
+/// simply fails — indistinguishable from a bad initial guess. Continuation
+/// reformulates the problem so that point is regular and walks through it.
+///
+/// **The answer is a property of the loading direction, not of the network
+/// alone.** By default every net consumer grows at constant power factor and
+/// the slack picks it up; `pickup` shares that pickup over the named buses
+/// instead, and `buses` restricts which loads grow.
+///
+/// `enforce_q_limits` is worth setting: reactive limits usually decide where
+/// the nose is, and the λ at which each machine saturates is located exactly
+/// rather than rounded to whichever step noticed it.
+///
+
+// --- RMS dynamics -----------------------------------------------------------
+//
+// Only present when the `dynamics` feature was built in.
+// `hasattr(gridoxide, "dynamics")` is the check a caller makes.
+
+/// A trajectory: one column per observable, one row per time point.
+///
+/// Returned as plain lists rather than as numpy arrays, so the extension keeps
+/// no numpy dependency; `numpy.asarray(result.values())` is one call away for
+/// anyone who wants one.
+#[cfg(feature = "dynamics")]
+#[pyclass]
+pub struct DynamicsResult {
+    #[pyo3(get)]
+    status: String,
+    #[pyo3(get)]
+    steps: usize,
+    #[pyo3(get)]
+    newton_iterations: usize,
+    #[pyo3(get)]
+    events_applied: usize,
+    /// Anything noticed that is not an error — a de-energized island, an event
+    /// naming something that does not exist.
+    #[pyo3(get)]
+    warnings: Vec<String>,
+    /// What each relay did: `(id, crossing time, firing time)`. The crossing
+    /// time is **located** inside the step, not rounded to its boundary.
+    #[pyo3(get)]
+    relay_actions: Vec<(String, f64, f64)>,
+    /// The first machine to fall out of step, `(id, time, angle)`, or `None` if they all stay
+    /// in. The angle is from the infinite bus of its island or, without one, from the centre of
+    /// inertia, in radians.
+    #[pyo3(get)]
+    loss_of_synchronism: Option<(String, f64, f64)>,
+    #[pyo3(get)]
+    time: Vec<f64>,
+    #[pyo3(get)]
+    names: Vec<String>,
+    rows: Vec<Vec<f64>>,
+}
+
+#[cfg(feature = "dynamics")]
+#[pymethods]
+impl DynamicsResult {
+    /// One observable's whole series, by name.
+    ///
+    /// The names are `"<machine>.<state>"` for a device state — `"G1.delta"`,
+    /// `"G1.omega"` — and `"bus<i>.vmag"` / `"bus<i>.vang"` for the network.
+    fn series(&self, name: &str) -> PyResult<Vec<f64>> {
+        let column = self
+            .names
+            .iter()
+            .position(|n| n == name)
+            .ok_or_else(|| PyValueError::new_err(format!("no observable named {name:?}")))?;
+        Ok(self.rows.iter().map(|r| r[column]).collect())
+    }
+
+    /// Every column, in `names` order — the whole trajectory as a list of rows.
+    fn values(&self) -> Vec<Vec<f64>> {
+        self.rows.clone()
+    }
+
+    /// Whether the run reached its end time.
+    fn completed(&self) -> bool {
+        self.status == "completed"
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "DynamicsResult(status={:?}, steps={}, points={}, observables={})",
+            self.status,
+            self.steps,
+            self.time.len(),
+            self.names.len()
+        )
+    }
+}
+
+#[cfg(feature = "dynamics")]
+fn dynamics_backend(name: Option<&str>) -> PyResult<crate::powerflow::solver::JacobianBackend> {
+    use crate::powerflow::solver::JacobianBackend;
+    match name {
+        None | Some("scalar") => Ok(JacobianBackend::Scalar),
+        Some("klu_native") => Ok(JacobianBackend::KluNative),
+        Some(other) => Err(PyValueError::new_err(format!(
+            "backend must be \"scalar\" or \"klu_native\", got {other:?}"
+        ))),
+    }
+}
+
+#[cfg(feature = "dynamics")]
+impl DynamicsResult {
+    fn new(
+        report: crate::dynamics::DynamicsReport,
+        system: &crate::dynamics::DynamicSystem,
+    ) -> Self {
+        use crate::dynamics::DynamicsStatus;
+        let status = match report.status {
+            DynamicsStatus::Completed => "completed".to_string(),
+            DynamicsStatus::NewtonFailed { time } => format!("newton_failed at {time}"),
+            DynamicsStatus::Singular { time } => format!("singular at {time}"),
+            DynamicsStatus::LostSynchronism { time } => format!("lost_synchronism at {time}"),
+            DynamicsStatus::Stopped { time } => format!("stopped at {time}"),
+        };
+        DynamicsResult {
+            status,
+            steps: report.steps,
+            newton_iterations: report.newton_iterations,
+            events_applied: report.events_applied,
+            warnings: report.warnings.iter().map(|w| w.to_string()).collect(),
+            relay_actions: report
+                .relay_actions
+                .iter()
+                .map(|a| (a.id.clone(), a.crossed_at, a.fired_at))
+                .collect(),
+            loss_of_synchronism: report
+                .loss_of_synchronism
+                .map(|l| (system.device_id(l.unit).to_string(), l.time, l.angle)),
+            time: report.trajectory.time,
+            names: report.trajectory.names,
+            rows: report.trajectory.rows,
+        }
+    }
+}
+
+/// Runs an RMS (phasor-domain) dynamic simulation over a gridoxide JSON
+/// document carrying a `dynamics` section.
+///
+/// ```python
+/// result = gridoxide.dynamics("case.json", stop=10.0, step=0.005)
+/// omega = result.series("G1.omega")
+/// ```
+///
+/// The document states the machines, their controls and the schedule of faults,
+/// trips and load steps; the base case is solved and every device initialized
+/// so that nothing moves until the first event does. `events` overrides the
+/// document's own schedule when given, which is what a caller sweeping clearing
+/// times wants.
+///
+/// `speed_voltages` overrides the document's own choice of machine
+/// formulation: `False` (the default) makes the classical `ω ≈ 1` assumption,
+/// `True` carries the rotor speed on the speed-voltage terms and writes the
+/// swing equation in torque, which is what Dynawo does. On Kundur's Example
+/// 13.2 the difference is 0.6% of terminal power at a 0.9% speed deviation.
+///
+/// The physics is gated in the Rust suite — against closed forms, against a
+/// finite-difference oracle, and against Dynawo's own published answer for
+/// Kundur's Example 13.2. This binding only has to reach it.
+#[cfg(feature = "dynamics")]
+#[pyfunction]
+#[pyo3(signature = (
+    path, stop = 10.0, step = 0.005, tol = 1e-9, max_newton = 20,
+    damping_steps = 2, backend = None, events = None, speed_voltages = None,
+    relays = None,
+))]
+#[allow(clippy::too_many_arguments)]
+fn dynamics(
+    py: Python<'_>,
+    path: &str,
+    stop: f64,
+    step: f64,
+    tol: f64,
+    max_newton: usize,
+    damping_steps: usize,
+    backend: Option<&str>,
+    events: Option<Vec<Bound<'_, pyo3::types::PyAny>>>,
+    speed_voltages: Option<bool>,
+    relays: Option<Vec<Bound<'_, pyo3::types::PyAny>>>,
+) -> PyResult<DynamicsResult> {
+    use crate::dynamics::{DynamicsOptions, json, run_dynamics};
+
+    let backend = dynamics_backend(backend)?;
+    let mut document = json::read(path).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    // The document states this; the argument overrides it, so one case can be
+    // asked both ways without editing the file.
+    if let Some(on) = speed_voltages {
+        document.dynamics.speed_voltages = on;
+    }
+    let (mut system, mut schedule, mut protection) = document
+        .build_with_relays()
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+
+    // An overriding schedule is given as dicts in the same shape the document
+    // uses, so there is one vocabulary for events and not two.
+    if let Some(given) = events {
+        let mut parsed = Vec::with_capacity(given.len());
+        for item in given {
+            let text: String = py
+                .import("json")?
+                .call_method1("dumps", (item,))?
+                .extract()?;
+            let spec: json::EventSpec = serde_json::from_str(&text)
+                .map_err(|e| PyValueError::new_err(format!("event: {e}")))?;
+            parsed.push(crate::dynamics::Event::from(spec));
+        }
+        schedule = parsed;
+    }
+    // Relays are given in the same shape the document uses, so there is one
+    // vocabulary for protection and not two.
+    if let Some(given) = relays {
+        let mut parsed = Vec::with_capacity(given.len());
+        for item in given {
+            let text: String = py
+                .import("json")?
+                .call_method1("dumps", (item,))?
+                .extract()?;
+            parsed.push(
+                serde_json::from_str(&text)
+                    .map_err(|e| PyValueError::new_err(format!("relay: {e}")))?,
+            );
+        }
+        protection = parsed;
+    }
+
+    let report = run_dynamics(
+        &mut system,
+        &DynamicsOptions {
+            end_time: stop,
+            step,
+            tol,
+            max_newton,
+            damping_steps,
+            events: schedule,
+            relays: protection,
+            backend,
+            ..Default::default()
+        },
+    );
+
+    Ok(DynamicsResult::new(report, &system))
+}
+
+/// One mode of the linearized system.
+#[cfg(feature = "dynamics")]
+#[pyclass]
+pub struct DynamicsMode {
+    /// Real part of the eigenvalue, in reciprocal seconds. Positive grows.
+    #[pyo3(get)]
+    sigma: f64,
+    /// Imaginary part, in radians per second.
+    #[pyo3(get)]
+    omega: f64,
+    /// Damping ratio. **Negative means growing.**
+    #[pyo3(get)]
+    damping: f64,
+    /// Oscillation frequency in Hz; zero for a non-oscillatory mode.
+    #[pyo3(get)]
+    frequency: f64,
+    /// `1/e` decay time in seconds; `inf` for an undamped mode.
+    #[pyo3(get)]
+    time_constant: f64,
+    /// `(state name, factor)`, largest first, normalized to sum to one.
+    #[pyo3(get)]
+    participation: Vec<(String, f64)>,
+    /// The mode shape at the rotor angles: `(state name, magnitude, phase in
+    /// degrees)`, scaled so the largest is `1∠0`.
+    ///
+    /// Participation says whose a mode is; the shape says how they move. Two
+    /// rotors near opposite phase are swinging *against* each other, which is
+    /// what separates an inter-area mode from a local one. Empty for a
+    /// non-oscillatory mode, where a relative phase means nothing.
+    #[pyo3(get)]
+    shape: Vec<(String, f64, f64)>,
+    /// How far this eigenvalue may be from the true one, in reciprocal seconds.
+    ///
+    /// Zero from the dense method, which does not iterate. From the sparse one
+    /// it is measured rather than estimated, and it is what says whether an
+    /// answer is an answer.
+    #[pyo3(get)]
+    residual: f64,
+}
+
+#[cfg(feature = "dynamics")]
+#[pymethods]
+impl DynamicsMode {
+    fn __repr__(&self) -> String {
+        format!(
+            "DynamicsMode({:+.5}{:+.5}j, damping={:.4}, f={:.4} Hz)",
+            self.sigma, self.omega, self.damping, self.frequency
+        )
+    }
+}
+
+/// How one mode moves when one parameter does.
+#[cfg(feature = "dynamics")]
+#[pyclass]
+pub struct ModeSensitivity {
+    /// The device, indexed as the units were declared.
+    #[pyo3(get)]
+    device: usize,
+    /// The device's own name.
+    #[pyo3(get)]
+    unit: String,
+    /// The parameter — `"h"` or `"d"`.
+    #[pyo3(get)]
+    name: String,
+    /// Its current value, so a relative sensitivity is one multiplication away.
+    #[pyo3(get)]
+    value: f64,
+    /// `d(Re λ)/dp`, per unit of the parameter.
+    #[pyo3(get)]
+    d_sigma: f64,
+    /// `d(Im λ)/dp`, radians per second per unit of the parameter.
+    #[pyo3(get)]
+    d_omega: f64,
+    /// `dζ/dp` — usually the one that matters, since damping is what a study is
+    /// choosing between.
+    #[pyo3(get)]
+    d_damping: f64,
+    /// `df/dp`, hertz per unit of the parameter.
+    #[pyo3(get)]
+    d_frequency: f64,
+}
+
+#[cfg(feature = "dynamics")]
+#[pymethods]
+impl ModeSensitivity {
+    fn __repr__(&self) -> String {
+        format!(
+            "ModeSensitivity({}.{} = {:.4}, dzeta/dp={:+.3e})",
+            self.unit, self.name, self.value, self.d_damping
+        )
+    }
+}
+
+/// What a small-signal analysis reports, and how it was reached.
+#[cfg(feature = "dynamics")]
+#[pyclass]
+pub struct SmallSignalResult {
+    /// The modes, least damped first.
+    #[pyo3(get)]
+    modes: Vec<Py<DynamicsMode>>,
+    /// `"dense"` or `"sparse"` — see [`shift`](Self::shift).
+    #[pyo3(get)]
+    method: String,
+    /// The shift the sparse method was aimed at, as `(re, im)`; `None` for the
+    /// dense method, which needs no aim because it computes everything.
+    #[pyo3(get)]
+    shift: Option<(f64, f64)>,
+    /// Whether every mode met its tolerance. Always true of the dense method.
+    #[pyo3(get)]
+    converged: bool,
+    /// Whether `modes` is every mode the system has, or only those near the
+    /// shift.
+    ///
+    /// The distinction a caller must not lose: "no unstable modes" drawn from a
+    /// partial list is not a statement about the system.
+    #[pyo3(get)]
+    complete: bool,
+    /// How the **least-damped** mode moves with each tunable parameter, ranked
+    /// by how much damping a 1% change buys.
+    ///
+    /// Empty unless `sensitivities=True` was asked for. The critical mode only,
+    /// because that is the question — a table of every mode against every
+    /// parameter is one nobody reads, and on a large case it is thousands of
+    /// rows.
+    #[pyo3(get)]
+    sensitivities: Vec<Py<ModeSensitivity>>,
+}
+
+#[cfg(feature = "dynamics")]
+#[pymethods]
+impl SmallSignalResult {
+    fn __repr__(&self) -> String {
+        match self.shift {
+            None => format!(
+                "SmallSignalResult({} modes, dense, complete)",
+                self.modes.len()
+            ),
+            Some((re, im)) => format!(
+                "SmallSignalResult({} modes, sparse near {re:+.4}{im:+.4}j, partial)",
+                self.modes.len()
+            ),
+        }
+    }
+
+    fn __len__(&self) -> usize {
+        self.modes.len()
+    }
+
+    /// Indexing and iteration, so this reads as the list of modes it replaced.
+    ///
+    /// The result used to *be* a list. Making it an object was needed to carry
+    /// which method answered — the difference between "every mode" and "the
+    /// ones near a shift" changes what a caller may conclude — and keeping the
+    /// sequence protocol means no caller has to care.
+    fn __getitem__(&self, py: Python<'_>, index: isize) -> PyResult<Py<DynamicsMode>> {
+        let len = self.modes.len() as isize;
+        let index = if index < 0 { index + len } else { index };
+        if index < 0 || index >= len {
+            return Err(pyo3::exceptions::PyIndexError::new_err(
+                "mode index out of range",
+            ));
+        }
+        Ok(self.modes[index as usize].clone_ref(py))
+    }
+}
+
+/// Linearizes a case about its equilibrium and returns its modes.
+///
+/// ```python
+/// modes = gridoxide.small_signal("case.json")
+/// worst = modes[0]                      # least damped first
+/// print(worst.frequency, worst.damping, worst.participation[:3])
+/// ```
+///
+/// This answers a question no single run can — what oscillations the system
+/// has at all, and which machines take part in each — and it is the only
+/// reliable way to find a *negatively* damped mode, since a time-domain run
+/// finds one only if the disturbance happened to excite it.
+///
+/// Refuses a case that is not at an equilibrium: a linearization about a point
+/// the system is not sitting at describes nothing in particular, and its
+/// eigenvalues would look entirely plausible.
+///
+/// # Asking about one band
+///
+/// Below two thousand states this computes *every* mode. Past that — and
+/// whenever `freq` or `near` is given — it switches to a sparse method that
+/// computes only the `count` modes nearest a point in the complex plane:
+///
+/// ```python
+/// # the inter-area modes, on a case too large to decompose whole
+/// result = gridoxide.small_signal("big.json", freq=0.5, count=10)
+/// assert result.complete is False        # these are not all the modes
+/// print(result.method, result.shift, result.converged)
+/// ```
+///
+/// `result.complete` is the flag that matters. A partial list supports no
+/// statement about the system as a whole, and reading "nothing unstable" off
+/// one is a mistake the object is shaped to prevent.
+#[cfg(feature = "dynamics")]
+#[pyfunction]
+#[pyo3(signature = (
+    path,
+    speed_voltages = None,
+    freq = None,
+    damping = None,
+    near = None,
+    count = None,
+    tol = None,
+    sensitivities = false,
+))]
+#[allow(clippy::too_many_arguments)]
+fn small_signal(
+    py: Python<'_>,
+    path: &str,
+    speed_voltages: Option<bool>,
+    freq: Option<f64>,
+    damping: Option<f64>,
+    near: Option<(f64, f64)>,
+    count: Option<usize>,
+    tol: Option<f64>,
+    sensitivities: bool,
+) -> PyResult<SmallSignalResult> {
+    use crate::dynamics::{json, smallsignal};
+    use smallsignal::{Method, SmallSignalOptions};
+
+    let mut document = json::read(path).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    if let Some(on) = speed_voltages {
+        document.dynamics.speed_voltages = on;
+    }
+    let (mut system, _) = document
+        .build()
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+
+    if near.is_some() && freq.is_some() {
+        return Err(PyValueError::new_err(
+            "near names the shift outright; do not also give freq",
+        ));
+    }
+    if near.is_none() && freq.is_none() && damping.is_some() {
+        return Err(PyValueError::new_err(
+            "damping only says how far off the axis to aim; give freq to say where",
+        ));
+    }
+
+    let aimed = match (near, freq) {
+        (Some((re, im)), _) => Some(num_complex::Complex::new(re, im)),
+        (None, Some(hz)) => {
+            if hz <= 0.0 {
+                return Err(PyValueError::new_err("freq must be positive"));
+            }
+            Some(SmallSignalOptions::near_frequency(hz, damping.unwrap_or(0.05)).shift)
+        }
+        (None, None) => None,
+    };
+
+    let result = match aimed {
+        Some(shift) => {
+            let mut opts = SmallSignalOptions {
+                shift,
+                ..SmallSignalOptions::default()
+            };
+            if let Some(count) = count {
+                opts.count = count;
+            }
+            if let Some(tol) = tol {
+                opts.tol = tol;
+            }
+            smallsignal::analyze_near(&system, &opts)
+        }
+        None => smallsignal::analyze(&system),
+    }
+    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+
+    let sensitivities = if sensitivities {
+        mode_sensitivities(py, &mut system, &result)?
+    } else {
+        Vec::new()
+    };
+
+    let modes = result
+        .modes
+        .iter()
+        .map(|mode| {
+            Py::new(
+                py,
+                DynamicsMode {
+                    sigma: mode.eigenvalue.re,
+                    omega: mode.eigenvalue.im,
+                    damping: mode.damping,
+                    frequency: mode.frequency,
+                    time_constant: mode.time_constant,
+                    participation: result.participants(mode),
+                    shape: result.shape(mode),
+                    residual: mode.residual,
+                },
+            )
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+
+    let (method, shift, complete) = match result.method {
+        Method::Dense => ("dense".to_string(), None, true),
+        Method::Sparse { shift, .. } => ("sparse".to_string(), Some((shift.re, shift.im)), false),
+    };
+
+    Ok(SmallSignalResult {
+        modes,
+        method,
+        shift,
+        converged: result.converged,
+        complete,
+        sensitivities,
+    })
+}
+
+/// The critical mode's sensitivity to every tunable parameter, ranked.
+#[cfg(feature = "dynamics")]
+fn mode_sensitivities(
+    py: Python<'_>,
+    system: &mut crate::dynamics::DynamicSystem,
+    result: &crate::dynamics::smallsignal::SmallSignal,
+) -> PyResult<Vec<Py<ModeSensitivity>>> {
+    use crate::dynamics::smallsignal;
+
+    let Some(mode) = result.critical().cloned() else {
+        return Ok(Vec::new());
+    };
+    let parameters = smallsignal::tunable_parameters(system);
+    if parameters.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut computed = smallsignal::sensitivities(system, &mode, &parameters)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    computed.sort_by(|a, b| {
+        let (x, y) = (a.d_damping * a.value, b.d_damping * b.value);
+        y.abs()
+            .partial_cmp(&x.abs())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    // Device names come from the states they own: every state of one device
+    // shares its prefix, so no second list is needed to say whose a parameter
+    // is.
+    let mut units: Vec<&str> = Vec::new();
+    for name in &result.state_names {
+        let unit = name.split('.').next().unwrap_or(name);
+        if !units.contains(&unit) {
+            units.push(unit);
+        }
+    }
+
+    computed
+        .into_iter()
+        .map(|s| {
+            Py::new(
+                py,
+                ModeSensitivity {
+                    device: s.parameter.device,
+                    unit: units
+                        .get(s.parameter.device)
+                        .map(|u| (*u).to_string())
+                        .unwrap_or_default(),
+                    name: s.parameter.name,
+                    value: s.value,
+                    d_sigma: s.d_eigenvalue.re,
+                    d_omega: s.d_eigenvalue.im,
+                    d_damping: s.d_damping,
+                    d_frequency: s.d_frequency,
+                },
+            )
+        })
+        .collect()
+}
+
+/// The physics is gated in `tests/continuation_test.rs` (against a closed-form
+/// two-bus nose) and `tests/continuation_events_test.rs` (against a brute-force
+/// bisection); this binding only has to reach it.
+#[pyfunction]
+#[pyo3(signature = (
+    path, enforce_q_limits = false, target_lambda = None, lower_branch = false,
+    step = 0.1, max_steps = 200, parametrization = None,
+    buses = None, pickup = None, base_mva = 100.0, s_base_va = None, freq_hz = 50.0,
+))]
+#[allow(clippy::too_many_arguments)]
+fn continuation(
+    py: Python<'_>,
+    path: &str,
+    enforce_q_limits: bool,
+    target_lambda: Option<f64>,
+    lower_branch: bool,
+    step: f64,
+    max_steps: usize,
+    parametrization: Option<&str>,
+    buses: Option<Vec<usize>>,
+    pickup: Option<Vec<usize>>,
+    base_mva: f64,
+    s_base_va: Option<f64>,
+    freq_hz: f64,
+) -> PyResult<ContinuationCurve> {
+    use crate::analysis::continuation::augmented::Parametrization;
+    use crate::analysis::continuation::{
+        ContinuationOptions, ContinuationStatus, CriticalPointKind, CurveBranch, LoadingDirection,
+        QLimitKind, StopCriterion, run_continuation,
+    };
+    use crate::pgm::pgm_to_buses_and_branches;
+    use crate::powerflow::PowerFlowOptions;
+
+    // `None` takes the library default rather than naming it here: the choice
+    // is a performance cliff (pseudo-arclength's bordering row is dense, and
+    // costs ~90x a sparse one at a few thousand buses), so the binding must not
+    // be able to drift away from it.
+    let parametrization = match parametrization {
+        None => Parametrization::default(),
+        Some("local") => Parametrization::Local,
+        Some("natural") => Parametrization::Natural,
+        Some("arclength") => Parametrization::PseudoArcLength,
+        Some(other) => {
+            return Err(PyValueError::new_err(format!(
+                "parametrization must be \"local\", \"natural\" or \"arclength\", got {other:?}"
+            )));
+        }
+    };
+    if target_lambda.is_some() && lower_branch {
+        return Err(PyValueError::new_err(
+            "target_lambda and lower_branch ask for different walks",
+        ));
+    }
+
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| PyRuntimeError::new_err(format!("reading {path}: {e}")))?;
+    let input: PgmInput = serde_json::from_str(&raw)
+        .map_err(|e| PyValueError::new_err(format!("parsing {path}: {e}")))?;
+    let (net_buses, lines, transformers) =
+        pgm_to_buses_and_branches(input, s_base_va.unwrap_or(base_mva * 1e6), freq_hz);
+    let n = net_buses.len();
+
+    let check = |list: &[usize], what: &str| -> PyResult<()> {
+        match list.iter().find(|i| **i >= n) {
+            Some(i) => Err(PyValueError::new_err(format!(
+                "{what}: bus {i} is out of range for a {n}-bus network"
+            ))),
+            None => Ok(()),
+        }
+    };
+
+    let direction = match &buses {
+        Some(list) => {
+            check(list, "buses")?;
+            LoadingDirection::scale_buses(&net_buses, list)
+        }
+        None => LoadingDirection::scale_loads(&net_buses),
+    };
+    let direction = match &pickup {
+        None => direction,
+        Some(list) => {
+            check(list, "pickup")?;
+            let mut weights = vec![0.0; n];
+            for &i in list {
+                weights[i] = 1.0;
+            }
+            LoadingDirection::scale_loads_with_pickup(&net_buses, &weights)
+        }
+    };
+
+    let curve = run_continuation(
+        net_buses,
+        &lines,
+        &transformers,
+        &[],
+        ContinuationOptions {
+            direction,
+            parametrization,
+            stop: StopCriterion {
+                target_lambda,
+                trace_lower_branch: lower_branch,
+            },
+            step,
+            max_steps,
+            power_flow: PowerFlowOptions {
+                enforce_q_limits,
+                ..Default::default()
+            },
+            base_mva,
+            ..Default::default()
+        },
+    );
+
+    if let ContinuationStatus::Rejected(why) = &curve.status {
+        return Err(PyValueError::new_err(format!(
+            "continuation was not attempted: {why:?}"
+        )));
+    }
+    if let ContinuationStatus::BaseCaseFailed(status) = &curve.status {
+        return Err(PyRuntimeError::new_err(format!(
+            "the base case did not converge ({status:?}), so there is no curve to trace from"
+        )));
+    }
+
+    let events = curve
+        .q_limit_events()
+        .into_iter()
+        .map(|(bus, limit, lambda)| {
+            Py::new(
+                py,
+                ContinuationEvent {
+                    bus,
+                    limit: match limit {
+                        QLimitKind::Max => "max".to_string(),
+                        QLimitKind::Min => "min".to_string(),
+                    },
+                    lambda,
+                },
+            )
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+
+    let critical = curve.critical.as_ref();
+    Ok(ContinuationCurve {
+        lambdas: curve.lambdas(),
+        arclengths: curve.points.iter().map(|p| p.arclength).collect(),
+        voltage_mag: curve.points.iter().map(|p| p.voltage_mag.clone()).collect(),
+        branch: curve
+            .points
+            .iter()
+            .map(|p| match p.branch {
+                CurveBranch::Upper => "upper".to_string(),
+                CurveBranch::Lower => "lower".to_string(),
+            })
+            .collect(),
+        events,
+        lambda_max: critical.map(|c| c.lambda_max),
+        critical_kind: critical.map(|c| match c.kind {
+            CriticalPointKind::SaddleNode => "saddle_node".to_string(),
+            CriticalPointKind::LimitInduced { .. } => "limit_induced".to_string(),
+        }),
+        critical_bus: critical.and_then(|c| c.critical_bus()),
+        weakest: critical
+            .map(|c| c.weakest.iter().map(|w| (w.bus, w.participation)).collect())
+            .unwrap_or_default(),
+        margin_mw: critical.map(|c| c.margin_mw),
+        margin_pu: critical.map(|c| c.margin_pu),
+        status: format!("{:?}", curve.status),
+        warnings: curve.warnings.iter().map(|w| format!("{w:?}")).collect(),
+    })
+}
+
+/// How the network responds to one variable — the forward direction.
+#[pyclass]
+struct SensitivityColumn {
+    /// dP/dp for every branch, in flat branch order (lines, then transformers).
+    #[pyo3(get)]
+    d_branch_active: Vec<f64>,
+    /// dQ/dp for every branch.
+    #[pyo3(get)]
+    d_branch_reactive: Vec<f64>,
+    /// d|V|/dp for every bus, per unit.
+    #[pyo3(get)]
+    d_voltage_magnitude: Vec<f64>,
+    /// dθ/dp for every bus, radians.
+    #[pyo3(get)]
+    d_voltage_angle: Vec<f64>,
+}
+
+/// What moves one quantity — the adjoint direction.
+#[pyclass]
+struct SensitivityRow {
+    /// df/dP for every bus.
+    #[pyo3(get)]
+    d_active_injection: Vec<f64>,
+    /// df/dQ for every bus.
+    #[pyo3(get)]
+    d_reactive_injection: Vec<f64>,
+    /// df/dk for every branch — zero for a line.
+    #[pyo3(get)]
+    d_transformer_ratio: Vec<f64>,
+    /// df/dα for every branch, per radian — zero for a line.
+    #[pyo3(get)]
+    d_phase_shift: Vec<f64>,
+}
+
+/// A converged AC operating point, factorized once and ready to differentiate.
+///
+/// Construct it from a PGM-format file, then ask as many questions as you like:
+/// every accessor is a triangular solve against the one factorization taken at
+/// construction, never a refactorization. That is why this is a class where
+/// `short_circuit` is a plain function — here there is genuinely something
+/// worth holding on to between calls.
+///
+/// ```python
+/// s = gridoxide.AcSensitivityModel("network.json")
+/// col = s.column(active_injection=2)      # bus 2 ramps — what responds?
+/// row = s.row(branch=8)                   # branch 8 is loaded — what moves it?
+/// ```
+#[pyclass(unsendable)]
+struct AcSensitivityModel {
+    inner: crate::analysis::ac_sensitivity::AcSensitivity,
+    n_buses: usize,
+    n_branches: usize,
+}
+
+fn parse_terminal(name: &str) -> PyResult<crate::network::branch_flow::Terminal> {
+    match name {
+        "from" => Ok(crate::network::branch_flow::Terminal::From),
+        "to" => Ok(crate::network::branch_flow::Terminal::To),
+        other => Err(PyValueError::new_err(format!(
+            "terminal must be \"from\" or \"to\", got {other:?}"
+        ))),
+    }
+}
+
+#[pymethods]
+impl AcSensitivityModel {
+    /// Solves the AC power flow in `path` and factorizes its Jacobian.
+    ///
+    /// Raises if the power flow does not converge: a derivative taken at a
+    /// non-converged point is meaningless rather than merely imprecise, and
+    /// silently returning one would be the worst of both.
+    #[new]
+    #[pyo3(signature = (path, s_base_va = 1e6, freq_hz = 50.0, tol = 1e-8, max_iter = 50))]
+    fn new(path: &str, s_base_va: f64, freq_hz: f64, tol: f64, max_iter: usize) -> PyResult<Self> {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| PyRuntimeError::new_err(format!("reading {path}: {e}")))?;
+        let input: PgmInput = serde_json::from_str(&raw)
+            .map_err(|e| PyValueError::new_err(format!("parsing {path}: {e}")))?;
+        let (buses, lines, transformers) =
+            crate::pgm::pgm_to_buses_and_branches(input, s_base_va, freq_hz);
+
+        let opts = crate::powerflow::PowerFlowOptions {
+            tol,
+            max_iter,
+            ..Default::default()
+        };
+        let report = crate::powerflow::run_power_flow(
+            buses,
+            crate::powerflow::NetworkView {
+                lines: &lines,
+                transformers: &transformers,
+                ..Default::default()
+            },
+            opts,
+        );
+        if report.stats.status != SolveStatus::Converged {
+            return Err(PyRuntimeError::new_err(format!(
+                "the power flow did not converge ({:?}); there is no operating point to \
+                 differentiate",
+                report.stats.status
+            )));
+        }
+
+        let ybus = build_ybus(report.buses.len(), &lines, &transformers).finish();
+        let n_buses = report.buses.len();
+        let n_branches = lines.len() + transformers.len();
+        let inner = crate::analysis::ac_sensitivity::AcSensitivity::new(
+            &report.buses,
+            &ybus,
+            &lines,
+            &transformers,
+        )
+        .ok_or_else(|| PyRuntimeError::new_err("the Jacobian is singular at the solved point"))?;
+        Ok(Self {
+            inner,
+            n_buses,
+            n_branches,
+        })
+    }
+
+    #[getter]
+    fn n_buses(&self) -> usize {
+        self.n_buses
+    }
+
+    /// Branch count, in the flat order every returned vector uses: lines first,
+    /// then transformers.
+    #[getter]
+    fn n_branches(&self) -> usize {
+        self.n_branches
+    }
+
+    /// The forward direction: pick exactly one variable, get the whole
+    /// network's response.
+    ///
+    /// Exactly one of the four keyword arguments must be given. `active_injection`
+    /// and `reactive_injection` take a bus index; `transformer_ratio` and
+    /// `phase_shift` take a branch index.
+    #[pyo3(signature = (*, active_injection = None, reactive_injection = None,
+                           transformer_ratio = None, phase_shift = None,
+                           terminal = "from"))]
+    fn column(
+        &self,
+        active_injection: Option<usize>,
+        reactive_injection: Option<usize>,
+        transformer_ratio: Option<usize>,
+        phase_shift: Option<usize>,
+        terminal: &str,
+    ) -> PyResult<SensitivityColumn> {
+        use crate::analysis::ac_sensitivity::Variable;
+        let chosen: Vec<Variable> = [
+            active_injection.map(Variable::ActiveInjection),
+            reactive_injection.map(Variable::ReactiveInjection),
+            transformer_ratio.map(Variable::TransformerRatio),
+            phase_shift.map(Variable::PhaseShift),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let [variable] = chosen[..] else {
+            return Err(PyValueError::new_err(
+                "pass exactly one of active_injection, reactive_injection, \
+                 transformer_ratio or phase_shift",
+            ));
+        };
+
+        let terminal = parse_terminal(terminal)?;
+        let flows = self
+            .inner
+            .branch_response(variable, terminal)
+            .ok_or_else(|| PyValueError::new_err("index out of range, or a singular solve"))?;
+        let state = self
+            .inner
+            .state_response(variable)
+            .ok_or_else(|| PyValueError::new_err("index out of range, or a singular solve"))?;
+
+        Ok(SensitivityColumn {
+            d_branch_active: flows.iter().map(|(p, _)| *p).collect(),
+            d_branch_reactive: flows.iter().map(|(_, q)| *q).collect(),
+            d_voltage_magnitude: state.d_vmag,
+            d_voltage_angle: state.d_theta,
+        })
+    }
+
+    /// The adjoint direction: pick one quantity, get everything that moves it.
+    ///
+    /// Either a `branch` (with `quantity` "active" or "reactive") or a `bus`
+    /// (with `quantity` "magnitude" or "angle").
+    #[pyo3(signature = (*, branch = None, bus = None, quantity = "active", terminal = "from"))]
+    fn row(
+        &self,
+        branch: Option<usize>,
+        bus: Option<usize>,
+        quantity: &str,
+        terminal: &str,
+    ) -> PyResult<SensitivityRow> {
+        use crate::analysis::ac_sensitivity::Function;
+        let function = match (branch, bus) {
+            (Some(branch), None) => {
+                let terminal = parse_terminal(terminal)?;
+                match quantity {
+                    "active" => Function::BranchActivePower { branch, terminal },
+                    "reactive" => Function::BranchReactivePower { branch, terminal },
+                    other => {
+                        return Err(PyValueError::new_err(format!(
+                            "for a branch, quantity must be \"active\" or \"reactive\", got {other:?}"
+                        )));
+                    }
+                }
+            }
+            (None, Some(bus)) => match quantity {
+                "magnitude" | "active" => Function::VoltageMagnitude(bus),
+                "angle" => Function::VoltageAngle(bus),
+                other => {
+                    return Err(PyValueError::new_err(format!(
+                        "for a bus, quantity must be \"magnitude\" or \"angle\", got {other:?}"
+                    )));
+                }
+            },
+            _ => return Err(PyValueError::new_err("pass exactly one of branch or bus")),
+        };
+
+        let row = self
+            .inner
+            .function_row(function)
+            .ok_or_else(|| PyValueError::new_err("index out of range, or a singular solve"))?;
+        Ok(SensitivityRow {
+            d_active_injection: row.d_active,
+            d_reactive_injection: row.d_reactive,
+            d_transformer_ratio: row.d_ratio,
+            d_phase_shift: row.d_phase,
+        })
+    }
+}
+
+/// A branch at its limit, and what relieving it is worth.
+#[cfg(feature = "opf")]
+#[pyclass]
+struct DcOpfBinding {
+    /// Flat branch index — lines first, then transformers.
+    #[pyo3(get)]
+    branch: usize,
+    /// Flow, MW. Signed, so it says which of the two limits is active.
+    #[pyo3(get)]
+    flow: f64,
+    /// The rating it reached, MW.
+    #[pyo3(get)]
+    rate: f64,
+    /// Shadow price, $/MWh — what one more MW of capacity here would save.
+    #[pyo3(get)]
+    price: f64,
+}
+
+/// The result of an AC optimal power flow.
+#[cfg(feature = "opf")]
+#[pyclass]
+struct AcOpfResult {
+    /// Total cost, $/h. **A local optimum** — AC-OPF is nonconvex, so no
+    /// solver certifies more, and this is what published AC objectives mean.
+    #[pyo3(get)]
+    objective: f64,
+    /// Active dispatch per generator, MW, in the OPF document's order.
+    #[pyo3(get)]
+    p_gen: Vec<f64>,
+    /// Reactive dispatch per generator, MVAr.
+    #[pyo3(get)]
+    q_gen: Vec<f64>,
+    /// The `index` each dispatch entry belongs to.
+    #[pyo3(get)]
+    generator_index: Vec<usize>,
+    /// Bus voltage magnitudes, per-unit.
+    #[pyo3(get)]
+    magnitudes: Vec<f64>,
+    /// Bus voltage angles, radians.
+    #[pyo3(get)]
+    angles: Vec<f64>,
+    /// `(P, Q)` entering each branch at its from-terminal, MW and MVAr.
+    #[pyo3(get)]
+    flows: Vec<(f64, f64)>,
+    /// Active-power locational marginal price per bus, $/MWh.
+    #[pyo3(get)]
+    lmp_p: Vec<f64>,
+    /// Reactive-power price per bus, $/MVArh.
+    #[pyo3(get)]
+    lmp_q: Vec<f64>,
+    #[pyo3(get)]
+    iterations: usize,
+    /// Largest constraint violation, per-unit. **Read this with the
+    /// objective**: on a nonconvex problem a lower cost at an infeasible point
+    /// is not a better answer.
+    #[pyo3(get)]
+    violation: f64,
+}
+
+/// The result of a DC optimal power flow.
+#[cfg(feature = "opf")]
+#[pyclass]
+struct DcOpfResult {
+    /// Total cost, $/h.
+    #[pyo3(get)]
+    objective: f64,
+    /// Dispatch per generator, MW, in the OPF document's generator order.
+    #[pyo3(get)]
+    dispatch: Vec<f64>,
+    /// The `index` each dispatch entry belongs to, so results can be matched
+    /// back to the source case's generator table.
+    #[pyo3(get)]
+    generator_index: Vec<usize>,
+    /// Bus voltage angles, radians.
+    #[pyo3(get)]
+    angles: Vec<f64>,
+    /// Flow per branch, MW.
+    #[pyo3(get)]
+    flows: Vec<f64>,
+    /// **Locational marginal price** per bus, $/MWh — the cost of serving one
+    /// more MW there. Uniform when nothing is congested; the spread between
+    /// buses *is* the congestion.
+    #[pyo3(get)]
+    lmp: Vec<f64>,
+    /// Load shed, MW, per load in the OPF document. All zero on a case whose
+    /// demand can be served.
+    #[pyo3(get)]
+    shed: Vec<f64>,
+    #[pyo3(get)]
+    binding: Vec<Py<DcOpfBinding>>,
+}
+
+/// Runs a DC optimal power flow: least-cost dispatch subject to generator
+/// limits and branch ratings.
+///
+/// A plain function rather than a class, unlike `AcSensitivityModel` — each
+/// solve builds its own program, so there is nothing worth keeping between
+/// calls.
+///
+/// Costs and limits come from the companion OPF document, which defaults to
+/// `<path>` with its extension replaced by `.opf.json` — the pair
+/// `gridoxide-matpower` writes.
+///
+/// Raises if no optimal dispatch exists. With `allow_shedding` left on that is
+/// rare, since shedding keeps an over-committed case solvable and reports
+/// *where* demand could not be served; turning it off makes such a case
+/// infeasible instead, which is sometimes the answer wanted.
+///
+/// `solver` is `"ipm"` (default) — the built-in interior-point method, which
+/// needs nothing installed — or `"highs"`, the reference backend, available
+/// only when the extension was built with the `opf-highs` feature. The two are
+/// cross-checked against each other in `tests/opf_cross_test.rs`, so this
+/// picks a dependency rather than an answer.
+///
+/// `dc_approximation` is `"ignore_g"` (default here, `b = x/(r²+x²)`) or
+/// `"ignore_r"` (`b = 1/x`). Note the default is the opposite of
+/// `Model.compile`'s, and deliberately so: each matches what
+/// its own domain's reference implementations compute. `"ignore_g"` is what
+/// PowerModels builds its DC model from, and what pglib-opf's published
+/// objectives were produced with, while `b = 1/x` is what MATPOWER's
+/// `makeBdc` and pandapower use for power flow. The difference is not
+/// cosmetic — `1/x` overstates susceptance on resistive branches, which on
+/// `case30_ieee` lands on a congested branch and moves the objective 0.4%.
+#[cfg(feature = "opf")]
+#[pyfunction]
+#[pyo3(signature = (path, data_path = None, shed_price = 10_000.0,
+                    allow_shedding = true, dc_approximation = "ignore_g",
+                    solver = "ipm", freq_hz = 50.0))]
+fn dc_opf(
+    py: Python<'_>,
+    path: &str,
+    data_path: Option<&str>,
+    shed_price: f64,
+    allow_shedding: bool,
+    dc_approximation: &str,
+    solver: &str,
+    freq_hz: f64,
+) -> PyResult<DcOpfResult> {
+    use crate::opf::dc::{DcOpf, DcOpfOptions};
+    use crate::opf::ipm::IpmSolver;
+    use crate::opf::model::OpfData;
+    use crate::opf::{OptStatus, Solver};
+
+    let data_path = match data_path {
+        Some(p) => std::path::PathBuf::from(p),
+        None => std::path::PathBuf::from(path).with_extension("opf.json"),
+    };
+
+    let network_text = std::fs::read_to_string(path)
+        .map_err(|e| PyRuntimeError::new_err(format!("reading {path}: {e}")))?;
+    let data_text = std::fs::read_to_string(&data_path).map_err(|e| {
+        PyRuntimeError::new_err(format!(
+            "reading {}: {e} — pass data_path if the companion OPF document is elsewhere",
+            data_path.display()
+        ))
+    })?;
+
+    let input: PgmInput = serde_json::from_str(&network_text)
+        .map_err(|e| PyValueError::new_err(format!("parsing {path}: {e}")))?;
+    let data = OpfData::from_json(&data_text)
+        .map_err(|e| PyValueError::new_err(format!("parsing {}: {e}", data_path.display())))?;
+
+    let options = DcOpfOptions {
+        shed_price,
+        allow_shedding,
+    };
+    let approximation = parse_dc_approximation(dc_approximation, "dc_approximation")?;
+    let refused = |e: String| PyValueError::new_err(e);
+    let model =
+        crate::pgm::opf::to_model(&input, &data, freq_hz).map_err(|e| refused(e.to_string()))?;
+    let problem = crate::opf::from_model::dc_problem(&model, approximation)
+        .map_err(|e| refused(e.to_string()))?;
+
+    let opf =
+        DcOpf::build(problem.network, options).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let solution = match solver {
+        "ipm" => {
+            let mut s = IpmSolver::new();
+            s.solve(opf.problem())
+                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
+        }
+        "highs" => {
+            #[cfg(feature = "opf-highs")]
+            {
+                let mut s = crate::opf::highs::HighsSolver::new()
+                    .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+                s.solve(opf.problem())
+                    .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
+            }
+            #[cfg(not(feature = "opf-highs"))]
+            {
+                return Err(PyValueError::new_err(
+                    "solver='highs' needs the extension built with the opf-highs \
+                     feature, which links a local HiGHS install",
+                ));
+            }
+        }
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown solver '{other}', expected 'ipm' or 'highs'"
+            )));
+        }
+    };
+    let result = opf.interpret(&solution);
+
+    if result.status != OptStatus::Optimal {
+        return Err(PyRuntimeError::new_err(format!(
+            "no optimal dispatch ({:?}); an infeasible case usually means demand cannot be \
+             served within the limits",
+            result.status
+        )));
+    }
+
+    // Lists by the documents' order, as `ac_opf`'s.
+    let read = problem.back.read_dc(&model, &result);
+    let flows: Vec<f64> = (read.lines.iter().chain(read.transformers.iter()))
+        .map(|(_, &p)| p)
+        .collect();
+    let binding = (result.binding.iter().zip(&read.binding))
+        .map(|(b, of)| {
+            let transformer = || {
+                let at = model.transformers.position(&of.id);
+                model.lines.len() + at.expect("a line or a transformer")
+            };
+            let branch = model.lines.position(&of.id).unwrap_or_else(transformer);
+            let (flow, rate, price) = (b.flow, b.rate, b.price);
+            Py::new(
+                py,
+                DcOpfBinding {
+                    branch,
+                    flow,
+                    rate,
+                    price,
+                },
+            )
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let by_node = |table: &crate::model::Table<f64>| -> Vec<f64> {
+        (model.nodes.ids().iter())
+            .map(|id| table.get(id).copied().unwrap_or(0.0))
+            .collect()
+    };
+
+    Ok(DcOpfResult {
+        objective: result.objective,
+        dispatch: read.generators.iter().map(|(_, &p)| p).collect(),
+        generator_index: (data.generator.iter())
+            .filter(|g| read.generators.contains(&format!("generator {}", g.index)))
+            .map(|g| g.index)
+            .collect(),
+        angles: (by_node(&read.angles).iter())
+            .map(|a| a.to_radians())
+            .collect(),
+        flows,
+        lmp: by_node(&read.prices),
+        shed: read.shed.iter().map(|(_, &p)| p).collect(),
+        binding,
+    })
+}
+
+/// Solves an AC optimal power flow.
+///
+/// The full problem `dc_opf` linearizes: real voltage magnitudes, reactive
+/// power and losses, optimizing generator active *and* reactive output
+/// together.
+///
+/// **Nonconvex**, so the answer is a local optimum satisfying the first-order
+/// conditions rather than a proven global one. That is the state of the art
+/// and what every published AC-OPF objective means — but it makes
+/// `result.violation` part of the answer rather than diagnostics: a lower cost
+/// at an infeasible point is not better.
+///
+/// Costs, limits and per-bus voltage bounds come from the companion OPF
+/// document, defaulting to `<path>` with its extension replaced by
+/// `.opf.json`.
+#[cfg(feature = "opf")]
+#[pyfunction]
+#[pyo3(signature = (path, data_path = None, enforce_limits = true,
+                    max_iterations = 3000, tolerance = 1e-8, freq_hz = 50.0))]
+fn ac_opf(
+    py: Python<'_>,
+    path: &str,
+    data_path: Option<&str>,
+    enforce_limits: bool,
+    max_iterations: usize,
+    tolerance: f64,
+    freq_hz: f64,
+) -> PyResult<AcOpfResult> {
+    use crate::opf::ac::AcOpfOptions;
+    use crate::opf::model::OpfData;
+
+    let data_path = match data_path {
+        Some(p) => std::path::PathBuf::from(p),
+        None => std::path::PathBuf::from(path).with_extension("opf.json"),
+    };
+    let network_text = std::fs::read_to_string(path)
+        .map_err(|e| PyRuntimeError::new_err(format!("reading {path}: {e}")))?;
+    let data_text = std::fs::read_to_string(&data_path).map_err(|e| {
+        PyRuntimeError::new_err(format!(
+            "reading {}: {e} — pass data_path if the companion OPF document is elsewhere",
+            data_path.display()
+        ))
+    })?;
+    let input: PgmInput = serde_json::from_str(&network_text)
+        .map_err(|e| PyValueError::new_err(format!("parsing {path}: {e}")))?;
+    let data = OpfData::from_json(&data_text)
+        .map_err(|e| PyValueError::new_err(format!("parsing {}: {e}", data_path.display())))?;
+
+    let mut options = AcOpfOptions {
+        enforce_limits,
+        ..AcOpfOptions::default()
+    };
+    options.nlp.max_iterations = max_iterations;
+    options.nlp.tolerance = tolerance;
+
+    // Released for the duration of the solve: an AC-OPF on a large network is
+    // seconds of pure computation touching no Python object, so holding the
+    // interpreter lock through it would serialize callers for no reason.
+    // (`detach` is pyo3 0.29's name for what was `allow_threads`.)
+    let (model, result) = py
+        .detach(|| {
+            let model = crate::pgm::opf::to_model(&input, &data, freq_hz)?;
+            let result = crate::opf::from_model::solve(&model, options)?;
+            Ok((model, result))
+        })
+        .map_err(|e: crate::opf::from_model::ModelOpfError| PyValueError::new_err(e.to_string()))?;
+
+    if result.status != crate::opf::OptStatus::Optimal {
+        return Err(PyRuntimeError::new_err(format!(
+            "no optimal dispatch ({:?}), largest constraint violation {:.3e} pu",
+            result.status, result.violation
+        )));
+    }
+
+    // Lists by the documents' order: a node that is left out, as nothing supplies it, has zeros.
+    let voltage = |id: &String| result.voltages.get(id);
+    let price = |id: &String| result.prices.get(id);
+    let nodes = model.nodes.ids();
+    let from = |(_, ends): (&str, &[crate::model::Flow<f64>; 2])| (ends[0].p, ends[0].q);
+    Ok(AcOpfResult {
+        objective: result.cost,
+        p_gen: result.generators.iter().map(|(_, s)| s.p).collect(),
+        q_gen: result.generators.iter().map(|(_, s)| s.q).collect(),
+        // Not the document's list: one at a node that is left out has no output.
+        generator_index: (data.generator.iter())
+            .filter(|g| {
+                result
+                    .generators
+                    .get(&format!("generator {}", g.index))
+                    .is_some()
+            })
+            .map(|g| g.index)
+            .collect(),
+        magnitudes: (nodes.iter())
+            .map(|id| voltage(id).map_or(0.0, |v| v.pu))
+            .collect(),
+        angles: (nodes.iter())
+            .map(|id| voltage(id).map_or(0.0, |v| v.angle.to_radians()))
+            .collect(),
+        flows: (result.lines.iter().map(from))
+            .chain(result.transformers.iter().map(from))
+            .collect(),
+        lmp_p: nodes
+            .iter()
+            .map(|id| price(id).map_or(0.0, |s| s.p))
+            .collect(),
+        lmp_q: nodes
+            .iter()
+            .map(|id| price(id).map_or(0.0, |s| s.q))
+            .collect(),
+        iterations: result.iterations,
+        violation: result.violation,
+    })
+}
+
+/// Which nonlinear solver an [`OptimalPowerFlowModel`] runs.
+#[cfg(feature = "opf")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AcOpfSolver {
+    Nlp,
+    #[cfg(feature = "opf-ipopt")]
+    Ipopt,
+}
+
+/// An AC optimal power flow on a MATPOWER case, built once and solved on
+/// demand.
+///
+/// The persistent counterpart of `ac_opf`, for a caller that times or repeats
+/// the solve apart from reading the case. Built by `from_matpower`.
+#[cfg(feature = "opf")]
+#[pyclass]
+struct OptimalPowerFlowModel {
+    opf: crate::opf::ac::AcOpf,
+    solver: AcOpfSolver,
+    tol: f64,
+    max_iter: usize,
+    bus_numbers: Vec<u64>,
+    reference_angle: f64,
+    notes: Vec<model::PyNote>,
+    result: Option<crate::opf::ac::AcOpfResult>,
+}
+
+#[cfg(feature = "opf")]
+impl OptimalPowerFlowModel {
+    fn solved(&self) -> PyResult<&crate::opf::ac::AcOpfResult> {
+        self.result
+            .as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("no solution yet: call solve() first"))
+    }
+}
+
+#[cfg(feature = "opf")]
+#[pymethods]
+impl OptimalPowerFlowModel {
+    /// Reads a MATPOWER `.m` case with its `mpc.gencost` and builds the
+    /// AC-OPF `runopf` solves on it: polynomial (up to quadratic) or
+    /// piecewise-linear cost, bus voltage limits, generator P and Q limits,
+    /// `RATE_A` as an apparent-power limit at both branch ends (0 unlimited)
+    /// and the `ANGMIN`/`ANGMAX` angle-difference limits. Isolated buses and
+    /// out-of-service branches and generators are left out.
+    ///
+    /// `solver` is `"nlp"` (gridoxide's own interior point, the default),
+    /// `"nlp-gpu"`, the same interior point with its model, its vectors and
+    /// its KKT system on an NVIDIA GPU, by cuDSS (the extension built with
+    /// the `gpu` feature),
+    /// or `"ipopt"`, which needs the extension built with the `opf-ipopt`
+    /// feature. `tol` and `max_iter` go to the solver as its own tolerance
+    /// and iteration limit; IPOPT's `tol` is its scaled KKT error.
+    ///
+    /// `deterministic` (`"nlp-gpu"` only) keeps cuDSS in its deterministic
+    /// mode, so a solve takes the same path every time. `False` halves its
+    /// solves' time (as MadNLP's cuDSS runs by default), for benchmarks; the
+    /// iteration count may then vary from run to run.
+    ///
+    /// Every solve starts from the point `solve(init=...)` names.
+    #[staticmethod]
+    #[pyo3(signature = (path, solver="nlp", tol=1e-8, max_iter=3000, deterministic=true))]
+    fn from_matpower(
+        path: &str,
+        solver: &str,
+        tol: f64,
+        max_iter: usize,
+        deterministic: bool,
+    ) -> PyResult<Self> {
+        use crate::matpower::MatpowerError;
+        let gpu = solver == "nlp-gpu";
+        if !deterministic && !gpu {
+            return Err(PyValueError::new_err(
+                "deterministic=False applies to solver='nlp-gpu' only",
+            ));
+        }
+        let solver = match solver {
+            "nlp" => AcOpfSolver::Nlp,
+            #[cfg(feature = "gpu")]
+            "nlp-gpu" => AcOpfSolver::Nlp,
+            #[cfg(not(feature = "gpu"))]
+            "nlp-gpu" => {
+                return Err(PyValueError::new_err(
+                    "solver='nlp-gpu' needs the extension built with the gpu feature",
+                ));
+            }
+            #[cfg(feature = "opf-ipopt")]
+            "ipopt" => AcOpfSolver::Ipopt,
+            #[cfg(not(feature = "opf-ipopt"))]
+            "ipopt" => {
+                return Err(PyValueError::new_err(
+                    "solver='ipopt' needs the extension built with the opf-ipopt feature",
+                ));
+            }
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown solver {other:?}, expected 'nlp', 'nlp-gpu' or 'ipopt'"
+                )));
+            }
+        };
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| PyRuntimeError::new_err(format!("reading {path}: {e}")))?;
+        let model = crate::matpower::parse(&text)
+            .and_then(|case| crate::matpower::to_model(&case))
+            .map_err(|e| match e {
+                MatpowerError::Io(e) => PyRuntimeError::new_err(format!("reading {path}: {e}")),
+                e => PyValueError::new_err(format!("{path}: {e}")),
+            })?;
+        let mut options = crate::opf::ac::AcOpfOptions::default();
+        options.nlp.tolerance = tol;
+        options.nlp.max_iterations = max_iter;
+        #[cfg(feature = "gpu")]
+        if gpu {
+            options.nlp.kkt_solver = if deterministic {
+                crate::gpu::cudss_ldlt_solver
+            } else {
+                crate::gpu::cudss_ldlt_solver_fast
+            };
+            options.nlp.interior_point = crate::opf::nlp::InteriorPoint::Device { deterministic };
+        }
+        let _ = gpu;
+        // The notes say why costs were not read.
+        let case = crate::opf::from_model::problem(&model, &options).map_err(|e| {
+            let notes: String = model.notes.iter().map(|note| format!("; {note}")).collect();
+            PyValueError::new_err(format!("{path}: {e}{notes}"))
+        })?;
+        #[allow(unused_mut)]
+        let mut opf = crate::opf::ac::AcOpf::build(case.network, options)
+            .map_err(|e| PyValueError::new_err(format!("{path}: {e}")))?;
+        #[cfg(feature = "gpu")]
+        if gpu {
+            opf.evaluate_on_device()
+                .map_err(|e| PyRuntimeError::new_err(format!("the GPU model: {e}")))?;
+        }
+        Ok(Self {
+            opf,
+            solver,
+            tol,
+            max_iter,
+            bus_numbers: (case.back.nodes.iter())
+                .map(|id| crate::matpower::bus_of_id(id).expect("the reader's own id"))
+                .collect(),
+            reference_angle: case.back.reference_angle.to_radians(),
+            notes: model::notes(&[model.notes, case.back.notes].concat()),
+            result: None,
+        })
+    }
+
+    /// Solves, starting every bus at 1 p.u. (clamped into its limits) and
+    /// zero angle and every generator's Q at the middle of its range, and
+    /// its P as `init` says:
+    ///
+    /// - `"proportional"` (default): the load plus 5%, spread over the
+    ///   generators in proportion to their ranges. On PGLib's cases the
+    ///   midpoints fall about 23% short of load, and `solver="nlp"` needs
+    ///   this start to converge on some of them.
+    /// - `"flat"`: at the middle of its range, MATPOWER's and PowerModels'
+    ///   flat start.
+    ///
+    /// Raises `RuntimeError` unless the solver reports a local optimum.
+    #[pyo3(signature = (init="proportional"))]
+    fn solve(&mut self, py: Python<'_>, init: &str) -> PyResult<()> {
+        use crate::opf::ac::AcOpfStart;
+        self.opf.set_start(match init {
+            "proportional" => AcOpfStart::Proportional,
+            "flat" => AcOpfStart::Flat,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown init {other:?}, expected 'proportional' or 'flat'"
+                )));
+            }
+        });
+        self.result = None;
+        let (opf, solver, tol, max_iter) = (&self.opf, self.solver, self.tol, self.max_iter);
+        let result = py.detach(|| match solver {
+            AcOpfSolver::Nlp => opf.solve(),
+            #[cfg(feature = "opf-ipopt")]
+            AcOpfSolver::Ipopt => {
+                let options = crate::opf::ipopt::IpoptOptions {
+                    tolerance: tol,
+                    max_iterations: max_iter.min(i32::MAX as usize) as i32,
+                    ..Default::default()
+                };
+                crate::opf::ipopt::solve(opf, &options).map(|s| opf.interpret(&s))
+            }
+        });
+        let _ = (tol, max_iter);
+        let result = result.map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        if result.status != crate::opf::OptStatus::Optimal {
+            return Err(PyRuntimeError::new_err(format!(
+                "no optimal dispatch ({:?}) after {} iterations, largest constraint \
+                 violation {:.3e} pu",
+                result.status, result.iterations, result.violation
+            )));
+        }
+        self.result = Some(result);
+        Ok(())
+    }
+
+    /// Total cost, $/h, of the last solve: a local optimum.
+    #[getter]
+    fn objective(&self) -> PyResult<f64> {
+        Ok(self.solved()?.objective)
+    }
+
+    /// Iterations of the last solve.
+    #[getter]
+    fn iterations(&self) -> PyResult<usize> {
+        Ok(self.solved()?.iterations)
+    }
+
+    /// Largest constraint violation of the last solve, per unit.
+    #[getter]
+    fn violation(&self) -> PyResult<f64> {
+        Ok(self.solved()?.violation)
+    }
+
+    /// What the conversion decided on the case's behalf.
+    #[getter]
+    fn notes(&self) -> Vec<model::PyNote> {
+        self.notes.clone()
+    }
+
+    /// `(bus number, bus index)` for every bus in the OPF, in index order.
+    /// Isolated buses are not in it.
+    fn nodes(&self) -> Vec<(u64, usize)> {
+        self.bus_numbers.iter().copied().zip(0..).collect()
+    }
+
+    /// Bus voltage magnitudes, per unit, by bus index.
+    fn voltage_mag(&self) -> PyResult<Vec<f64>> {
+        Ok(self.solved()?.magnitudes.clone())
+    }
+
+    /// Bus voltage angles, radians, by bus index, with the reference bus at
+    /// the case's `VA`.
+    fn voltage_ang(&self) -> PyResult<Vec<f64>> {
+        let offset = self.reference_angle;
+        Ok(self.solved()?.angles.iter().map(|a| a + offset).collect())
+    }
+
+    /// `(gen row, P MW, Q MVAr)` for every online generator, the row 0-based
+    /// in `mpc.gen`.
+    fn dispatch(&self) -> PyResult<Vec<(usize, f64, f64)>> {
+        let result = self.solved()?;
+        Ok(result
+            .generator_index
+            .iter()
+            .zip(&result.p_gen)
+            .zip(&result.q_gen)
+            .map(|((&row, &p), &q)| (row, p, q))
+            .collect())
+    }
+}
+
+/// A read-only float64 array handed to Python without a copy: it owns the
+/// Rust vector and exposes it through the buffer protocol, so
+/// `numpy.frombuffer(buffer)` (or `memoryview(buffer)`) reads it in place.
+/// What `ModelDcPowerFlow.contingencies` and the GPU sessions return: a DC N-1 of
+/// case9241pegase is 2.9 GB, which copying into `bytes` (zeroed, then filled)
+/// took longer than computing.
+#[pyclass(frozen, module = "gridoxide")]
+struct Float64Buffer {
+    data: Vec<f64>,
+    /// The buffer's one dimension and stride, which `Py_buffer` points at.
+    shape: [isize; 1],
+    strides: [isize; 1],
+}
+
+impl Float64Buffer {
+    fn new(data: Vec<f64>) -> Self {
+        let shape = [data.len() as isize];
+        Self {
+            data,
+            shape,
+            strides: [8],
+        }
+    }
+}
+
+#[pymethods]
+impl Float64Buffer {
+    fn __len__(&self) -> usize {
+        self.data.len()
+    }
+
+    /// # Safety
+    ///
+    /// Called by CPython with a valid `view`; the pointers it fills in point
+    /// into this object, which the view keeps alive (`view.obj`), and the
+    /// object is frozen, so they stay valid.
+    unsafe fn __getbuffer__(
+        slf: Bound<'_, Self>,
+        view: *mut pyo3::ffi::Py_buffer,
+        flags: std::os::raw::c_int,
+    ) -> PyResult<()> {
+        use pyo3::exceptions::PyBufferError;
+        use pyo3::ffi;
+        if view.is_null() {
+            return Err(PyBufferError::new_err("null view"));
+        }
+        if flags & ffi::PyBUF_WRITABLE == ffi::PyBUF_WRITABLE {
+            return Err(PyBufferError::new_err("the buffer is read-only"));
+        }
+        let this = slf.get();
+        let (buf, len) = (this.data.as_ptr(), this.data.len());
+        let (shape, strides) = (this.shape.as_ptr(), this.strides.as_ptr());
+        // SAFETY: `view` is valid (checked non-null, from CPython); every
+        // pointer stored points into `this`, kept alive by `obj`.
+        unsafe {
+            (*view).buf = buf as *mut std::os::raw::c_void;
+            (*view).len = (len * 8) as isize;
+            (*view).readonly = 1;
+            (*view).itemsize = 8;
+            (*view).format = if flags & ffi::PyBUF_FORMAT == ffi::PyBUF_FORMAT {
+                c"d".as_ptr() as *mut std::os::raw::c_char
+            } else {
+                std::ptr::null_mut()
+            };
+            (*view).ndim = 1;
+            (*view).shape = if flags & ffi::PyBUF_ND == ffi::PyBUF_ND {
+                shape as *mut isize
+            } else {
+                std::ptr::null_mut()
+            };
+            (*view).strides = if flags & ffi::PyBUF_STRIDES == ffi::PyBUF_STRIDES {
+                strides as *mut isize
+            } else {
+                std::ptr::null_mut()
+            };
+            (*view).suboffsets = std::ptr::null_mut();
+            (*view).internal = std::ptr::null_mut();
+            (*view).obj = slf.into_any().into_ptr();
+        }
+        Ok(())
+    }
+
+    unsafe fn __releasebuffer__(&self, _view: *mut pyo3::ffi::Py_buffer) {}
+}
+
+#[pymodule]
+fn _gridoxide(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<model::PyModel>()?;
+    m.add_class::<model::PyTable>()?;
+    m.add_class::<model::PyNote>()?;
+    m.add_class::<model::PyElement>()?;
+    m.add_class::<model::PyPowerFlow>()?;
+    m.add_class::<model::PyShortCircuit>()?;
+    m.add_class::<model::PyFault>()?;
+    m.add_class::<model::PyQvCurve>()?;
+    m.add_class::<dc_power_flow::PyDcPowerFlow>()?;
+    m.add_class::<batch::PyPowerFlows>()?;
+    m.add_class::<arrays::PyArrays>()?;
+    m.add_class::<security::PySecurityAnalysis>()?;
+    m.add_class::<estimation::PyStateEstimation>()?;
+    m.add_class::<estimation::PyResidual>()?;
+    m.add_class::<estimation::PyObservability>()?;
+    #[cfg(feature = "opf")]
+    m.add_class::<model::PyOptimalPowerFlow>()?;
+    #[cfg(feature = "cgmes")]
+    {
+        m.add_function(wrap_pyfunction!(security::read_contingencies, m)?)?;
+    }
+    m.add_class::<Float64Buffer>()?;
+    #[cfg(feature = "gpu")]
+    m.add_class::<gpu::GpuBatchSolver>()?;
+    #[cfg(feature = "gpu")]
+    m.add_class::<gpu::GpuDcSolver>()?;
+    m.add_class::<ContinuationCurve>()?;
+    m.add_class::<ContinuationEvent>()?;
+    m.add_function(wrap_pyfunction!(continuation, m)?)?;
+    m.add_class::<AcSensitivityModel>()?;
+    m.add_class::<SensitivityColumn>()?;
+    m.add_class::<SensitivityRow>()?;
+
+    // Only present when the optimization layer was built in — see the `opf`
+    // feature. `hasattr(gridoxide, "dc_opf")` is the check a caller makes.
+    // Only present when the RMS dynamics layer was built in — see the
+    // `dynamics` feature. `hasattr(gridoxide, "dynamics")` is the check.
+    #[cfg(feature = "dynamics")]
+    {
+        m.add_class::<DynamicsResult>()?;
+        m.add_class::<DynamicsMode>()?;
+        m.add_class::<SmallSignalResult>()?;
+        m.add_class::<ModeSensitivity>()?;
+        m.add_function(wrap_pyfunction!(dynamics, m)?)?;
+        m.add_function(wrap_pyfunction!(small_signal, m)?)?;
+    }
+    #[cfg(feature = "opf")]
+    {
+        m.add_class::<DcOpfResult>()?;
+        m.add_class::<DcOpfBinding>()?;
+        m.add_class::<AcOpfResult>()?;
+        m.add_class::<OptimalPowerFlowModel>()?;
+        m.add_function(wrap_pyfunction!(dc_opf, m)?)?;
+        m.add_function(wrap_pyfunction!(ac_opf, m)?)?;
+    }
+    Ok(())
+}

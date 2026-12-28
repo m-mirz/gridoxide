@@ -16,11 +16,11 @@ fn run(args: &[&str]) -> Output {
 
 fn run_switches(extra: &[&str]) -> Option<Output> {
     let dir = Path::new(crate::REPO)
-        .join("tests/data/CGMES-Test-Configurations/v3.0/MiniGrid/MiniGrid-Merged");
+        .join("testdata/CGMES-Test-Configurations/v3.0/MiniGrid/MiniGrid-Merged");
     if !dir.exists() {
         eprintln!(
             "skipping: {} not found — run `git submodule update --init \
-             tests/data/CGMES-Test-Configurations`",
+             testdata/CGMES-Test-Configurations`",
             dir.display()
         );
         return None;

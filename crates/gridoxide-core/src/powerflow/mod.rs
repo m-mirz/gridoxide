@@ -62,7 +62,7 @@ pub enum PowerFlowInit {
     ///
     /// It is not the weaker one. Measured on the
     /// committed PGM fixtures
-    /// (`tests/power_flow_methods_test.rs::both_warm_starts_rescue_a_case_flat_start_cannot_solve`):
+    /// (`crates/gridoxide/tests/power_flow_methods_test.rs::both_warm_starts_rescue_a_case_flat_start_cannot_solve`):
     /// on `distribution-case`, where a flat start does *not* converge inside
     /// 20 iterations, DC init converges in 5 against `LinearImpedance`'s 4.
     /// Both rescue the case; neither dominates.

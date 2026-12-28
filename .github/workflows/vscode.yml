@@ -44,7 +44,7 @@ jobs:
       # The smoke test lists case14 from benchmark-grids.
       - name: Fetch benchmark-grids
         if: runner.os == 'Linux'
-        run: git submodule update --init --depth 1 tests/data/benchmark-grids
+        run: git submodule update --init --depth 1 testdata/benchmark-grids
 
       - uses: dtolnay/rust-toolchain@stable
         with:

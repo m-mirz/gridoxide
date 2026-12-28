@@ -102,7 +102,7 @@ model with a delta winding on both sides of a node. gridoxide follows power-grid
 tiny artificial susceptance to ground a winding that has no zero-sequence path of its own, purely
 so the matrix stays non-singular. It is a numerical device, not physics, and its exact value is
 arbitrary — a point that matters when comparing against reference data, as
-`tests/data/pgm/short_circuit/README.md` records in detail.
+`testdata/pgm/short_circuit/README.md` records in detail.
 
 ## Islands
 

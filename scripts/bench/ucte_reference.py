@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the pypowsybl reference solutions for `tests/ucte_test.rs`.
+"""Regenerate the pypowsybl reference solutions for `crates/gridoxide/tests/ucte_test.rs`.
 
 The UCTE importer's real gate is not "does it parse" — every column could be
 off by one and the file would still load. It is "does the imported network
@@ -10,8 +10,8 @@ Usage (from the repo root, with a venv that has pypowsybl):
 
     .venv-pypowsybl/bin/python scripts/bench/ucte_reference.py
 
-It rewrites `tests/data/ucte/<case>.pypowsybl.json` for every `.uct` fixture
-listed in `tests/data/openrao-fixtures.txt`. Re-run it when a fixture is added, and commit the result: the Rust
+It rewrites `testdata/ucte/<case>.pypowsybl.json` for every `.uct` fixture
+listed in `testdata/openrao-fixtures.txt`. Re-run it when a fixture is added, and commit the result: the Rust
 test reads the JSON, so the suite itself needs neither Python nor pypowsybl.
 
 Two settings matter and both are deliberate:
@@ -36,15 +36,15 @@ import pypowsybl as pp
 import pypowsybl.loadflow as lf
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-FIXTURES = ROOT / "tests" / "data" / "ucte"
-OPENRAO = ROOT / "tests" / "data" / "benchmark-grids" / "powsybl-open-rao"
+FIXTURES = ROOT / "testdata" / "ucte"
+OPENRAO = ROOT / "testdata" / "benchmark-grids" / "powsybl-open-rao"
 
 
 def listed(extension):
-    """The `.{extension}` files in tests/data/openrao-fixtures.txt, as paths
+    """The `.{extension}` files in testdata/openrao-fixtures.txt, as paths
     into the benchmark-grids submodule, sorted by name."""
     found = []
-    for line in (ROOT / "tests" / "data" / "openrao-fixtures.txt").read_text().splitlines():
+    for line in (ROOT / "testdata" / "openrao-fixtures.txt").read_text().splitlines():
         if not line.strip() or line.startswith("#"):
             continue
         name, relative = line.split()[:2]
@@ -54,7 +54,7 @@ def listed(extension):
 
 
 def gridoxide_slack(path):
-    """Mirror of `largest_generation` in `src/ucte.rs`.
+    """Mirror of `largest_generation` in `crates/gridoxide/src/ucte.rs`.
 
     The node with the largest generation, preferring one that regulates
     voltage, ties broken on the node code so the choice is reproducible.
@@ -140,7 +140,7 @@ def reference(path):
 def main():
     cases = listed("uct")
     if not cases:
-        sys.exit("no .uct fixtures listed in tests/data/openrao-fixtures.txt")
+        sys.exit("no .uct fixtures listed in testdata/openrao-fixtures.txt")
     for name, case in cases:
         try:
             document = reference(case)

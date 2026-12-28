@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Runs gridoxide's CGMES import + solve directly via its native Python
-bindings (`gridoxide.Model.load`, `src/python.rs`) and times
+bindings (`gridoxide.Model.load`, `crates/gridoxide/src/python.rs`) and times
 repeated solves with the `KluNative` backend, as `bench_gridoxide_native.py`
 times them (`Model.power_flows([{}])`, a batch of one) — the CGMES
 counterpart to `bench_gridoxide_native.py`'s own PGM-JSON benchmark, and the
@@ -10,14 +10,14 @@ Usage: python3 bench_gridoxide_cgmes.py <fixture_name> <profile.xml>...
 
 Build the bindings first (needs both `python` and `cgmes` features):
 
-    maturin develop --release --features python,cgmes
+    maturin develop -m crates/gridoxide/Cargo.toml --release --features python,cgmes
 
 Also reports each solved node's deviation from the fixture's own published
 `SvVoltage` (parsed directly from the SV profile via `cgmes_sv.py`) — not a
 tool-vs-tool comparison, an independent accuracy check against the
 fixture's own reference solution, exactly like `assert_matches_sv`/
 `assert_matches_sv_percentile` already do on the Rust test side
-(`tests/cgmes_common/mod.rs`), node by node: a TopologicalNode's mRID is a
+(`crates/gridoxide/tests/cgmes_common/mod.rs`), node by node: a TopologicalNode's mRID is a
 node of the model.
 """
 import sys

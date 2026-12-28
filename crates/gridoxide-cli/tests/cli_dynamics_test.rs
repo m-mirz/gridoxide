@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 fn document() -> PathBuf {
-    PathBuf::from(crate::REPO).join("tests/data/dynamics/smib.json")
+    PathBuf::from(crate::REPO).join("testdata/dynamics/smib.json")
 }
 
 fn run(args: &[&str]) -> Output {

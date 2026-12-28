@@ -4,7 +4,7 @@ target/
 .venv/
 .git/
 probes/cudss_ubatch/work/
-tests/data/
+testdata/
 docs/book/
 editors/
 scripts/bench/.case-cache/

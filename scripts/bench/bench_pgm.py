@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs power-grid-model's Python bindings on a PGM-format JSON network and
 times `calculate_power_flow`, for direct comparison against gridoxide's own
-`examples/bench_network.rs` on the exact same input file.
+`crates/gridoxide/examples/bench_network.rs` on the exact same input file.
 
 Usage: python3 bench_pgm.py <input.json>
 

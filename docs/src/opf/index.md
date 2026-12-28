@@ -196,7 +196,7 @@ take, and for the same reason. It needs the `opf-highs` feature and a local HiGH
 (`libhighs-dev` on Debian/Ubuntu), so it is not exercised by CI. Nothing depends on it; it is
 selected with `--highs` or `solver="highs"`.
 
-`build.rs` does **not** use pkg-config, even though
+`crates/gridoxide/build.rs` does **not** use pkg-config, even though
 HiGHS ships a `.pc` file. Ubuntu's is broken — every path in it carries a doubled `/usr`
 prefix. Discovery uses standard paths with a `HIGHS_ROOT` override instead.
 
@@ -205,7 +205,7 @@ prefix. Discovery uses standard paths with a `HIGHS_ROOT` override instead.
 Because **two independent solvers are a validation gate**. On a convex problem the optimal
 objective is unique, so a disagreement between them is a bug in one — not a modelling
 convention, not a different local optimum, not a tolerance question. Across the pglib fixtures
-they agree to 1.1e-11 relative; `tests/opf_cross_test.rs` also runs 300 randomly generated
+they agree to 1.1e-11 relative; `crates/gridoxide/tests/opf_cross_test.rs` also runs 300 randomly generated
 convex QPs through both.
 
 The random problems cover what the fixtures do not. One such property is the **step length**: different
@@ -240,7 +240,7 @@ diagnosable at all.
 
 **3. Published objectives.** Against pglib-opf's own DC baseline, all five cases now agree to
 better than 0.03% — about as close as figures published to five significant digits can resolve.
-The measured per-case gaps are pinned in `tests/opf_dc_test.rs` so a regression shows up as a
+The measured per-case gaps are pinned in `crates/gridoxide/tests/opf_dc_test.rs` so a regression shows up as a
 *change* rather than requiring someone to re-derive what "close enough" means.
 
 Note what is deliberately absent: no reference solutions generated from an installed
@@ -646,7 +646,7 @@ every downstream `as i32` a truncation the caller did not know it was making.
 
 No cutting planes, no presolve, no heuristics beyond the dive. For a few dozen discrete taps and
 activation indicators that is enough; a large or hard MILP should still go to HiGHS, and the two are
-cross-checked against each other on 60 randomised instances in `tests/opf_milp_test.rs`.
+cross-checked against each other on 60 randomised instances in `crates/gridoxide/tests/opf_milp_test.rs`.
 
 Two further rules, both enforced by `validate`:
 

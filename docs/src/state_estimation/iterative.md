@@ -85,7 +85,7 @@ does, at iteration 3. That is why the factor has to be able to *recover*: see
 
 ## Measured cost
 
-`examples/bench_se.rs` runs both methods over the MATPOWER benchmark grids, with measurements
+`crates/gridoxide/examples/bench_se.rs` runs both methods over the MATPOWER benchmark grids, with measurements
 synthesized from a converged power flow — a voltage magnitude at every bus, the power of every load
 and generator and the flows at both ends of every branch, giving a redundancy around 4x.
 
@@ -139,7 +139,7 @@ returns `max over buses of |u_new − u_old|`, phase-normalized, and so does gri
 default to `1e-8`. The one asymmetry is that gridoxide tests the step *after* relaxation, where
 power-grid-model has no relaxation and always takes the full step.
 
-On the documents `examples/bench_se.rs --emit` writes, which carry voltage magnitudes and branch flows
+On the documents `crates/gridoxide/examples/bench_se.rs --emit` writes, which carry voltage magnitudes and branch flows
 but no bus injections:
 
 | case | buses | PGM | gridoxide |
@@ -213,7 +213,7 @@ the undamped iteration decays rather than cycling.
 
 ### What ends the iteration
 
-`examples/se_converge.rs` re-runs the estimate at increasing `max_iter` and prints the step, its ratio
+`crates/gridoxide/examples/se_converge.rs` re-runs the estimate at increasing `max_iter` and prints the step, its ratio
 to the previous step, and the error against the state the measurements were read from:
 
 ```bash

@@ -419,7 +419,7 @@ report `SolveStatus::Singular`.
 
 ## The whole pipeline on a real Jacobian
 
-The 3-bus network in `tests/data/network.json` (slack + PV + PQ) gives 2 angle unknowns and 1
+The 3-bus network in `testdata/network.json` (slack + PV + PQ) gives 2 angle unknowns and 1
 magnitude unknown, so a 3×3 Jacobian. At the first Newton iteration from a linear initial guess
 (`vm = [1.06, 1.04, 1.00307]`, `va = [0, 0, −0.05160]`):
 

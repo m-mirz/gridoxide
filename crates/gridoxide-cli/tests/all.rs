@@ -1,14 +1,14 @@
-//! The `gridox` command line's integration tests, compiled as one binary as at
-//! the root (see `tests/all.rs` there). They run the built binary through
-//! `CARGO_BIN_EXE_gridox`, which only this package gets, and read the fixtures
-//! and helpers (`tests/pglib`, `tests/openrao`) of the repository root.
+//! The `gridox` command line's integration tests, compiled as one binary as
+//! gridoxide's are (see `crates/gridoxide/tests/all.rs`). They run the built
+//! binary through `CARGO_BIN_EXE_gridox`, which only this package gets, and use
+//! the helpers `pglib` and `openrao` of `crates/gridoxide/tests`.
 
-/// The repository root, where `tests/data` is.
+/// The repository root, where `testdata` is.
 const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 /// Here once for every file that uses it: it converts its cases once, and a copy per file would
 /// have them all write to the same folder at the same time.
-#[path = "../../../tests/pglib/mod.rs"]
+#[path = "../../gridoxide/tests/pglib/mod.rs"]
 mod pglib;
 
 #[path = "cli_continuation_test.rs"]

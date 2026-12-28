@@ -11,10 +11,10 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 fn case14() -> Option<PathBuf> {
-    let path = PathBuf::from(crate::REPO).join("tests/data/benchmark-grids/matpower/case14.m");
+    let path = PathBuf::from(crate::REPO).join("testdata/benchmark-grids/matpower/case14.m");
     if !path.exists() {
         eprintln!(
-            "skipping: {} is absent (fetch tests/data/benchmark-grids)",
+            "skipping: {} is absent (fetch testdata/benchmark-grids)",
             path.display()
         );
         return None;

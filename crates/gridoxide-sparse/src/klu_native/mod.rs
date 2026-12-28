@@ -49,7 +49,7 @@
 //! does — the same pivots and, on most matrices, the same bits
 //! (`tests::scaled_matches_real_klu`).
 //!
-//! Power-flow Jacobians do not need it: `examples/klu_scaling_stress.rs`
+//! Power-flow Jacobians do not need it: `crates/gridoxide/examples/klu_scaling_stress.rs`
 //! runs the worst-scaled networks at hand, with rows spanning up to 24
 //! orders of magnitude, and unscaled the backward error stays at machine
 //! precision and every Newton solve takes the iterations SuiteSparse's KLU

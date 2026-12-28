@@ -19,11 +19,11 @@ use gridoxide_gpu::newton::BatchError;
 
 fn case(name: &str) -> gridoxide::matpower::MatpowerNetwork {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/data/benchmark-grids/matpower")
+        .join("../../testdata/benchmark-grids/matpower")
         .join(format!("{name}.m"));
     assert!(
         path.exists(),
-        "{} not found — run `git submodule update --init tests/data/benchmark-grids`",
+        "{} not found — run `git submodule update --init testdata/benchmark-grids`",
         path.display()
     );
     gridoxide::matpower::read(&path).unwrap()

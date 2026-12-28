@@ -31,7 +31,7 @@ Usage:
 Needs its own virtualenv (JAX is not a dependency of anything else here):
     python3 -m venv .venv-jax
     .venv-jax/bin/pip install jax numpy maturin
-    VIRTUAL_ENV=$PWD/.venv-jax .venv-jax/bin/maturin develop --release --features python,klu
+    VIRTUAL_ENV=$PWD/.venv-jax .venv-jax/bin/maturin develop -m crates/gridoxide/Cargo.toml --release --features python,klu
 
 Scope limits, stated rather than discovered later:
   - Constant-power injections only. ZIP terms are asserted absent, not handled.

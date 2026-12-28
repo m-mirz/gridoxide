@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Converts one of pandapower's bundled power-system test-case grids (see
 cases.py) into PGM-format JSON, so it can be fed straight into gridoxide's
-existing `examples/bench_network.rs` / `bench_pgm.py` unchanged.
+existing `crates/gridoxide/examples/bench_network.rs` / `bench_pgm.py` unchanged.
 
 Standalone tool, kept for pandapower-net-based conversion needs — not used
 by run_case_suite.py, which converts straight from MATPOWER's own case
@@ -23,15 +23,15 @@ zero-sequence calculations, which this project doesn't run against these
 grids):
 
 - `power_grid_model_io`'s `PandaPowerConverter` only emits positive-sequence
-  line impedance (`r1`/`x1`) — gridoxide's PGM parser (`src/pgm/mod.rs`) requires
+  line impedance (`r1`/`x1`) — gridoxide's PGM parser (`crates/gridoxide/src/pgm/mod.rs`) requires
   `r0`/`x0` on every line unconditionally (mirroring the hand-written PGM
-  test fixtures under `tests/data/pgm/`, which always specify both). Backfill
+  test fixtures under `testdata/pgm/`, which always specify both). Backfill
   `r0`/`x0` from `r1`/`x1` when absent.
 - pandapower's `ext_grid` doesn't carry short-circuit power (`sk`) by
   default, so the converter can't populate `source.sk`/`source.rx_ratio` —
   again unconditionally required by gridoxide's parser. Backfill with the
   same near-ideal-source values already used throughout this project's own
-  PGM test fixtures (e.g. `tests/data/pgm/powerflow/symmetric/
+  PGM test fixtures (e.g. `testdata/pgm/powerflow/symmetric/
   transmission-case/input.json`): `sk=1e10`, `rx_ratio=0.1`.
 
 pandapower's `gen` table (as opposed to `sgen`) is PV-controlled (fixed
@@ -41,7 +41,7 @@ voltage magnitude, floating Q) — the converter represents this as a
 This is PGM's actual PV-bus mechanism (see PGM's own
 `newton_raphson_pf_solver.hpp::set_u_ref_and_bus_types`, which assigns
 `BusType::pv` to any bus with an active regulator) — not an approximation.
-gridoxide's `pgm_to_buses_and_branches` (`src/pgm/mod.rs`) now parses
+gridoxide's `pgm_to_buses_and_branches` (`crates/gridoxide/src/pgm/mod.rs`) now parses
 `voltage_regulator` the same way, assigning `BusType::PV` and pinning
 `voltage_mag` to `u_ref` for the regulated bus, so it solves these cases as
 true PV buses rather than fixed-PQ approximations. Reactive power limits
@@ -84,7 +84,7 @@ from power_grid_model.validation import validate_input_data
 from power_grid_model_io.converters.pandapower_converter import PandaPowerConverter
 
 # Near-ideal-source defaults matching this project's own PGM test fixtures
-# (see tests/data/pgm/powerflow/symmetric/transmission-case/input.json).
+# (see testdata/pgm/powerflow/symmetric/transmission-case/input.json).
 DEFAULT_SOURCE_SK = 1e10
 DEFAULT_SOURCE_RX_RATIO = 0.1
 

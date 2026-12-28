@@ -16,11 +16,11 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
-    # The OPF tests and tests/injection_hessian_test.rs read the pglib-opf
+    # The OPF tests and crates/gridoxide/tests/injection_hessian_test.rs read the pglib-opf
     # cases from benchmark-grids and convert them with numpy
-    # (tests/data/pglib_opf.py). CGMES-Test-Configurations stays unfetched.
+    # (testdata/pglib_opf.py). CGMES-Test-Configurations stays unfetched.
     - name: Fetch benchmark-grids
-      run: git submodule update --init --depth 1 tests/data/benchmark-grids
+      run: git submodule update --init --depth 1 testdata/benchmark-grids
     - uses: actions/setup-python@v5
       with:
         python-version: "3.12"
@@ -38,21 +38,21 @@ jobs:
     # just as well, with no codegen and no link.
     #
     # Not here at all: `klu` (a C compiler and libclang), `opf-highs` and `opf-ipopt` (system
-    # libraries no runner has, so `tests/opf_cross_test.rs`, which holds HiGHS
+    # libraries no runner has, so `crates/gridoxide/tests/opf_cross_test.rs`, which holds HiGHS
     # against the in-house solver, runs where HiGHS is installed), and
     # `smallsignal-arpack`. Everything below is pure Rust or fetched by cargo:
     #
-    # - `opf`: the interior-point QP solver in `src/opf/ipm.rs`, and `opf::bnb`
+    # - `opf`: the interior-point QP solver in `crates/gridoxide/src/opf/ipm.rs`, and `opf::bnb`
     #   branching over it for the mixed-integer path.
     # - `ucte`: fixed-column text, no dependency. Its suite checks that each
     #   network solves to pypowsybl's answer, committed as JSON under
-    #   `tests/data/ucte/`, so the runner needs no pypowsybl.
+    #   `testdata/ucte/`, so the runner needs no pypowsybl.
     # - `iidm`: one crate (quick-xml). Checked with `ucte` too, because its
     #   strongest test reads the same network through both parsers.
     # - `dynamics`: pure Rust on this crate's sparse backends; small-signal
     #   analysis rides along on it.
     # - `rao`: serde, which the crate already has. Its external gate,
-    #   `tests/rao_cucumber_test.rs`, reads powsybl-open-rao's own Cucumber
+    #   `crates/gridoxide/tests/rao_cucumber_test.rs`, reads powsybl-open-rao's own Cucumber
     #   suite from benchmark-grids and needs no Java.
     # - `capi`: pure Rust plus cbindgen.
     # - `matpower`: plain text, no dependency. Its suite reads the cases in
@@ -95,7 +95,7 @@ jobs:
     # of them fail rather than skip without it. CI has never run them; fetching
     # the submodule and adding `cgmes` here is what would change that.
     #
-    # The integration tests are one binary (`tests/all.rs`), so this links once.
+    # The integration tests are one binary (`crates/gridoxide/tests/all.rs`), so this links once.
     - name: Test every CI-covered feature together
       run: cargo test --features ucte,iidm,opf,rao,dynamics,capi,matpower
     # The CLI's tests run the `gridox` binary, which only its own package gets.
@@ -103,7 +103,7 @@ jobs:
     - name: Test the CLI
       run: cargo test -p gridoxide-cli --no-default-features --features parallel,ucte,iidm,opf,rao,dynamics,matpower
     # The library is split into crates (see crates/), and a plain `cargo test`
-    # at the root tests only the root package. The others' own unit tests —
+    # at the root tests only `gridoxide` (`default-members`). The others' own unit tests —
     # the KLU port's among them — run here.
     - name: Test the workspace's other crates
       run: cargo test --workspace --exclude gridoxide --exclude gridoxide-cli
@@ -119,13 +119,13 @@ jobs:
     - name: Compile and run the C and C++ examples
       run: |
         cargo build --release --features capi
-        cc  -std=c11   -Wall -Wextra -Werror -Iinclude \
-            capi/examples/powerflow.c   target/release/libgridoxide.a \
+        cc  -std=c11   -Wall -Wextra -Werror -Icrates/gridoxide/include \
+            crates/gridoxide/capi/examples/powerflow.c   target/release/libgridoxide.a \
             -o /tmp/powerflow_c   -lpthread -ldl -lm
-        c++ -std=c++17 -Wall -Wextra -Werror -Iinclude \
-            capi/examples/powerflow.cpp target/release/libgridoxide.a \
+        c++ -std=c++17 -Wall -Wextra -Werror -Icrates/gridoxide/include \
+            crates/gridoxide/capi/examples/powerflow.cpp target/release/libgridoxide.a \
             -o /tmp/powerflow_cpp -lpthread -ldl -lm
-        python tests/data/pglib_opf.py /tmp/pglib-opf
+        python testdata/pglib_opf.py /tmp/pglib-opf
         /tmp/powerflow_c   /tmp/pglib-opf/pglib_opf_case14_ieee.json
         /tmp/powerflow_cpp /tmp/pglib-opf/pglib_opf_case14_ieee.json
     # The header is committed so a prebuilt-artifact consumer needs no Rust
@@ -133,4 +133,4 @@ jobs:
     # and building with `capi` regenerates it — so a diff here means a
     # contributor changed the ABI without committing the regenerated header.
     - name: Check the committed header is not stale
-      run: git diff --exit-code -- include/gridoxide.h
+      run: git diff --exit-code -- crates/gridoxide/include/gridoxide.h

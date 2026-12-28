@@ -30,12 +30,12 @@ object, not PGM JSON); pypowsybl and VeraGrid both load the same MATPOWER
 
 gridoxide now models these cases' generators as genuine PV (voltage-
 controlled) buses via PGM's `voltage_regulator` component
-(`src/pgm/mod.rs::pgm_to_buses_and_branches`, mirroring PGM's own
+(`crates/gridoxide/src/pgm/mod.rs::pgm_to_buses_and_branches`, mirroring PGM's own
 `newton_raphson_pf_solver.hpp::set_u_ref_and_bus_types`) — so PGM is a full
 column here, not excluded on a PV-support technicality.
 
 gridoxide's own timings come from `bench_gridoxide_native.py` — the
-`gridoxide` Python extension module (`src/python.rs`, built via `maturin`),
+`gridoxide` Python extension module (`crates/gridoxide/src/python.rs`, built via `maturin`),
 not a subprocess call into a compiled `bench_network.rs` binary. Every tool
 in this comparison is now driven the same way: a small Python script that
 constructs one persistent model/solver object and times repeated `solve()`
@@ -67,11 +67,11 @@ LS2G_SCRIPT = SCRIPT_DIR / "bench_lightsim2grid.py"
 PYPOWSYBL_SCRIPT = SCRIPT_DIR / "bench_pypowsybl.py"
 PANDAPOWER_SCRIPT = SCRIPT_DIR / "bench_pandapower.py"
 VERAGRID_SCRIPT = SCRIPT_DIR / "bench_veragrid.py"
-# Vendored via the benchmark-grids git submodule (tests/data/benchmark-grids)
+# Vendored via the benchmark-grids git submodule (testdata/benchmark-grids)
 # rather than fetched from a live URL at benchmark time — see that
 # submodule's own PROVENANCE.md for where these case files actually come
 # from and their licensing.
-MATPOWER_DIR = REPO_ROOT / "tests" / "data" / "benchmark-grids" / "matpower"
+MATPOWER_DIR = REPO_ROOT / "testdata" / "benchmark-grids" / "matpower"
 
 MEAN_RE = re.compile(r"min=[\d.]+ms mean=([\d.]+)ms")
 NODES_RE = re.compile(r"nodes=(\d+)")
@@ -83,7 +83,7 @@ def fetch_matpower_case(case_name: str) -> tuple[Path | None, str | None]:
     if not m_path.exists():
         return None, (
             f"{m_path} not found — run "
-            "`git submodule update --init tests/data/benchmark-grids`"
+            "`git submodule update --init testdata/benchmark-grids`"
         )
     return m_path, None
 

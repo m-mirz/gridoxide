@@ -60,7 +60,7 @@ solved as one.
 
 ## How it is checked
 
-Three of the files in `tests/iidm_test.rs` are pypowsybl's exports of UCTE files. Read by two readers
+Three of the files in `crates/gridoxide/tests/iidm_test.rs` are pypowsybl's exports of UCTE files. Read by two readers
 that share no code, each network has the same solution, the same limits and the same areas. What UCTE
 cannot express is compared with pypowsybl's own solution. `nordic32`, with 52 buses and 80 branches,
 agrees to 1.2e-3 MVAr.

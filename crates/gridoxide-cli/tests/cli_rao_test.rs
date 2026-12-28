@@ -10,7 +10,7 @@
 
 use std::process::{Command, Output};
 
-#[path = "../../../tests/openrao/mod.rs"]
+#[path = "../../gridoxide/tests/openrao/mod.rs"]
 mod openrao;
 
 fn run(args: &[&str]) -> Output {

@@ -178,7 +178,7 @@ pub struct DcSensitivity {
     ///
     /// A map rather than a linear scan because `ptdf_row`, `lodf_column` and
     /// `is_radial` are each called once per branch by the dense builders and
-    /// by `examples/bench_dc.rs`'s sweeps; scanning would make those O(m²) —
+    /// by `crates/gridoxide/examples/bench_dc.rs`'s sweeps; scanning would make those O(m²) —
     /// ~2.6e8 comparisons at case9241pegase, in a module whose whole purpose
     /// is not paying costs of that shape.
     branch_position: Vec<usize>,

@@ -74,6 +74,6 @@ The transport is one JSON-RPC message per line on stdin and stdout:
 ```bash
 printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
-  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"power_flow","arguments":{"path":"tests/data/benchmark-grids/matpower/case14.m"}}}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"power_flow","arguments":{"path":"testdata/benchmark-grids/matpower/case14.m"}}}' \
   | cargo run -q -p gridoxide-mcp -- --dir .
 ```

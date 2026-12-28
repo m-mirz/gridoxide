@@ -9,17 +9,17 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-#[path = "../../../tests/openrao/mod.rs"]
+#[path = "../../gridoxide/tests/openrao/mod.rs"]
 mod openrao;
 
 fn config(name: &str) -> Option<PathBuf> {
     let dir = Path::new(crate::REPO)
-        .join("tests/data/CGMES-Test-Configurations/v3.0")
+        .join("testdata/CGMES-Test-Configurations/v3.0")
         .join(name);
     if !dir.exists() {
         eprintln!(
             "skipping: {} not found — run `git submodule update --init \
-             tests/data/CGMES-Test-Configurations`",
+             testdata/CGMES-Test-Configurations`",
             dir.display()
         );
         return None;

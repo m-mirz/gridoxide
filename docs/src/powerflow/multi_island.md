@@ -199,7 +199,7 @@ per-island reporting once a file genuinely declares more than one `TopologicalIs
 
 ### Validated
 
-`tests/multi_island_test.rs` covers, entirely through the public API (no internal-only
+`crates/gridoxide/tests/multi_island_test.rs` covers, entirely through the public API (no internal-only
 test module needed, since `PersistentSolver::solve` is itself public and does the full
 partitioning/reporting internally): two well-formed islands matching independent
 single-island solves exactly; a no-slack island correctly placeholder-reported without

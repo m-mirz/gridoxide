@@ -3,7 +3,7 @@
 //! Transcribed from power-grid-model's
 //! `math_solver/short_circuit_solver.hpp`, whose structure this follows
 //! closely on purpose: the fault boundary conditions are fiddly, every one of
-//! its cases is exercised by a fixture in `tests/data/pgm/short_circuit/`, and
+//! its cases is exercised by a fixture in `testdata/pgm/short_circuit/`, and
 //! a formulation that merely looks reasonable will produce plausible numbers
 //! that are wrong.
 

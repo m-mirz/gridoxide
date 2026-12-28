@@ -58,7 +58,7 @@ vendored, and how to update to a newer SuiteSparse release.
 
 ## Opt-in: `--features cgmes` — the cimoxide dependency
 
-The optional `cgmes` feature (`src/cgmes.rs`) depends on
+The optional `cgmes` feature (`crates/gridoxide/src/cgmes.rs`) depends on
 [cimoxide](https://github.com/m-mirz/cimoxide)'s model crate, a separate Rust project by the same
 author providing CGMES RDF/XML decoding. Each decoded object is an `Element` — its class, its mRID
 and its fields as written, read by `Class.attr` key — checked against class tables generated from
@@ -97,30 +97,30 @@ To pick up a newer cimoxide schema or generator change:
 2. Bump the `version =` value in this repo's `Cargo.toml` for the `cimmodel` dependency, and update
    the version noted above.
 3. Run `cargo build --features cgmes` and `cargo test --features cgmes` to confirm the converter
-   still matches `tests/cgmes_sv_test.rs`'s expectations — CGMES attribute names could
+   still matches `crates/gridoxide/tests/cgmes_sv_test.rs`'s expectations — CGMES attribute names could
    change between schema versions, and a renamed one compiles and reads as absent. The fixture-backed CGMES tests **silently
-   skip** when `tests/data/CGMES-Test-Configurations` isn't checked out, so
-   `git submodule update --init tests/data/CGMES-Test-Configurations` first, or the run proves
+   skip** when `testdata/CGMES-Test-Configurations` isn't checked out, so
+   `git submodule update --init testdata/CGMES-Test-Configurations` first, or the run proves
    nothing beyond "it compiles".
 
 ## Test fixtures
 
-The CGMES conformance fixtures under `tests/data/cgmes/` are referenced via a git submodule rather
-than committed, because of their own licensing — see `tests/data/cgmes/README.md`.
+The CGMES conformance fixtures under `testdata/` are referenced via a git submodule rather
+than committed, because of their own licensing — see `testdata/README.md`.
 
 The UCTE, IIDM and CRAC files the importer and remedial-action tests read, and the Cucumber suite
 of the external gate, come from [powsybl-open-rao](https://github.com/powsybl/powsybl-open-rao) and
 carry its **MPL-2.0** licence. They are not in this repository. They live in the `benchmark-grids`
 submodule under `powsybl-open-rao/`, pinned to an upstream commit, with that repository's
-`PROVENANCE.md` giving the upstream path of each part. `tests/data/openrao-fixtures.txt` names the
-files the tests use outside the gate, and `tests/data/rao/*.txt` select the gate's scenarios by id.
+`PROVENANCE.md` giving the upstream path of each part. `testdata/openrao-fixtures.txt` names the
+files the tests use outside the gate, and `testdata/rao/*.txt` select the gate's scenarios by id.
 
 What this repository does keep is its own work: those scenario lists, and the pypowsybl reference
-solutions under `tests/data/ucte/` and `tests/data/iidm/`, which gridoxide generated with
+solutions under `testdata/ucte/` and `testdata/iidm/`, which gridoxide generated with
 `scripts/bench/{ucte,iidm}_reference.py`. MPL-2.0 is a per-file copyleft and does not reach the
 code that reads the files, so `Cargo.toml`'s `license` field is unaffected either way.
 
-Worth separating from that: `src/ucte.rs` itself is **not** a translation of powsybl-open-rao or of
+Worth separating from that: `crates/gridoxide/src/ucte.rs` itself is **not** a translation of powsybl-open-rao or of
 powsybl-core's `ucte-network` module. The column positions and the tap-changer formulae in it were
 established from the format specification and then *verified against* those implementations — the
 `.pypowsybl.json` files record the verification. Reading a reference to check an answer is not the

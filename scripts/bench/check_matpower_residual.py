@@ -56,7 +56,7 @@ from cases import CASE_NAMES, matpower_filename
 from matpower_to_pgm import load_mpc
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-MATPOWER_DIR = REPO_ROOT / "tests" / "data" / "benchmark-grids" / "matpower"
+MATPOWER_DIR = REPO_ROOT / "testdata" / "benchmark-grids" / "matpower"
 CACHE_DIR = Path(__file__).resolve().parent / ".case-cache"
 
 # MATPOWER column indices (0-based).

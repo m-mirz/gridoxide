@@ -4,9 +4,9 @@
 #
 #   docker build -f docker/gpu/Dockerfile -t gridoxide-gpu .
 #   docker run --rm --gpus all -v $PWD:/repo -w /repo gridoxide-gpu \
-#       pytest python/tests/test_gpu.py
+#       pytest crates/gridoxide/python/tests/test_gpu.py
 #
-# (The tests read tests/data/benchmark-grids from the mounted checkout.)
+# (The tests read testdata/benchmark-grids from the mounted checkout.)
 # CUDA_ARCH is the GPU the kernels are compiled for: sm_80 for an A100, sm_90
 # for an H100.
 #
@@ -47,7 +47,7 @@ COPY . .
 # skip`: the wheel must not bundle cuDSS or the CUDA runtime.
 RUN python3 -m venv /opt/build \
  && /opt/build/bin/pip install "maturin>=1.9,<2.0" \
- && /opt/build/bin/maturin build --release --features python,gpu \
+ && /opt/build/bin/maturin build -m crates/gridoxide/Cargo.toml --release --features python,gpu \
       --compatibility linux --auditwheel skip -o /wheels
 
 FROM nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu24.04

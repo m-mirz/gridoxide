@@ -111,7 +111,7 @@ from success.
 
 ## How it is checked
 
-`tests/distributed_slack_test.rs`. The defining property is that the slack ends up producing its
+`crates/gridoxide/tests/distributed_slack_test.rs`. The defining property is that the slack ends up producing its
 schedule and nothing more, but the more interesting check is that the shifts **sum to** the
 imbalance a single-slack solve put on that bus: a formulation that quietly created power would
 still converge, and would still leave the slack at its schedule, so only the accounting catches

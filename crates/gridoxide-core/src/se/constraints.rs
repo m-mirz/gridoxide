@@ -53,7 +53,7 @@ impl Constraints {
     ///
     /// Notably *not* the phase relationship of a synthesized source's three
     /// virtual buses, which looks like free information and is not — see
-    /// `tests/se_three_phase_test.rs::magnitudes_alone_leave_the_phase_relationship_undetermined`.
+    /// `crates/gridoxide/tests/se_three_phase_test.rs::magnitudes_alone_leave_the_phase_relationship_undetermined`.
     pub fn new(net: &SeNetwork) -> Self {
         Self::from_flags(&net.constrained_buses())
     }

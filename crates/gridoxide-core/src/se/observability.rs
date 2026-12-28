@@ -98,7 +98,7 @@ pub const DENSE_LIMIT: usize = 2000;
 /// dependence. It is a reason to read a report on such a network with the
 /// conditioning in mind, and to answer a question about *symmetries* — which is
 /// usually what "is this observable" means — by asking the measurement functions
-/// directly, as `tests/se_three_phase_test.rs` does.
+/// directly, as `crates/gridoxide/tests/se_three_phase_test.rs` does.
 pub const RANK_TOLERANCE: f64 = 1e-10;
 
 /// Which of a bus's two unknowns an [`Unknown`] refers to.

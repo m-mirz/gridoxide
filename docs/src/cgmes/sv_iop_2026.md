@@ -13,7 +13,7 @@ together.
 | | |
 |---|---|
 | gridoxide | 0.4.0, commit `766c5a8` (branch `cgmes-relicapgrid`), Python bindings built with the `cgmes` feature |
-| Dataset | [entsoe/relicapgrid](https://github.com/entsoe/relicapgrid) `cgmes-3.0_ncp-2.5_tc-2.0` @ `f09bb34` (2026-09-11), the submodule `tests/data/relicapgrid` |
+| Dataset | [entsoe/relicapgrid](https://github.com/entsoe/relicapgrid) `cgmes-3.0_ncp-2.5_tc-2.0` @ `f09bb34` (2026-09-11), the submodule `testdata/relicapgrid` |
 | CIM input and SAR export | `cimoxide-model` 0.7.0, a dependency of the `cgmes` feature |
 | Test reference | [cimoxide](https://pypi.org/project/cimoxide/) 0.6.0 from PyPI, a test-only dependency |
 
@@ -37,22 +37,22 @@ tool decodes. A converged answer is not taken as a result: each is held against 
 
 | File | What it holds |
 |---|---|
-| `python/tests/test_relicapgrid_power_flow.py` | PF_UC1, and BDS_UC1's merge |
-| `python/tests/test_relicapgrid_contingencies.py` | CO_UC1's execution |
-| `python/tests/test_relicapgrid_security_analysis.py` | SAR_UC1 |
-| `python/tests/_relicapgrid.py` | what they share: the file groups, reading the data through cimoxide |
-| `tests/cgmes_relicapgrid_test.rs` | the importer's behaviour on this data, and the analysis's counts, in Rust |
+| `crates/gridoxide/python/tests/test_relicapgrid_power_flow.py` | PF_UC1, and BDS_UC1's merge |
+| `crates/gridoxide/python/tests/test_relicapgrid_contingencies.py` | CO_UC1's execution |
+| `crates/gridoxide/python/tests/test_relicapgrid_security_analysis.py` | SAR_UC1 |
+| `crates/gridoxide/python/tests/_relicapgrid.py` | what they share: the file groups, reading the data through cimoxide |
+| `crates/gridoxide/tests/cgmes_relicapgrid_test.rs` | the importer's behaviour on this data, and the analysis's counts, in Rust |
 | `crates/gridoxide-core/src/model/security.rs` | the analysis, with its unit tests |
-| `src/cgmes/security.rs` | the CO files and the SAR |
+| `crates/gridoxide/src/cgmes/security.rs` | the CO files and the SAR |
 
 Problems a power flow finds in the data are pinned in `test_relicapgrid_power_flow.KNOWN`, each with its cause. A
 new entry there is a new difference to look at.
 
 ```bash
-git submodule update --init tests/data/relicapgrid
-maturin develop --release --features python,cgmes
+git submodule update --init testdata/relicapgrid
+maturin develop -m crates/gridoxide/Cargo.toml --release --features python,cgmes
 pip install 'cimoxide>=0.6' pytest
-python -m pytest -q python/tests -k relicapgrid
+python -m pytest -q crates/gridoxide/python/tests -k relicapgrid
 cargo test --release --features cgmes relicapgrid
 ```
 
@@ -164,7 +164,7 @@ duplication and no topology gap at the borders.
 
 ### 3.8.1. CO_UC1: Importing, executing, updating and exporting
 
-**Test.** `test_relicapgrid_contingencies.py`. `pytest python/tests/test_relicapgrid_contingencies.py`.
+**Test.** `test_relicapgrid_contingencies.py`. `pytest crates/gridoxide/python/tests/test_relicapgrid_contingencies.py`.
 
 **Report.** Import the contingencies, resolve them against the network model, execute them, update them, export the
 updated CO dataset in compliance with the profile. Execution does not permanently modify the base network state.

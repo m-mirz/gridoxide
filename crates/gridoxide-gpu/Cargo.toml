@@ -25,7 +25,7 @@ rayon = "1.12"
 # reader. A dev-dependency only, and without a version on purpose: gridoxide
 # depends on this crate (its `gpu` feature), so the cycle must not reach the
 # registry, and `cargo publish` drops a dev-dependency that has no version.
-gridoxide = { path = "../..", features = ["matpower"] }
+gridoxide = { path = "../gridoxide", features = ["matpower"] }
 
 [build-dependencies]
 bindgen = { version = "0.72", optional = true }

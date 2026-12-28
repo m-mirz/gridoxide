@@ -164,7 +164,7 @@ the derivative does not know it — it is the derivative of the *current* config
 
 ## Validation
 
-`tests/ac_sensitivity_test.rs`, against an oracle that shares no code with the sensitivity
+`crates/gridoxide/tests/ac_sensitivity_test.rs`, against an oracle that shares no code with the sensitivity
 module: perturb an input, run the ordinary Newton solver to convergence, take a **central**
 difference of the solved state.
 

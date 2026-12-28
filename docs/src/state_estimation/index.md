@@ -94,7 +94,7 @@ both shape the implementation:
 ## Validation
 
 gridoxide is checked against power-grid-model's own state-estimation fixtures, committed under
-`tests/data/pgm/state_estimation/` with their MPL-2.0 license files. On `transmission-case` — 11
+`testdata/pgm/state_estimation/` with their MPL-2.0 license files. On `transmission-case` — 11
 buses, 4 transformers, 59 measurements — the per-unit magnitudes agree to **1.5 × 10⁻⁹**.
 
 Angles are checked in two regimes, because only one of them has an absolute answer. Where an angle is
@@ -158,7 +158,7 @@ rounding at one of the many states that fit the measurements: `Model::observabil
 From the shell:
 
 ```bash
-gridox estimate tests/data/pgm/state_estimation/1os2msr/input.json
+gridox estimate testdata/pgm/state_estimation/1os2msr/input.json
 ```
 
 From Python, on a model with measurements from any of the formats below:
@@ -166,7 +166,7 @@ From Python, on a model with measurements from any of the formats below:
 ```python
 import gridoxide
 
-m = gridoxide.Model.load("tests/data/pgm/state_estimation/1os2msr/input.json")
+m = gridoxide.Model.load("testdata/pgm/state_estimation/1os2msr/input.json")
 r = m.state_estimation()
 print(r.v_pu)                # by node
 print(r.lines)               # what flows in at each end, MW and MVAr

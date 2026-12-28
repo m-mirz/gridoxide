@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Cross-validates gridoxide's CGMES import + solve against pypowsybl's own
 independent CGMES import + AC load flow, on the *same* ENTSO-E MicroGrid-BE-MAS
-conformance files `tests/cgmes_sv_test.rs` checks against the published
+conformance files `crates/gridoxide/tests/cgmes_sv_test.rs` checks against the published
 `SvVoltage` values. Those have the reactive limits enforced, which neither
 tool does here.
 
@@ -74,7 +74,7 @@ import pypowsybl.loadflow as lf
 import pypowsybl.network as pn
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-BASE = REPO_ROOT / "tests/data/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase"
+BASE = REPO_ROOT / "testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase"
 BE_DIR = BASE / "MicroGrid-BE-MAS"
 CIM_NS = "http://iec.ch/TC57/CIM100#"
 RDF_NS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
@@ -186,7 +186,7 @@ def main() -> None:
 
     if not BE_DIR.exists():
         print(f"skipping: {BE_DIR} not found — run "
-              "`git submodule update --init tests/data/CGMES-Test-Configurations`", file=sys.stderr)
+              "`git submodule update --init testdata/CGMES-Test-Configurations`", file=sys.stderr)
         return
 
     voltages, slack_tn_id = run_gridoxide()

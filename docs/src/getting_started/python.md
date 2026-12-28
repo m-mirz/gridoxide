@@ -18,7 +18,7 @@ print(result.angle)   # node id to angle, degrees
 ```
 
 Grids are loaded from [power-grid-model (PGM)](https://github.com/PowerGridModel/power-grid-model)
-JSON input files, MATPOWER cases, UCTE-DEF and IIDM files, and CGMES profiles. `python/README.md` in the repository is the
+JSON input files, MATPOWER cases, UCTE-DEF and IIDM files, and CGMES profiles. `crates/gridoxide/python/README.md` in the repository is the
 package's own PyPI landing page and carries a full worked example of the PGM format.
 
 ## One grid, several analyses
@@ -262,23 +262,23 @@ with `Model.load("net.json")` (see [Reading PSS/E, PowerFactory and pandapower I
 
 ## How the extension is built
 
-`src/python.rs` exposes `PersistentSolver` and PGM-JSON loading as `gridoxide._gridoxide`, a private
+`crates/gridoxide/src/python.rs` exposes `PersistentSolver` and PGM-JSON loading as `gridoxide._gridoxide`, a private
 compiled extension module built with [maturin](https://www.maturin.rs/):
 
 ```bash
-maturin develop --release --features python,klu
+maturin develop -m crates/gridoxide/Cargo.toml --release --features python,klu
 ```
 
 It is gated entirely behind the opt-in `python` Cargo feature and compiled by nothing else, so a
 plain `cargo build`/`cargo test` never touches it — the feature must never be combined with a plain
 `cargo` invocation.
 
-This is a mixed Rust/Python maturin project (`pyproject.toml`'s `python-source = "python"` plus
-`module-name = "gridoxide._gridoxide"`): pure-Python code lives in `python/gridoxide/` and ships in
-the same wheel as the compiled extension, re-exported through `python/gridoxide/__init__.py` so
+This is a mixed Rust/Python maturin project (`crates/gridoxide/pyproject.toml`'s `python-source = "python"` plus
+`module-name = "gridoxide._gridoxide"`): pure-Python code lives in `crates/gridoxide/python/gridoxide/` and ships in
+the same wheel as the compiled extension, re-exported through `crates/gridoxide/python/gridoxide/__init__.py` so
 callers only ever write `import gridoxide`.
 
-`python/tests/` holds a pytest suite (`scalar`/`block` only — no `klu`, matching what's published)
+`crates/gridoxide/python/tests/` holds a pytest suite (`scalar`/`block` only — no `klu`, matching what's published)
 checked against this project's own committed PGM reference fixtures, run by
 `.github/workflows/python.yml` on every push/PR. `.github/workflows/pypi.yml` builds wheels
 (Linux/Windows/macOS) plus an sdist and publishes to PyPI via
