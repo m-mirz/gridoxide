@@ -434,8 +434,10 @@ INSECURE: worst margin -89.2 MW (was -182.3)
 ```
 
 Each perimeter reports the states it secures, the worst margin before and after, and the leaves it
-cost. The exit code is 0 when every perimeter ends secure and 1 when any does not, so the command can
-gate a pipeline the same way `gridox security` does.
+cost. The exit code is 0 when every perimeter ends secure, 1 when any does not and 2 when that
+[could not be determined](./margins.md#secure-insecure-undetermined), so the command can gate a pipeline
+the same way `gridox security` does. With `--validate-ac` the AC check has the last word: a plan it finds
+insecure is insecure, and one whose AC power flow does not converge is undetermined.
 
 This run shows both halves of an honest answer. The preventive perimeter improves by 99.4 MW using a
 topological action and a phase shifter together — the PST went to its limit at tap −16 — and is still

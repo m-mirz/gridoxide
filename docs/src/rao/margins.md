@@ -263,6 +263,19 @@ unresolved id rather than treating a miss as an error or as nothing. Unresolved 
 a CRAC written for a merged model names elements outside any single file — which is exactly why they
 have to be *reported* instead of either failing or being ignored.
 
+### Secure, insecure, undetermined
+
+A result is *secure* only if every limit was checked and holds. It is *insecure* if a limit that was
+checked is violated. It is **undetermined** if no violation was found but something was left out:
+
+- a CNEC whose element is not in the network;
+- a contingency with an element that is not a branch of the network, as the flows after it are then those
+  of a smaller outage, or of none. Only branches are taken out, so this includes the loss of a generator;
+- in AC, a state whose power flow did not converge. Its margins count for nothing.
+
+`gridox security` and `gridox rao` name what was left out. They exit with 0 for secure, 1 for insecure and
+2 for undetermined, and with `--json` the field `secure` is `true`, `false` or `null`.
+
 Two matching subtleties, both of which look like sloppiness and are not:
 
 - Ids are matched exactly, then with surrounding whitespace trimmed. UCTE element ids are fixed-width

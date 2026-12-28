@@ -34,14 +34,14 @@ use std::collections::HashMap;
 
 use crate::network::ShuntAdm;
 use crate::network::branch_flow::{Terminal, branch_params, bus_voltages, terminal_flow};
-use crate::network::{Bus, Line, Transformer};
+use crate::network::{Bus, BusType, Line, Transformer};
 use crate::network::{build_ybus_with_outages, stamp_shunts};
 use crate::powerflow::batch::{BatchSolver, Scenario};
 use crate::powerflow::linear::DcOptions;
 use crate::powerflow::linear::btheta::{dc_branches, dc_power_flow};
 use crate::powerflow::linear::sensitivity::DcSensitivity;
 use crate::powerflow::outerloop::SlackDistribution;
-use crate::powerflow::solver::{IslandStatus, JacobianBackend};
+use crate::powerflow::solver::{IslandReport, IslandStatus, JacobianBackend};
 
 use super::crac::{Crac, FlowCnec, Side, State, Threshold, Unit};
 
@@ -300,14 +300,17 @@ pub struct PerimeterResult {
     pub cnecs: Vec<CnecResult>,
     /// The flows below are not a clean screening result.
     ///
-    /// The two flow models mean slightly different things by it, and both are
-    /// "treat these numbers with suspicion" rather than "these numbers are
-    /// wrong". Under [`FlowModel::Dc`] the contingency defeated the Woodbury
-    /// update — typically by severing the network — so the flows come from a
-    /// full re-solve, which is slower but still correct. Under
-    /// [`FlowModel::Ac`] at least one island failed to converge, and there the
-    /// flows genuinely are not to be trusted.
+    /// Under [`FlowModel::Dc`] the contingency defeated the Woodbury update —
+    /// typically by severing the network — so the flows come from a full
+    /// re-solve, which is slower but still correct. Under [`FlowModel::Ac`]
+    /// at least one island was not solved, be it for want of a source.
     pub severed: bool,
+    /// The flows below are not a solution, and neither are the margins, which
+    /// may be NaN. Only under [`FlowModel::Ac`]: the power flow did not
+    /// converge, or a monitored branch is in an island with machines but no
+    /// reference. An island with neither is dead, and carrying nothing is its
+    /// answer.
+    pub diverged: bool,
 }
 
 impl PerimeterResult {
@@ -353,13 +356,81 @@ pub struct SecurityResult {
     pub perimeters: Vec<PerimeterResult>,
     /// CNECs skipped because their network element did not resolve.
     pub skipped: Vec<usize>,
+    /// Contingencies with CNECs whose outage was not simulated, or only in
+    /// part, because an element of theirs is no branch of the network. The
+    /// flows after them are those of another network.
+    pub unsimulated: Vec<usize>,
+}
+
+/// Whether a CRAC's limits hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Security {
+    /// Every limit was checked, and holds.
+    Secure,
+    /// A limit that was checked is violated, whatever else was not.
+    Insecure,
+    /// No violation was found, but not everything could be checked: see
+    /// [`Unassessed`].
+    Undetermined,
+}
+
+impl Security {
+    /// Of the worst margin that was measured, if any was.
+    pub(super) fn of(margin: Option<f64>, unassessed: &Unassessed) -> Self {
+        match margin {
+            Some(m) if m < 0.0 => Self::Insecure,
+            _ if unassessed.is_empty() => Self::Secure,
+            _ => Self::Undetermined,
+        }
+    }
+}
+
+/// What a CRAC asks about and the evaluation could not answer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Unassessed {
+    /// As [`SecurityResult::skipped`].
+    pub cnecs: Vec<usize>,
+    /// As [`SecurityResult::unsimulated`].
+    pub contingencies: Vec<usize>,
+    /// The states whose power flow did not converge.
+    pub diverged: Vec<State>,
+}
+
+impl Unassessed {
+    pub fn is_empty(&self) -> bool {
+        self.cnecs.is_empty() && self.contingencies.is_empty() && self.diverged.is_empty()
+    }
+}
+
+/// The CNECs whose element the network does not have.
+pub(super) fn skipped_cnecs(crac: &Crac, resolution: &Resolution) -> Vec<usize> {
+    (crac.flow_cnecs.iter().enumerate())
+        .filter(|(_, c)| resolution.branch(&c.network_element).is_none())
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// See [`SecurityResult::unsimulated`]. Only branches are taken out, so a
+/// contingency that loses a generator is among them.
+pub(super) fn unsimulated_contingencies(crac: &Crac, resolution: &Resolution) -> Vec<usize> {
+    (crac.contingencies.iter().enumerate())
+        .filter(|(_, c)| c.elements.iter().any(|e| resolution.branch(e).is_none()))
+        .map(|(i, _)| i)
+        .filter(|&i| {
+            crac.flow_cnecs
+                .iter()
+                .any(|c| c.state.contingency == Some(i))
+        })
+        .collect()
 }
 
 impl SecurityResult {
-    /// The worst margin anywhere. `None` when nothing was evaluated.
+    /// The worst margin anywhere a power flow was solved. `None` when nothing
+    /// was evaluated.
     pub fn min_margin(&self) -> Option<f64> {
         self.perimeters
             .iter()
+            .filter(|p| !p.diverged)
             .filter_map(PerimeterResult::min_margin)
             .fold(None, |acc, m| {
                 Some(match acc {
@@ -369,8 +440,25 @@ impl SecurityResult {
             })
     }
 
+    pub fn unassessed(&self) -> Unassessed {
+        Unassessed {
+            cnecs: self.skipped.clone(),
+            contingencies: self.unsimulated.clone(),
+            diverged: (self.perimeters.iter())
+                .filter(|p| p.diverged)
+                .map(|p| p.state.clone())
+                .collect(),
+        }
+    }
+
+    pub fn security(&self) -> Security {
+        Security::of(self.min_margin(), &self.unassessed())
+    }
+
+    /// Whether every limit was checked and holds. What is not secure need not
+    /// be insecure: see [`security`](Self::security).
     pub fn is_secure(&self) -> bool {
-        self.min_margin().is_none_or(|m| m >= 0.0)
+        self.security() == Security::Secure
     }
 
     pub fn violations(&self) -> impl Iterator<Item = (&PerimeterResult, &CnecResult)> {
@@ -818,6 +906,7 @@ pub fn evaluate_split(
     SecurityResult {
         perimeters,
         skipped: base.skipped,
+        unsimulated: base.unsimulated,
     }
 }
 
@@ -886,13 +975,12 @@ pub fn evaluate_with(
         }
     };
 
-    // Which CNECs belong to each state, and which had to be skipped.
-    let mut skipped = Vec::new();
+    let skipped = skipped_cnecs(crac, resolution);
+    let unsimulated = unsimulated_contingencies(crac, resolution);
     let mut by_state: HashMap<State, Vec<usize>> = HashMap::new();
     for (i, cnec) in crac.flow_cnecs.iter().enumerate() {
-        match resolution.branch(&cnec.network_element) {
-            Some(_) => by_state.entry(cnec.state.clone()).or_default().push(i),
-            None => skipped.push(i),
+        if resolution.branch(&cnec.network_element).is_some() {
+            by_state.entry(cnec.state.clone()).or_default().push(i);
         }
     }
 
@@ -996,12 +1084,14 @@ pub fn evaluate_with(
             state,
             cnecs,
             severed,
+            diverged: false,
         });
     }
 
     SecurityResult {
         perimeters,
         skipped,
+        unsimulated,
     }
 }
 
@@ -1212,13 +1302,12 @@ pub fn evaluate_ac(
     applied.sort_unstable();
     applied.dedup();
 
-    // Which CNECs belong to each state, and which had to be skipped.
-    let mut skipped = Vec::new();
+    let skipped = skipped_cnecs(crac, resolution);
+    let unsimulated = unsimulated_contingencies(crac, resolution);
     let mut by_state: HashMap<State, Vec<usize>> = HashMap::new();
     for (i, cnec) in crac.flow_cnecs.iter().enumerate() {
-        match resolution.branch(&cnec.network_element) {
-            Some(_) => by_state.entry(cnec.state.clone()).or_default().push(i),
-            None => skipped.push(i),
+        if resolution.branch(&cnec.network_element).is_some() {
+            by_state.entry(cnec.state.clone()).or_default().push(i);
         }
     }
 
@@ -1275,9 +1364,11 @@ pub fn evaluate_ac(
                     state,
                     cnecs: Vec::new(),
                     severed: true,
+                    diverged: true,
                 })
                 .collect(),
             skipped,
+            unsimulated,
         };
     };
 
@@ -1298,6 +1389,26 @@ pub fn evaluate_ac(
             }
             out
         };
+
+        let monitored = |island: &IslandReport| {
+            (by_state.get(&state).into_iter().flatten())
+                .filter_map(|&i| resolution.branch(&crac.flow_cnecs[i].network_element))
+                .filter(|&b| !out.get(b).copied().unwrap_or(false))
+                .filter_map(|b| params.get(b))
+                .any(|p| island.bus_indices.contains(&p.from) || island.bus_indices.contains(&p.to))
+        };
+        let has_machine = |island: &IslandReport| {
+            island.bus_indices.iter().any(|&b| {
+                network.generation.get(b).is_some_and(|&g| g > 0.0)
+                    || (network.buses.get(b))
+                        .is_some_and(|b| b.bus_type == BusType::PV || b.p_spec > 0.0)
+            })
+        };
+        let diverged = report.islands.iter().any(|i| match i.status {
+            IslandStatus::Converged => false,
+            IslandStatus::NoReferenceBus => has_machine(i) && monitored(i),
+            _ => true,
+        });
 
         let mut cnecs = Vec::new();
         for &i in by_state.get(&state).into_iter().flatten() {
@@ -1444,12 +1555,14 @@ pub fn evaluate_ac(
             state,
             cnecs,
             severed,
+            diverged,
         });
     }
 
     SecurityResult {
         perimeters,
         skipped,
+        unsimulated,
     }
 }
 

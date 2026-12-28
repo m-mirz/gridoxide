@@ -186,8 +186,9 @@ fn validate_perimeter(
         .iter()
         .filter(|p| plan.states.contains(&p.state))
     {
-        if perimeter.severed {
+        if perimeter.diverged {
             diverged = true;
+            continue;
         }
         for cnec in &perimeter.cnecs {
             if cnec.margin_mw < ac_margin_mw {

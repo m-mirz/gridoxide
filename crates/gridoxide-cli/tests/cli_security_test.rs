@@ -193,6 +193,46 @@ fn an_unresolvable_element_is_warned_about_rather_than_ignored() {
     let _ = std::fs::remove_file(path);
 }
 
+/// The CRAC of the worked example, which `rao` makes secure, with a second CNEC
+/// on a branch the network does not have.
+#[test]
+fn what_could_not_be_checked_exits_two_and_is_not_called_secure() {
+    let network = openrao::path("files/cases/flowbased_computation/3nodes_pst.uct");
+    let example =
+        std::path::Path::new(crate::REPO).join("docs/examples/pst-worked-example.crac.json");
+    let source = std::fs::read_to_string(&example).expect("crac");
+    let (mut crac, _) = gridoxide::rao::crac_json::parse(&source).expect("parse");
+    let mut absent = crac.flow_cnecs[0].clone();
+    absent.id = "the absent one".into();
+    absent.network_element = "NO SUCH BRANCH".into();
+    crac.flow_cnecs.push(absent);
+    let path = std::env::temp_dir().join(format!("gridox-absent-{}.json", std::process::id()));
+    std::fs::write(&path, crac.to_json().expect("serialize")).expect("write");
+
+    let rao = |crac: &std::path::Path, more: &[&str]| {
+        let mut args = vec!["rao", network.to_str().unwrap(), "--crac"];
+        args.push(crac.to_str().unwrap());
+        args.extend(more);
+        run(&args)
+    };
+    let complete = rao(&example, &[]);
+    assert_eq!(complete.status.code(), Some(0), "{}", stdout(&complete));
+
+    let out = rao(&path, &[]);
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(text.contains("\nUNDETERMINED: "), "{text}");
+    assert!(!text.contains("\nSECURE"), "{text}");
+    assert!(text.contains("the absent one"), "{text}");
+
+    let out = rao(&path, &["--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    let doc: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("json");
+    assert!(doc["secure"].is_null(), "{doc}");
+    assert_eq!(doc["unassessed"]["cnecs"][0], "the absent one");
+    let _ = std::fs::remove_file(path);
+}
+
 #[test]
 fn iidm_networks_work_as_well_as_ucte() {
     let network = openrao::fixture("TestCase12Nodes.xiidm");
@@ -414,5 +454,6 @@ fn a_rejected_plan_exits_one_even_when_the_search_called_it_secure() {
     ]);
     let text = stdout(&out);
     assert!(text.contains("AC re-validation"), "{text}");
+    assert!(!text.contains("\nSECURE"), "{text}");
     assert_eq!(out.status.code(), Some(1), "{text}");
 }

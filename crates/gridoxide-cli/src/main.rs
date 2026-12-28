@@ -38,7 +38,7 @@ fn main() {
         Command::Opf(a) => outcome(run_opf(&a)),
         Command::Security(a) => verdict(run_security(&a)),
         Command::Rao(a) => verdict(run_rao(&a)),
-        Command::CgmesSecurity(a) => verdict(run_cgmes_security(&a)),
+        Command::CgmesSecurity(a) => verdict(run_cgmes_security(&a).map(Some)),
         Command::Switches(a) => outcome(run_switches(&a)),
         Command::Import(a) => outcome(run_import(&a)),
     };
@@ -58,12 +58,14 @@ fn outcome(result: Result<(), String>) -> i32 {
 }
 
 /// A verdict's exit code, so it can gate a pipeline: 0 secure, 1 not, and 2
-/// when it could not tell. Conflating the last two is how a study silently
-/// passes because the CRAC failed to load.
-fn verdict(result: Result<bool, String>) -> i32 {
+/// when it could not tell, be it for a bad input or, as `None`, for limits it
+/// could not check. Conflating the last two is how a study silently passes
+/// because the CRAC failed to load.
+fn verdict(result: Result<Option<bool>, String>) -> i32 {
     match result {
-        Ok(true) => 0,
-        Ok(false) => 1,
+        Ok(Some(true)) => 0,
+        Ok(Some(false)) => 1,
+        Ok(None) => 2,
         Err(message) => {
             eprintln!("error: {message}");
             2
@@ -2308,12 +2310,10 @@ fn run_cgmes_security(_: &args::CgmesSecurityArgs) -> Result<bool, String> {
 
 /// `gridox security <network> --crac <crac.json> [--json]`
 ///
-/// Returns `Ok(true)` when every margin is non-negative. The caller turns that
-/// into an exit code, so this can gate a pipeline: a secure network exits 0, an
-/// insecure one exits 1, and a *broken invocation* exits 2. Conflating the last
-/// two is how a study silently passes because the CRAC failed to load.
+/// Returns what [`verdict`] turns into an exit code, so this can gate a
+/// pipeline.
 #[cfg(feature = "rao")]
-fn run_security(a: &args::SecurityArgs) -> Result<bool, String> {
+fn run_security(a: &args::SecurityArgs) -> Result<Option<bool>, String> {
     use gridoxide::rao::{crac_json, evaluate};
 
     let path = a.network.as_str();
@@ -2337,7 +2337,7 @@ fn run_security(a: &args::SecurityArgs) -> Result<bool, String> {
 
     if as_json {
         println!("{}", security_json(&crac, &result, &resolution));
-        return Ok(result.is_secure());
+        return Ok(secure(result.security()));
     }
 
     for note in &network.notes {
@@ -2353,12 +2353,7 @@ fn run_security(a: &args::SecurityArgs) -> Result<bool, String> {
             resolution.unresolved.join(", ")
         );
     }
-    if !result.skipped.is_empty() {
-        println!(
-            "warning: {} CNEC(s) skipped for want of their element",
-            result.skipped.len()
-        );
-    }
+    print_unassessed(&crac, &result.unassessed());
 
     for perimeter in &result.perimeters {
         let instant = &crac.instants[perimeter.state.instant].id;
@@ -2391,14 +2386,89 @@ fn run_security(a: &args::SecurityArgs) -> Result<bool, String> {
     let violations = result.violations().count();
     println!(
         "\n{}: {violations} overload(s) across {} perimeter(s)",
-        if result.is_secure() {
-            "SECURE"
-        } else {
-            "INSECURE"
-        },
+        security_name(result.security()),
         result.perimeters.len()
     );
-    Ok(result.is_secure())
+    Ok(secure(result.security()))
+}
+
+/// Whether the limits hold, `None` where that could not be determined.
+#[cfg(feature = "rao")]
+fn secure(security: gridoxide::rao::Security) -> Option<bool> {
+    use gridoxide::rao::Security;
+    match security {
+        Security::Secure => Some(true),
+        Security::Insecure => Some(false),
+        Security::Undetermined => None,
+    }
+}
+
+#[cfg(feature = "rao")]
+fn security_name(security: gridoxide::rao::Security) -> &'static str {
+    match secure(security) {
+        Some(true) => "SECURE",
+        Some(false) => "INSECURE",
+        None => "UNDETERMINED",
+    }
+}
+
+/// `null` where the security could not be determined.
+#[cfg(feature = "rao")]
+fn security_value(security: gridoxide::rao::Security) -> &'static str {
+    match secure(security) {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "null",
+    }
+}
+
+#[cfg(feature = "rao")]
+fn print_unassessed(crac: &gridoxide::rao::Crac, unassessed: &gridoxide::rao::Unassessed) {
+    let warn = |what: &str, ids: Vec<&str>| {
+        if !ids.is_empty() {
+            println!("warning: {} {what}: {}", ids.len(), ids.join(", "));
+        }
+    };
+    let contingency = |c: &usize| crac.contingencies[*c].id.as_str();
+    warn(
+        "CNEC(s) skipped for want of their element",
+        (unassessed.cnecs.iter())
+            .map(|&c| crac.flow_cnecs[c].id.as_str())
+            .collect(),
+    );
+    warn(
+        "contingency(ies) not simulated in full, for elements that are not branches of the network",
+        unassessed.contingencies.iter().map(contingency).collect(),
+    );
+    for state in &unassessed.diverged {
+        println!(
+            "warning: the power flow did not converge: {} / {}",
+            crac.instants[state.instant].id,
+            state.contingency.as_ref().map_or("base case", contingency)
+        );
+    }
+}
+
+/// `{"cnecs": […], "contingencies": […], "diverged": […]}`, by their ids.
+#[cfg(feature = "rao")]
+fn unassessed_json(crac: &gridoxide::rao::Crac, unassessed: &gridoxide::rao::Unassessed) -> String {
+    let contingency = |c: &usize| crac.contingencies[*c].id.as_str();
+    let diverged: Vec<_> = (unassessed.diverged.iter())
+        .map(|s| {
+            serde_json::json!({
+                "instant": crac.instants[s.instant].id,
+                "contingency": s.contingency.as_ref().map(contingency),
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "cnecs": (unassessed.cnecs.iter())
+            .map(|&c| crac.flow_cnecs[c].id.as_str())
+            .collect::<Vec<_>>(),
+        "contingencies": unassessed.contingencies.iter().map(contingency).collect::<Vec<_>>(),
+        "diverged": diverged,
+    })
+    .to_string()
 }
 
 /// The network at `path` for a security analysis: a CGMES model by the buses other programs report.
@@ -2450,19 +2520,20 @@ fn security_json(
         ));
     }
     format!(
-        "{{\n \"secure\": {},\n \"min_margin_mw\": {},\n \"unresolved\": {},\n \"skipped_cnecs\": {},\n \"perimeters\": [{perimeters}\n ]\n}}",
-        result.is_secure(),
+        "{{\n \"secure\": {},\n \"min_margin_mw\": {},\n \"unresolved\": {},\n \"skipped_cnecs\": {},\n \"unassessed\": {},\n \"perimeters\": [{perimeters}\n ]\n}}",
+        security_value(result.security()),
         result
             .min_margin()
             .map(|m| m.to_string())
             .unwrap_or("null".into()),
         resolution.unresolved.len(),
-        result.skipped.len()
+        result.skipped.len(),
+        unassessed_json(crac, &result.unassessed())
     )
 }
 
 #[cfg(not(feature = "rao"))]
-fn run_security(_: &args::SecurityArgs) -> Result<bool, String> {
+fn run_security(_: &args::SecurityArgs) -> Result<Option<bool>, String> {
     Err("security needs the `rao` feature; rebuild with `--features rao`".to_string())
 }
 
@@ -2484,7 +2555,7 @@ fn sorted_counts(counts: &std::collections::HashMap<String, usize>) -> Vec<(&Str
 /// if the preventive one had done nothing, which is the multi-perimeter work
 /// still to come. The output says so rather than leaving it to be assumed.
 #[cfg(feature = "rao")]
-fn run_rao(a: &args::RaoArgs) -> Result<bool, String> {
+fn run_rao(a: &args::RaoArgs) -> Result<Option<bool>, String> {
     use gridoxide::opf::ipm::IpmSolver;
     use gridoxide::rao::{SearchOptions, crac_json};
 
@@ -2579,9 +2650,11 @@ fn run_rao(a: &args::RaoArgs) -> Result<bool, String> {
         validate(&crac, &view, &resolution, &plan, &options)
     });
 
+    let security = with_validation(plan.security(), validation.as_ref());
+
     if as_json {
-        println!("{}", rao_json(&crac, &plan, validation.as_ref()));
-        return Ok(plan.is_secure() && validation.as_ref().is_none_or(|v| v.is_accepted()));
+        println!("{}", rao_json(&crac, &plan, security, validation.as_ref()));
+        return Ok(secure(security));
     }
 
     if let Some(version) = &report.version {
@@ -2620,6 +2693,7 @@ fn run_rao(a: &args::RaoArgs) -> Result<bool, String> {
             resolution.unresolved.join(", ")
         );
     }
+    print_unassessed(&crac, &plan.unassessed);
     if !plan.pulled_forward.is_empty() {
         // This changes the answer rather than just organising the work, so it
         // is reported rather than left to be inferred from the perimeter list.
@@ -2659,21 +2733,39 @@ fn run_rao(a: &args::RaoArgs) -> Result<bool, String> {
         }
     }
 
+    if let Some(validation) = &validation {
+        print_validation(&crac, validation);
+    }
     println!(
         "\n{}: worst margin {:.1} MW (was {:.1})",
-        if plan.is_secure() {
-            "SECURE"
-        } else {
-            "INSECURE"
-        },
+        security_name(security),
         plan.final_margin_mw,
         plan.initial_margin_mw
     );
+    Ok(secure(security))
+}
 
-    let Some(validation) = validation else {
-        return Ok(plan.is_secure());
-    };
+/// A plan's security once AC has been asked too: it can take back that the
+/// plan is secure, and never grants it.
+#[cfg(feature = "rao")]
+fn with_validation(
+    security: gridoxide::rao::Security,
+    validation: Option<&gridoxide::rao::Validation>,
+) -> gridoxide::rao::Security {
+    use gridoxide::rao::{Security, Verdict};
+    let mut rejected = validation.into_iter().flat_map(|v| v.rejected()).peekable();
+    if security == Security::Insecure || rejected.peek().is_none() {
+        return security;
+    }
+    if rejected.all(|p| p.verdict == Verdict::Diverged) {
+        Security::Undetermined
+    } else {
+        Security::Insecure
+    }
+}
 
+#[cfg(feature = "rao")]
+fn print_validation(crac: &gridoxide::rao::Crac, validation: &gridoxide::rao::Validation) {
     use gridoxide::rao::validate::Verdict;
     println!(
         "\nAC re-validation: worst margin {:.1} MW",
@@ -2699,7 +2791,6 @@ fn run_rao(a: &args::RaoArgs) -> Result<bool, String> {
     if !validation.is_accepted() {
         println!("\nREJECTED: the AC check does not support the plan");
     }
-    Ok(plan.is_secure() && validation.is_accepted())
 }
 
 /// A finite float, or `null` for an infinity JSON cannot represent.
@@ -2738,6 +2829,7 @@ fn print_actions(crac: &gridoxide::rao::Crac, perimeter: &gridoxide::rao::Perime
 fn rao_json(
     crac: &gridoxide::rao::Crac,
     plan: &gridoxide::rao::Plan,
+    security: gridoxide::rao::Security,
     validation: Option<&gridoxide::rao::validate::Validation>,
 ) -> String {
     let one = |perimeter: &gridoxide::rao::PerimeterPlan, contingency: Option<usize>| -> String {
@@ -2771,8 +2863,8 @@ fn rao_json(
                 Some(c) => format!("{:?}", crac.contingencies[c].id),
                 None => "null".to_string(),
             },
-            perimeter.initial_margin_mw,
-            perimeter.final_margin_mw,
+            json_number(perimeter.initial_margin_mw),
+            json_number(perimeter.final_margin_mw),
             perimeter.leaves,
             actions.join(", "),
             setpoints.join(", ")
@@ -2812,8 +2904,8 @@ fn rao_json(
                             .map(|s| format!("{:?}", crac.instants[s.instant].id))
                             .collect::<Vec<_>>()
                             .join(", "),
-                        p.dc_margin_mw,
-                        p.ac_margin_mw,
+                        json_number(p.dc_margin_mw),
+                        json_number(p.ac_margin_mw),
                         verdict
                     )
                 })
@@ -2821,25 +2913,26 @@ fn rao_json(
             format!(
                 ",\n \"ac_validation\": {{\"accepted\": {}, \"ac_margin_mw\": {}, \"perimeters\": [{}\n  ]}}",
                 v.is_accepted(),
-                v.ac_margin_mw,
+                json_number(v.ac_margin_mw),
                 rows.join(",")
             )
         }
     };
 
     format!(
-        "{{\n \"secure\": {},\n \"initial_margin_mw\": {},\n \"final_margin_mw\": {},\n          \"pulled_forward\": {},\n \"perimeters\": [{}\n ]{}\n}}",
-        plan.is_secure(),
-        plan.initial_margin_mw,
-        plan.final_margin_mw,
+        "{{\n \"secure\": {},\n \"initial_margin_mw\": {},\n \"final_margin_mw\": {},\n          \"pulled_forward\": {},\n \"unassessed\": {},\n \"perimeters\": [{}\n ]{}\n}}",
+        security_value(security),
+        json_number(plan.initial_margin_mw),
+        json_number(plan.final_margin_mw),
         plan.pulled_forward.len(),
+        unassessed_json(crac, &plan.unassessed),
         body.join(","),
         ac
     )
 }
 
 #[cfg(not(feature = "rao"))]
-fn run_rao(_: &args::RaoArgs) -> Result<bool, String> {
+fn run_rao(_: &args::RaoArgs) -> Result<Option<bool>, String> {
     Err("rao needs the `rao` feature; rebuild with `--features rao`".to_string())
 }
 

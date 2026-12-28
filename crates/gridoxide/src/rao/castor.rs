@@ -37,7 +37,8 @@ use crate::opf::Solver;
 use super::automaton::{AutomatonResult, simulate};
 use super::crac::{Crac, InstantKind, RangeActionKind, State};
 use super::evaluate::{
-    Network, PerimeterResult, Resolution, SecurityResult, evaluate_model, evaluate_with,
+    Network, PerimeterResult, Resolution, Security, SecurityResult, Unassessed, evaluate_model,
+    skipped_cnecs, unsimulated_contingencies,
 };
 use super::linear::Setpoint;
 use super::mnec::Baseline;
@@ -158,16 +159,26 @@ pub struct Plan {
     /// action could secure them. See the module docs — this is the one rule
     /// here that changes the answer.
     pub pulled_forward: Vec<usize>,
-    /// Worst margin anywhere before and after.
+    /// Worst margin before any action, over the states whose power flow was
+    /// solved. Infinite if none was measured, as is the final one.
     pub initial_margin_mw: f64,
+    /// Worst margin under the plan, likewise.
     pub final_margin_mw: f64,
     /// Which optimization steps ran, and how each turned out.
     pub steps: StepsExecuted,
+    /// What the CRAC asks about and this plan leaves open.
+    pub unassessed: Unassessed,
 }
 
 impl Plan {
+    pub fn security(&self) -> Security {
+        Security::of(Some(self.final_margin_mw), &self.unassessed)
+    }
+
+    /// Whether every limit was checked and holds under this plan. What is not
+    /// secure need not be insecure: see [`security`](Self::security).
     pub fn is_secure(&self) -> bool {
-        self.final_margin_mw >= 0.0
+        self.security() == Security::Secure
     }
 
     pub fn improvement(&self) -> f64 {
@@ -253,7 +264,13 @@ pub fn run(
         preventive_states = states.clone();
     }
 
-    let initial = worst_margin(crac, network, resolution, network.initially_open, &states);
+    // The plan as it stands is judged against doing nothing, twice: to decide
+    // whether a cost increase should trigger a second pass, and — at the very
+    // end — whether the finished plan is worth keeping at all. Measured with
+    // the run's own flow model, as its margin is what the plan reports if it
+    // is not kept.
+    let untouched = assess(crac, network, resolution, network.initially_open, options);
+    let initial = worst_margin(crac, &untouched);
 
     // Monitored CNECs are judged against the margins they had before *any*
     // remedial action, preventive ones included, so the baseline is measured
@@ -298,11 +315,7 @@ pub fn run(
     // Which steps ran, narrowed as each one decides.
     let mut steps = StepsExecuted::FirstPreventiveOnly;
 
-    // The plan as it stands, against doing nothing. Needed twice: to decide
-    // whether a cost increase should trigger a second pass, and — at the very
-    // end — whether the finished plan is worth keeping at all.
     let all_states = crac.states();
-    let untouched = assess(crac, network, resolution, network.initially_open, options);
     // Doing nothing costs nothing.
     let before = objective_of(crac, &untouched, &all_states, &[], &[], &options.linear);
     // The **whole plan's** actions, not none of them. Under a cost objective
@@ -390,18 +403,15 @@ pub fn run(
     // as though its automaton never fired. On the reference's 3.4.1.12 that is
     // `coBeFr3`, and it is the difference between the −66.67 the reference
     // reports and a −100 that describes no network this plan produces.
-    let final_margin = final_assessment(
+    let assessed = final_assessment(
         crac,
         network,
         resolution,
         &plan_preventive,
         &scenarios,
         options,
-    )
-    .perimeters
-    .iter()
-    .filter_map(|p| p.min_optimized_margin(crac))
-    .fold(f64::INFINITY, f64::min);
+    );
+    let final_margin = worst_margin(crac, &assessed);
     plan_preventive.states = preventive_states;
     pulled_forward.sort_unstable();
     pulled_forward.dedup();
@@ -413,6 +423,7 @@ pub fn run(
         initial_margin_mw: initial,
         final_margin_mw: final_margin,
         steps,
+        unassessed: assessed.unassessed(),
     };
 
     // Having done all that, check it was worth doing.
@@ -443,7 +454,13 @@ pub fn run(
     // second preventive pass was worth attempting.
     let after = judge(&plan.preventive, &plan.scenarios);
     if after < before - 1e-6 {
-        return unoptimized(network, &plan, initial, steps.fell_back());
+        return unoptimized(
+            network,
+            &plan,
+            initial,
+            steps.fell_back(),
+            untouched.unassessed(),
+        );
     }
     plan
 }
@@ -458,7 +475,13 @@ pub fn run(
 /// plan is being told what the RAO decided, not what the equipment will do. No
 /// vendored scenario reaches this path with an automaton present, so the
 /// question has never been put.
-fn unoptimized(network: &Network<'_>, plan: &Plan, initial: f64, steps: StepsExecuted) -> Plan {
+fn unoptimized(
+    network: &Network<'_>,
+    plan: &Plan,
+    initial: f64,
+    steps: StepsExecuted,
+    unassessed: Unassessed,
+) -> Plan {
     // `leaves` survives, alone among the fields. It is not a claim about the
     // plan — it is the count of what the search evaluated on the way to
     // deciding, and the search did evaluate them. Zeroing it would report that
@@ -494,6 +517,7 @@ fn unoptimized(network: &Network<'_>, plan: &Plan, initial: f64, steps: StepsExe
         initial_margin_mw: initial,
         final_margin_mw: initial,
         steps,
+        unassessed,
     }
 }
 
@@ -640,21 +664,15 @@ fn final_assessment(
     );
     SecurityResult {
         perimeters,
-        skipped: Vec::new(),
+        skipped: skipped_cnecs(crac, resolution),
+        unsimulated: unsimulated_contingencies(crac, resolution),
     }
 }
 
-fn worst_margin(
-    crac: &Crac,
-    network: &Network<'_>,
-    resolution: &Resolution,
-    open: &[usize],
-    states: &[State],
-) -> f64 {
-    evaluate_with(crac, network, resolution, open)
-        .perimeters
-        .iter()
-        .filter(|p| states.contains(&p.state))
+/// The worst optimized margin over the states whose power flow was solved.
+fn worst_margin(crac: &Crac, result: &SecurityResult) -> f64 {
+    (result.perimeters.iter())
+        .filter(|p| !p.diverged)
         .filter_map(|p| p.min_optimized_margin(crac))
         .fold(f64::INFINITY, f64::min)
 }

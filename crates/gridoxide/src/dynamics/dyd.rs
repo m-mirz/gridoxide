@@ -222,6 +222,9 @@ impl std::error::Error for DydError {}
 pub enum DydWarning {
     /// A `lib` this reader does not implement.
     UnsupportedLib { id: String, lib: String },
+    /// A machine this reader has, whose library also carries regulators it does
+    /// not. The machine runs without them.
+    RegulatorsIgnored { id: String, lib: String },
     /// A step-up transformer whose ratio is not its base voltages' own. Its
     /// impedance is kept.
     RatioIgnored { id: String, ratio: f64 },
@@ -239,6 +242,11 @@ impl std::fmt::Display for DydWarning {
             DydWarning::UnsupportedLib { id, lib } => {
                 write!(f, "{id}: `{lib}` is not implemented; skipped")
             }
+            DydWarning::RegulatorsIgnored { id, lib } => write!(
+                f,
+                "{id}: the regulators of `{lib}` are not implemented; the machine runs with \
+                 constant excitation and mechanical power"
+            ),
             DydWarning::RatioIgnored { id, ratio } => write!(
                 f,
                 "{id}: its step-up transformer's ratio of {ratio} per unit is taken as 1"
@@ -390,19 +398,26 @@ pub fn parse_crv(text: &str) -> Result<Vec<Curve>, DydError> {
 
 /// Which Dynawo generator libraries this reader understands.
 fn is_four_windings(lib: &str) -> bool {
-    lib.starts_with("GeneratorSynchronousFourWindings")
+    lib.starts_with(FOUR_WINDINGS)
 }
 
 fn is_three_windings(lib: &str) -> bool {
-    lib.starts_with("GeneratorSynchronousThreeWindings")
+    lib.starts_with(THREE_WINDINGS)
 }
+
+const FOUR_WINDINGS: &str = "GeneratorSynchronousFourWindings";
+const THREE_WINDINGS: &str = "GeneratorSynchronousThreeWindings";
 
 fn is_generator(lib: &str) -> bool {
     lib.starts_with("GeneratorSynchronous")
 }
 
-fn has_proportional_regulations(lib: &str) -> bool {
-    lib.ends_with("ProportionalRegulations")
+/// What a generator's library names behind the machine: its regulators, or
+/// nothing for a bare one.
+fn regulators(lib: &str) -> &str {
+    lib.strip_prefix(FOUR_WINDINGS)
+        .or_else(|| lib.strip_prefix(THREE_WINDINGS))
+        .unwrap_or(lib)
 }
 
 fn need(par: &ParDocument, id: &str, set: &str, name: &str) -> Result<f64, DydError> {
@@ -553,7 +568,13 @@ pub fn to_units(
         };
 
         let (mut avr, mut gov) = (None, None);
-        if has_proportional_regulations(&model.lib) {
+        if !matches!(regulators(&model.lib), "" | "ProportionalRegulations") {
+            warnings.push(DydWarning::RegulatorsIgnored {
+                id: model.id.clone(),
+                lib: model.lib.clone(),
+            });
+        }
+        if regulators(&model.lib) == "ProportionalRegulations" {
             let base = par.number(&set, "generator_ExcitationPu");
             if let Some(base) = base.filter(|b| *b != NO_LOAD_BASE) {
                 warnings.push(DydWarning::FieldVoltageBase {
