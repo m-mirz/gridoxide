@@ -4,7 +4,7 @@
 chat — Claude Code, Claude Desktop, VS Code's agent mode, Codex, Cursor — read the power
 networks in a directory and run gridoxide over them. Its source is `crates/gridoxide-mcp`.
 
-It reads every format `gridox solve` reads: MATPOWER (`.m`), UCTE-DEF (`.uct`), PowSyBl IIDM
+It reads the formats `gridox solve` reads, except power-grid-model's JSON: MATPOWER (`.m`), UCTE-DEF (`.uct`), PowSyBl IIDM
 (`.xiidm`), PSS/E (`.raw`, `.rawx`), PowerFactory (`.dgs`), pandapower (`.json`) and directories of CGMES
 profiles, and gives the same results.
 
@@ -14,7 +14,7 @@ profiles, and gives the same results.
 |---|---|
 | `list_networks` | the networks below a directory, with their format |
 | `summary` | size, bus types, voltage levels, tap changers, regulating controls, areas, and the importer's notes |
-| `power_flow` | an AC power flow, with the outer loops `gridox solve` offers as flags (`control_taps`, `enforce_q_limits`, `distribute_slack`, `area_interchange`, `control_remote_voltage`) |
+| `power_flow` | an AC power flow: convergence, losses, slack injection, voltage extremes and largest flows, with the outer loops `gridox solve` offers as flags (`control_taps`, `enforce_q_limits`, `distribute_slack`, `area_interchange`, `control_remote_voltage`) |
 | `results` | the buses or branches of the last `power_flow` on a network, filtered by name and sorted |
 
 Every tool reads; none writes a file. Output is plain text sized for a model's context: long

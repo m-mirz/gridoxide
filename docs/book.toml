@@ -5,4 +5,3 @@ language = "en"
 
 [output.html]
 mathjax-support = true
-additional-css = ["theme/custom.css"]

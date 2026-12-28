@@ -46,7 +46,7 @@ page says so.
 - **[Remedial Action Optimization](./rao/index.md)** — given contingencies, monitored elements and
   the actions an operator may take, what to do: margins, the linear program over continuous
   controls, and the search tree over discrete ones.
-- **[Sparse Linear Solvers](./solvers/backends.md)** — the five interchangeable linear-solver
+- **[Sparse Linear Solvers](./solvers/backends.md)** — the four interchangeable linear-solver
   backends, and a step-by-step walkthrough of the KLU algorithm all of them are measured against.
 - **[CGMES Data Model](./cgmes/index.md)** — reading ENTSO-E RDF/XML grid models, and how
   individual CIM classes map onto buses, branches, and injections.

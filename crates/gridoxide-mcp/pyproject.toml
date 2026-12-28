@@ -9,7 +9,7 @@ build-backend = "maturin"
 [project]
 name = "gridoxide-mcp"
 dynamic = ["version"]
-description = "gridmcp: an MCP server that lets an LLM chat find, summarise and solve power networks (MATPOWER, UCTE-DEF, IIDM, CGMES)"
+description = "gridmcp: an MCP server that lets an LLM chat find, summarise and solve power networks (CGMES, MATPOWER, UCTE-DEF, IIDM, PSS/E, PowerFactory, pandapower)"
 readme = "README.md"
 license = "Apache-2.0 AND BSD-3-Clause AND LGPL-2.1-or-later"
 requires-python = ">=3.8"
