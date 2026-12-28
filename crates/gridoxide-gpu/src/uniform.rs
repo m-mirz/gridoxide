@@ -4,8 +4,8 @@
 //! B systems share one sparsity pattern, analysed once; each has its own
 //! values, right-hand side and solution, in contiguous `B × nnz` and `B × n`
 //! buffers, system-major. A factorization and a solve each take a mask that
-//! selects the systems they process. The rules are the ones phase 0's probe
-//! measured on an A100 (`probes/cudss_ubatch/README.md`), and [`CpuUniformBatch`]
+//! selects the systems they process. The rules are those of
+//! cuDSS 1.0.0, measured on an A100, and [`CpuUniformBatch`]
 //! enforces them so the Newton loop is tested against the device's contract
 //! on the CPU:
 //!

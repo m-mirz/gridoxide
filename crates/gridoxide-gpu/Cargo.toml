@@ -10,7 +10,7 @@ license = "Apache-2.0"
 links = "cudss"
 # The tests and examples need gridoxide, a dev-dependency the published crate
 # cannot carry (see below), so they stay out of the package.
-exclude = ["tests/", "examples/"]
+exclude = ["tests/", "examples/", "cuda/stub/", "cudss.sh"]
 
 [dependencies]
 gridoxide-core = { path = "../gridoxide-core", version = "0.8.0" }
@@ -38,9 +38,7 @@ default = []
 # this crate, and the workspace, build and test without CUDA. Needs libclang
 # (for bindgen), CUDSS_DIR and the CUDA 12 toolkit with nvcc (CUDA_ARCH,
 # default sm_80); build.rs says what each is. On a machine without CUDA it can
-# still be type-checked against the probe's stub headers, nvcc skipped:
-#   CUDSS_DIR=<cudss> CUDA_INCLUDE_DIR=$PWD/probes/cudss_ubatch/stub \
-#     GRIDOXIDE_GPU_NO_NVCC=1 cargo check -p gridoxide-gpu --features cuda --all-targets
+# still be type-checked, against stub headers and without nvcc: `cudss.sh check`.
 cuda = ["dep:bindgen", "dep:cc"]
 
 [[example]]

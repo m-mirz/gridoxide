@@ -332,8 +332,3 @@ path = "examples/qv_probe.rs"
 name = "dc_contingencies_bench"
 path = "examples/dc_contingencies_bench.rs"
 required-features = ["matpower"]
-
-[[example]]
-name = "gpu_probe_dump"
-path = "examples/gpu_probe_dump.rs"
-required-features = ["matpower"]

@@ -3,7 +3,6 @@
 target/
 .venv/
 .git/
-probes/cudss_ubatch/work/
 testdata/
 docs/book/
 editors/
