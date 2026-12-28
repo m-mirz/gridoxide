@@ -1,5 +1,5 @@
-//! Ad-hoc runtime benchmark against a PGM-format JSON network, for comparing
-//! against power-grid-model on the same input. Not part of the test suite.
+//! Ad-hoc runtime benchmark against a PGM-format JSON network, of one
+//! backend against another. Not part of the test suite.
 //!
 //! Usage: cargo run --release --example bench_network -- <path-to-input.json> [repeat-count] [backend] [mode]
 //!

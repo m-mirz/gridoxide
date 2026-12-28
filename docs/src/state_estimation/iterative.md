@@ -130,31 +130,6 @@ the constraints.
 Second, it would speed up only Newton-Raphson. The iterative-linear method factorizes once, so what
 limits it is its **convergence rate**, not its linear algebra.
 
-### Against power-grid-model's iterations
-
-`scripts/bench/se_iterations.py` finds the iteration count of both tools the same way, since neither
-reports one through its public API: the smallest `max_iterations` budget that does not fail, by
-bisection. The two convergence criteria are the same quantity — power-grid-model's `iterate_unknown`
-returns `max over buses of |u_new − u_old|`, phase-normalized, and so does gridoxide — and both
-default to `1e-8`. The one asymmetry is that gridoxide tests the step *after* relaxation, where
-power-grid-model has no relaxation and always takes the full step.
-
-With measurements that have voltage magnitudes and branch flows
-but no bus injections:
-
-| case | buses | PGM | gridoxide |
-|---|---|---|---|
-| case14 | 14 | 15 | 19 |
-| case118 | 118 | 18 | 21 |
-| case300 | 300 | 9 | 18 |
-| case1354pegase | 1,354 | 10 | 17 |
-| case2869pegase | 2,869 | 10 | 20 |
-
-Both reach the *same answer*: max |Δu| between their solutions is 7.6e-9 to 5.2e-7 across these cases,
-agreement at their shared tolerance. A gridoxide iteration costs no more than one of
-power-grid-model's, so the difference in time is the difference in iterations. §7 of
-`scripts/bench/README.md` has the timings.
-
 ### Letting the relaxation recover
 
 The factor moves in both directions. It halves when an iteration fails to improve on the last by 10%,
@@ -174,8 +149,8 @@ The answer does not depend on any of this: damping changes the path and never th
 
 ### The relaxation is load-bearing, not overhead
 
-power-grid-model manages without damping. This iteration does not: forced undamped on these same
-documents, it does not converge at all. The step falls for three iterations and then locks onto a
+power-grid-model manages without damping. This iteration does not: forced undamped on measurements of
+voltage magnitudes and branch flows, without bus injections, it does not converge at all. The step falls for three iterations and then locks onto a
 constant, here on case300:
 
 ```text
@@ -191,7 +166,7 @@ sends `λ ≈ −1` to `≈ 0`.
 The rows responsible are the *branch-terminal power* ones. Dropping them takes the undamped step from
 1.7e-1 to 7.1e-4 — three orders of magnitude — while dropping the voltage rows changes nothing at all.
 That fits their shape: a branch row converts its reading with `I = conj(S/U_at)`, so its right-hand
-side depends on the inverse of a voltage the same row solves for, and on these documents the branch
+side depends on the inverse of a voltage the same row solves for, and with these measurements the branch
 rows outweigh the voltage rows by four orders of magnitude.
 
 Two places where gridoxide visibly departs from power-grid-model are not the cause:

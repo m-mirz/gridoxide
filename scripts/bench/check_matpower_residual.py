@@ -2,9 +2,8 @@
 """Absolute correctness check for a solved MATPOWER case — no tool used as the
 reference.
 
-`accuracy_case_suite.py` can only report how far tools drift from *each other*,
-which says nothing about which one is right. This script instead rebuilds the
-bus admittance matrix straight from the MATPOWER `.m` file, following
+Comparing tools shows how far they drift from *each other*, not which one is
+right. This script rebuilds the bus admittance matrix straight from the MATPOWER `.m` file, following
 `makeYbus.m`'s own conventions, and evaluates a converged solution against the
 original power-flow equations:
 
@@ -35,15 +34,6 @@ phase shift in these 12 cases is rounded away. Against the as-published case
 that shows up as a large residual concentrated on the shifting branches'
 endpoints; against the zeroed-shift network it vanishes, which is what
 identifies it as *that* loss rather than a solver error.
-
-Only tools reading this repo's own vendored `.m` files are meaningfully checked
-this way. gridoxide (via `matpower_to_pgm.py`'s converted JSON), PGM (the same
-JSON), and VeraGrid (the `.m` directly) all qualify. pandapower and
-lightsim2grid load `pandapower.networks.<case>()`, whose bundled copy of a case
-is not always the same data as the vendored `.m` (confirmed: the bus counts
-themselves differ on `case1354pegase`/`case2869pegase`), so a residual computed
-for them against this `.m` file measures that data difference, not solver
-accuracy — they are excluded rather than reported misleadingly.
 """
 import argparse
 import sys
@@ -53,7 +43,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cases import CASE_NAMES, matpower_filename
-from matpower_to_pgm import load_mpc
+from matpower_to_pgm import convert, load_mpc
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 MATPOWER_DIR = REPO_ROOT / "testdata" / "benchmark-grids" / "matpower"
@@ -153,9 +143,12 @@ def main():
     for case in cases:
         m_path = MATPOWER_DIR / matpower_filename(case)
         json_path = args.cache_dir / f"{case}.json"
-        if not m_path.exists() or not json_path.exists():
-            print(f"{case:<18}{'':>7}  skipped (missing input — run run_case_suite.py first)")
+        if not m_path.exists():
+            print(f"{case:<18}{'':>7}  skipped (no {m_path}: is the submodule checked out?)")
             continue
+        if not json_path.exists():
+            args.cache_dir.mkdir(parents=True, exist_ok=True)
+            convert(m_path, json_path)
         mpc = load_mpc(m_path)
         ids, ybus, base_mva = build_ybus(mpc, zero_phase_shifts=args.zero_phase_shifts)
         s_spec, bus_type = specified_injections(mpc, ids)

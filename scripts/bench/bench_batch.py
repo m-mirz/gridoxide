@@ -11,7 +11,7 @@ this script produces the number that isn't.
 Usage: python3 bench_batch.py <input.json> [backend] [n_scenarios]
 
 `backend` (default "klu_native") selects `scalar`, `block`, `klu`
-or `klu_native`, exactly as `bench_gridoxide_native.py` does. Build
+or `klu_native`. Build
 the bindings first:
 
     maturin develop -m crates/gridoxide/Cargo.toml --release --features python,klu
@@ -26,7 +26,7 @@ QSTS shape: one topology, one sparsity pattern, only injections varying — the
 case `batch::BatchSolver` is built for, where each worker amortizes a single
 symbolic factorization across its whole share of the batch.
 
-Timing methodology matches every other `bench_*.py` here: one warm-up call
+Timing: one warm-up call
 (which pays first-touch and the first symbolic factorization), then timed
 repeats, reporting the minimum.
 """

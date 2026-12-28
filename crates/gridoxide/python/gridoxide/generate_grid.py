@@ -9,10 +9,7 @@ behind an extra.
 
 Not a bit-for-bit RNG replica of the C++ mt19937_64 sequence (different RNG
 engine) -- produces a structurally equivalent radial MV/LV distribution grid
-of comparable scale, as a valid PGM JSON `input` document. Since gridoxide
-and power-grid-model are both benchmarked against this exact same generated
-JSON file in `scripts/bench/`, the comparison there is apples-to-apples
-regardless of how the topology was generated.
+of comparable scale, as a valid PGM JSON `input` document.
 
 CLI usage: `gridoxide-generate-grid <output.json> [--target-nodes N] [--seed N]`
 (installed as a console script) or `python3 -m gridoxide.generate_grid

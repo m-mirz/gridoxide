@@ -230,7 +230,7 @@ impl CudssBatch {
             // made for. Multiblock factorization and six levels of nested
             // dissection (the default is 10) take 1.3-2.7x off a batch at 1024
             // scenarios, in the same Newton steps, on half the device memory.
-            // See scripts/bench/README.md, section 11.
+            // See scripts/bench/README.md, "cuDSS's settings".
             let (multiblock, levels): (ffi::cudssFactorizationAlg_t, i32) =
                 (ffi::CUDSS_FACTORIZATION_ALG_MULTIBLOCK, 6);
             cudss(

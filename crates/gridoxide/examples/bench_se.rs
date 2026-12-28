@@ -27,65 +27,14 @@
 
 mod measured;
 
-use std::path::PathBuf;
 use std::time::Instant;
 
-use gridoxide::model::{EstimationNetwork, MeasuredAt, Model, Reading};
+use gridoxide::model::EstimationNetwork;
 use gridoxide::network::Bus;
 use gridoxide::se::nr::{SeMethod, SeOptions, SeStatus, estimate, flat_start};
 
-/// `--emit <dir>`, if given.
-fn emit_dir() -> Option<PathBuf> {
-    let args: Vec<String> = std::env::args().collect();
-    let i = args.iter().position(|a| a == "--emit")?;
-    args.get(i + 1).map(PathBuf::from)
-}
-
-/// Writes the case plus its synthesized sensors as a power-grid-model input
-/// document, in SI units.
-///
-/// Only voltage and branch-terminal sensors, so that what is timed is the size of
-/// a problem that does not depend on how each tool sums what feeds in at a bus.
-fn emit_pgm_document(dir: &std::path::Path, case: &str, model: &Model) {
-    let text = std::fs::read_to_string(measured::path(case)).expect("read before");
-    let mut doc: serde_json::Value = serde_json::from_str(&text).expect("case parses");
-    let one = |r: Option<Reading>| match r {
-        Some(Reading::One(v)) => v,
-        other => panic!("{other:?} is not a balanced reading"),
-    };
-    let number = |id: &str| id.parse::<u64>().expect("ids of the document are numbers");
-    let (mut voltage, mut power) = (Vec::new(), Vec::new());
-    for (k, (_, m)) in model.measurements.iter().enumerate() {
-        let id = 1_000_000 + k;
-        match &m.at {
-            MeasuredAt::Node(node) => voltage.push(serde_json::json!({
-                "id": id,
-                "measured_object": number(node),
-                "u_measured": one(m.voltage) * 1e3,
-                "u_sigma": (one(Some(m.sigma)) * 1e3).max(1.0),
-            })),
-            MeasuredAt::Branch { id: branch, end } => power.push(serde_json::json!({
-                "id": id,
-                "measured_object": number(branch),
-                "measured_terminal_type": end,
-                "p_measured": one(m.p) * 1e6,
-                "q_measured": one(m.q) * 1e6,
-                "power_sigma": measured::SIGMA_MVA * 1e6,
-            })),
-            _ => {}
-        }
-    }
-    doc["data"]["sym_voltage_sensor"] = serde_json::Value::Array(voltage);
-    doc["data"]["sym_power_sensor"] = serde_json::Value::Array(power);
-    std::fs::create_dir_all(dir).ok();
-    std::fs::write(dir.join(format!("{case}_se.json")), doc.to_string()).ok();
-}
-
 fn main() {
-    let mut cases: Vec<String> = std::env::args()
-        .skip(1)
-        .take_while(|a| a != "--emit")
-        .collect();
+    let mut cases: Vec<String> = std::env::args().skip(1).collect();
     if cases.is_empty() {
         cases = [
             "case14",
@@ -111,11 +60,6 @@ fn main() {
                 continue;
             }
         };
-        // `--emit <dir>` writes the augmented PGM document so another tool can
-        // estimate from byte-identical sensors; see scripts/bench/bench_se_pgm.py.
-        if let Some(dir) = emit_dir() {
-            emit_pgm_document(&dir, case, &model);
-        }
         let net = EstimationNetwork::balanced(&model, true).unwrap();
         let rows = net.rows(&model).unwrap().rows;
 
