@@ -303,8 +303,7 @@ impl Model {
     /// An area's generators share what it has to move by their output. What the model's areas have
     /// no say in is the one with the angle reference: its export follows from the others' and the
     /// losses. See [`AreaInterchange`](crate::powerflow::outerloop::AreaInterchange) for why, and
-    /// [`PowerFlow::areas`] for the result. It may take more passes than
-    /// [`PowerFlowOptions::max_outer_iter`] has by default.
+    /// [`PowerFlow::areas`] for the result.
     pub fn area_interchange(&self) -> Result<AreaDefinition, ModelError> {
         self.balanced()?.area_definition(self)
     }

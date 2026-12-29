@@ -109,7 +109,7 @@ pub struct SolveArgs {
     #[arg(long, value_name = "N", default_value_t = 30)]
     pub max_iter: usize,
     /// Outer-loop rounds
-    #[arg(long, value_name = "N", default_value_t = 40)]
+    #[arg(long, value_name = "N", default_value_t = 200)]
     pub max_outer: usize,
     /// Tap steps a changer may move per round
     #[arg(long, value_name = "N", default_value_t = 3)]

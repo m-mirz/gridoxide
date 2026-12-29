@@ -68,7 +68,9 @@ control is never left half-converged, the second is why an outer control's decis
 re-examined by the inner ones.
 
 `budget` caps total re-solves across every loop, as one shared figure rather than a per-loop
-count.
+count. It has to leave room for the outer loops: sharing the imbalance takes seven to ten solves each
+time it has its turn, and it has one after every switch of a machine at its reactive limit. A run that
+spends the budget says so, as the loops that did not get their turn hold nothing. The default is 200.
 
 ### Ordering is a physical claim
 

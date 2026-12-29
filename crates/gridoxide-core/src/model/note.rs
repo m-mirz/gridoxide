@@ -208,6 +208,8 @@ pub enum Kind {
     PastActiveLimit,
     /// An area short of its export.
     ExportNotHeld,
+    /// The controls of a power flow were not settled when it stopped solving again for them.
+    ControlsNotSettled,
 
     // Read.
     /// What was read, counted.
@@ -251,7 +253,9 @@ impl Kind {
             CostUnused | AngleLimitsUnused | MeasurementUnused | DynamicsUnused
             | VoltageLimitsUnused | TieFlowUnused | ImpedanceUnused | CostsNotRead
             | UnknownVoltageLevel | RecordUnused | OtherModel => Group::Unused,
-            PastReactiveLimit | PastActiveLimit | ExportNotHeld => Group::PastLimit,
+            PastReactiveLimit | PastActiveLimit | ExportNotHeld | ControlsNotSettled => {
+                Group::PastLimit
+            }
             Counted => Group::Read,
         }
     }

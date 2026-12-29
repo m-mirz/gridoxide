@@ -121,6 +121,10 @@ pub struct PowerFlowOptions {
     /// capping trades passes for stability.
     pub tap_max_shift: i32,
     /// Cap on total outer-loop re-solves across every configured loop.
+    ///
+    /// The loops take turns, and each may need several solves every time: sharing the imbalance
+    /// takes some seven to ten, again after each time machines reach a reactive limit. A solve that
+    /// uses this up ends with the later loops not heard, their limits and targets not held.
     pub max_outer_iter: usize,
     /// Susceptance choice and transformer-ratio handling for
     /// [`PowerFlowMethod::Dc`] and for [`PowerFlowInit::Dc`].
@@ -141,7 +145,7 @@ impl Default for PowerFlowOptions {
             control_taps: false,
             control_remote_voltage: false,
             tap_max_shift: 3,
-            max_outer_iter: 10,
+            max_outer_iter: 200,
             dc: crate::powerflow::linear::DcOptions::default(),
         }
     }

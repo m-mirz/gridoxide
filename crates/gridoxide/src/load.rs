@@ -155,7 +155,7 @@ impl Default for SolveSettings {
             control_remote_voltage: false,
             tol: 1e-8,
             max_iter: 30,
-            max_outer: 40,
+            max_outer: 200,
             max_tap_shift: 3,
         }
     }

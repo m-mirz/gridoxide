@@ -2275,3 +2275,46 @@ fn a_batch_follows_the_model_and_its_copies() {
     assert!(after.iter().zip(&before).any(|(a, b)| (a - b).abs() > 1e-4));
     assert_eq!(alone(&copy), of_copy);
 }
+
+/// Reactive limits hold however the imbalance is shared, and a solve that stops before they do says
+/// so.
+#[test]
+fn reactive_limits_hold_whoever_shares_the_imbalance() {
+    use gridoxide::model::{ImbalanceSharing, Kind};
+    let (model, _) = gridoxide::load::open(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testdata/benchmark-grids/matpower/case1354pegase.m"
+    ))
+    .unwrap();
+    let solve = |sharing, max_outer_iter: Option<usize>| {
+        let mut options = PowerFlowOptions {
+            enforce_q_limits: true,
+            distribute_slack: model.slack_distribution(sharing).unwrap(),
+            ..Default::default()
+        };
+        options.max_outer_iter = max_outer_iter.unwrap_or(options.max_outer_iter);
+        let flow = model.power_flow(options).unwrap();
+        assert!(flow.converged);
+        let past = (model.generators.iter())
+            .filter(|(id, g)| {
+                let q = flow.generators.get(id).unwrap().q;
+                g.q_max.is_some_and(|max| q > max + 1e-3)
+                    || g.q_min.is_some_and(|min| q < min - 1e-3)
+            })
+            .count();
+        let noted = flow
+            .notes
+            .iter()
+            .any(|n| n.kind == Kind::ControlsNotSettled);
+        (past, noted)
+    };
+    for sharing in [
+        ImbalanceSharing::Reference,
+        ImbalanceSharing::Capability,
+        ImbalanceSharing::Equal,
+    ] {
+        assert_eq!(solve(sharing, None), (0, false), "{sharing:?}");
+    }
+    let (past, noted) = solve(ImbalanceSharing::Capability, Some(5));
+    assert!(past > 0 && noted);
+}
