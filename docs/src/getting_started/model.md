@@ -343,6 +343,9 @@ contingency takes the angle reference away, the largest generator left there tha
 becomes it. See [Security Analysis and the SAR](../cgmes/security_analysis.md) for CGMES's
 contingencies and results.
 
+It stops at what an outage overloads. In Rust, `Model::cascade` goes on, with the overloaded branches
+out as well, until nothing else trips: see [Cascading Outages](../powerflow/cascade.md).
+
 ## Simulation over time
 
 `m.simulate(events)` finds how the machines and voltages move after a disturbance, from the state a power

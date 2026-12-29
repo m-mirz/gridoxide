@@ -31,6 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 pub mod balanced;
 mod batch;
+mod cascade;
 pub mod cost;
 mod dc;
 mod dc_power_flow;
@@ -52,6 +53,7 @@ pub mod unbalanced;
 
 pub use balanced::{BalancedNetwork, Solved};
 pub use batch::{BatchInput, BatchOptions, Change, PowerFlows, Start, Sweep};
+pub use cascade::{Cascade, CascadeEnd, CascadeOptions, CascadeRound, Trip};
 pub use dc::{DcGrid, DcPoint};
 pub use dc_power_flow::{DcContingencies, DcPowerFlow};
 pub use equipment::{

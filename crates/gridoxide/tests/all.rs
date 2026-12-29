@@ -36,6 +36,9 @@ mod branch_flow_test;
 #[cfg(feature = "capi")]
 #[path = "capi_test.rs"]
 mod capi_test;
+#[cfg(feature = "matpower")]
+#[path = "cascade_test.rs"]
+mod cascade_test;
 #[cfg(all(feature = "cgmes", feature = "dynamics"))]
 #[path = "cgmes_dynamics_test.rs"]
 mod cgmes_dynamics_test;
