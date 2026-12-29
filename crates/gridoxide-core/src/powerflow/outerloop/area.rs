@@ -193,6 +193,8 @@ pub struct AreaInterchange {
     areas: AreaDefinition,
     report: AreaInterchangeReport,
     exhausted: bool,
+    /// Passes since the loop last settled.
+    passes: usize,
 }
 
 impl AreaInterchange {
@@ -201,6 +203,7 @@ impl AreaInterchange {
             areas,
             report: AreaInterchangeReport::default(),
             exhausted: false,
+            passes: 0,
         }
     }
 
@@ -278,6 +281,9 @@ impl OuterLoop for AreaInterchange {
 
     fn check(&mut self, ctx: &mut OuterLoopContext<'_, '_>) -> OuterLoopStatus {
         if self.exhausted {
+            // Of this turn only: what another loop changes next is to be shared out again.
+            self.exhausted = false;
+            self.passes = 0;
             return OuterLoopStatus::Stable;
         }
         if ctx.net.lines.is_empty() && ctx.net.transformers.is_empty() {
@@ -288,6 +294,7 @@ impl OuterLoop for AreaInterchange {
             );
         }
         self.report.outer_iterations += 1;
+        self.passes += 1;
 
         let n_areas = self.areas.n_areas();
         let interchange = Self::measure(
@@ -383,9 +390,11 @@ impl OuterLoop for AreaInterchange {
 
         if worst <= self.areas.tolerance {
             self.report.converged = true;
+            self.passes = 0;
             return OuterLoopStatus::Stable;
         }
 
+        self.report.converged = false;
         for (i, amount) in updates {
             ctx.net.buses[i].p_spec += amount;
             self.report.shift[i] += amount;
@@ -393,7 +402,7 @@ impl OuterLoop for AreaInterchange {
 
         // The cap is spent on this redistribution: re-solve once more so the
         // returned state matches the final schedules, then accept it.
-        if self.report.outer_iterations >= self.areas.max_outer_iter.max(1) {
+        if self.passes >= self.areas.max_outer_iter.max(1) {
             self.exhausted = true;
         }
         OuterLoopStatus::Unstable

@@ -127,6 +127,8 @@ pub struct DistributedSlack {
     /// Set once the pass cap is hit, so the pass after the final redistribution
     /// accepts the state rather than starting another round.
     exhausted: bool,
+    /// Passes since the loop last settled.
+    passes: usize,
 }
 
 impl DistributedSlack {
@@ -135,6 +137,7 @@ impl DistributedSlack {
             distribution,
             report: SlackDistributionReport::default(),
             exhausted: false,
+            passes: 0,
         }
     }
 
@@ -170,9 +173,13 @@ impl OuterLoop for DistributedSlack {
 
     fn check(&mut self, ctx: &mut OuterLoopContext<'_, '_>) -> OuterLoopStatus {
         if self.exhausted {
+            // Of this turn only: what another loop changes next is to be shared out again.
+            self.exhausted = false;
+            self.passes = 0;
             return OuterLoopStatus::Stable;
         }
         self.report.outer_iterations += 1;
+        self.passes += 1;
 
         let (p_calc, _) = power_injections(ctx.net.buses, ctx.net.ybus);
         let mut residual = Vec::with_capacity(ctx.islands.len());
@@ -226,9 +233,11 @@ impl OuterLoop for DistributedSlack {
 
         if worst <= self.distribution.tolerance {
             self.report.converged = true;
+            self.passes = 0;
             return OuterLoopStatus::Stable;
         }
 
+        self.report.converged = false;
         for (i, amount) in updates {
             ctx.net.buses[i].p_spec += amount;
             self.report.shift[i] += amount;
@@ -236,7 +245,7 @@ impl OuterLoop for DistributedSlack {
 
         // The cap is spent on this redistribution: re-solve once more so the
         // returned state matches the final schedules, then accept it.
-        if self.report.outer_iterations >= self.distribution.max_outer_iter.max(1) {
+        if self.passes >= self.distribution.max_outer_iter.max(1) {
             self.exhausted = true;
         }
         OuterLoopStatus::Unstable

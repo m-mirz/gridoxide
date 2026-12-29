@@ -78,6 +78,18 @@ impl BalancedNetwork {
             self.outputs(model, buses, &supplied, &by_grid, &rest, &extra, &mut notes)?;
         note_generators_past_limits(model, &generators, &extra, &mut notes);
         let areas = self.area_exports(model, buses, transformers, outer, &mut notes);
+        if let Some(loops) = outer.and_then(|o| o.report.as_ref())
+            && loops.budget_exhausted
+        {
+            notes.push(Note::about(
+                Kind::ControlsNotSettled,
+                format!(
+                    "the controls were not settled after {} more solves: reactive limits, tap \
+                     positions and the sharing of the imbalance may not hold",
+                    loops.total_iterations
+                ),
+            ));
+        }
         for (id, _) in converters.iter().filter(|(_, c)| c.p != 0.0) {
             if !voltages.contains(&model.converters.get(id).expect("its id").node) {
                 notes.push(Note::on(

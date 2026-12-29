@@ -500,3 +500,44 @@ fn the_slacks_own_schedule_is_respected() {
         "unscheduled shifted {without}, scheduled {with_schedule} — the 0.25 should show"
     );
 }
+
+/// The passes the loop may take are for one turn: what another loop changes after it gave up is
+/// shared out as well.
+#[test]
+fn a_change_after_the_cap_is_shared_too() {
+    use gridoxide::powerflow::outerloop::{OuterLoopContext, OuterLoopStatus};
+
+    /// Draws more at the load, once.
+    struct MoreLoad(bool);
+    impl OuterLoop for MoreLoad {
+        fn name(&self) -> &'static str {
+            "MoreLoad"
+        }
+        fn check(&mut self, ctx: &mut OuterLoopContext<'_, '_>) -> OuterLoopStatus {
+            if std::mem::replace(&mut self.0, true) {
+                return OuterLoopStatus::Stable;
+            }
+            ctx.net.buses[3].p_spec -= 0.5;
+            OuterLoopStatus::Unstable
+        }
+    }
+
+    let (mut buses, mut ybus) = ring();
+    let mut distribution = SlackDistribution::uniform(&buses);
+    distribution.max_outer_iter = 2;
+    let mut slack = DistributedSlack::new(distribution);
+    let mut more = MoreLoad(false);
+    let mut ctx = SolveContext::new(&mut buses, &mut ybus);
+    let mut list: Vec<&mut dyn OuterLoop> = vec![&mut slack, &mut more];
+    gridoxide::powerflow::outerloop::solve_with_loops(
+        &mut ctx,
+        1e-10,
+        20,
+        JacobianBackend::default(),
+        &mut list,
+        50,
+    );
+    // A third each of 0.5 before, 0.5 more, and the losses.
+    let shift = slack.into_report().shift;
+    assert!(shift.iter().take(3).all(|s| *s > 1.0 / 3.0), "{shift:?}");
+}

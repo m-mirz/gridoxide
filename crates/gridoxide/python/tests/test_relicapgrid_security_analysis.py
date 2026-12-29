@@ -166,8 +166,8 @@ def test_the_counts():
     after = [v for v in violations() if v["contingency"]]
     violated = {terminal_of(v) for v in base}
     new = [v for v in after if terminal_of(v) not in violated]
-    assert (len(base), len(after)) == (11, 3364)
-    assert (len(new), len({v["contingency"] for v in new}), len({terminal_of(v) for v in new})) == (214, 81, 54)
+    assert (len(base), len(after)) == (11, 3358)
+    assert (len(new), len({v["contingency"] for v in new}), len({terminal_of(v) for v in new})) == (208, 81, 52)
 
 
 def test_all_that_stall_are_espheims():
@@ -175,7 +175,7 @@ def test_all_that_stall_are_espheims():
 
 
 @pytest.mark.parametrize("sharing, solved, stalled, base, behind_reference", [
-    ("capability", 301, 22, 11, (2, 194)),
+    ("capability", 301, 22, 11, (0, 0)),
     ("reference", 310, 13, 17, (296, 525)),
     ("equal", 285, 38, 19, (0, 0)),
 ])
@@ -188,15 +188,12 @@ def test_the_answer_depends_on_who_takes_the_imbalance(sharing, solved, stalled,
     assert (len({v["contingency"] for v in found}), round(max((v["percent"] for v in found), default=0))) == behind_reference
 
 
-@pytest.mark.parametrize("sharing, flow", [
-    ("reference", (-1.53093, 0.961664)),    # the supplied SAR's
-    ("capability", (-1.55864, 0.979070)),   # the CGM's own SvPowerFlow
-])
-def test_the_supplied_sars_one_base_case(sharing, flow):
-    """The charging of a dead-end line, so the voltage it is at. It is little evidence for a sharing."""
+@pytest.mark.parametrize("sharing", ["reference", "capability"])
+def test_the_supplied_sars_one_base_case(sharing):
+    """The charging of a dead-end line, so the voltage it is at. It is no evidence for a sharing."""
     [at] = [at for at, terminal in terminals().items() if terminal == SUPPLIED_TERMINAL]
     found = next(f for (b, end), f in analysis(sharing).base_flows.items() if (norm(b), end) == at)
-    assert (found["p"], found["q"]) == pytest.approx(flow, abs=0.01)
+    assert (found["p"], found["q"]) == pytest.approx((-1.53093, 0.961664), abs=0.003)
 
 
 def test_the_cgms_state_leaves_the_imbalance_on_one_machine():
@@ -268,7 +265,7 @@ def test_every_violation_is_in_the_dataset_as_computed():
 
 
 def test_the_datasets_results():
-    assert (len(results("ContingencyPowerFlowResult")), len(results("BaseCasePowerFlowResult"))) == (3364, 65)
+    assert (len(results("ContingencyPowerFlowResult")), len(results("BaseCasePowerFlowResult"))) == (3358, 63)
     assert sum(v["PowerFlowResult.isViolation"] == "true" for v in results("BaseCasePowerFlowResult")) == 11
 
 

@@ -61,8 +61,8 @@ cargo test --release --features cgmes relicapgrid
 | Power flow | 17 cases (report Annex 2) | 13 solve with reactive limits, 6 IGMs agreeing with their SV; 4 stall on their data and converge without limits | `test_power_flow` |
 | Boundary | 8 IGMs | merging the boundary changes no voltage | `test_the_boundary_changes_nothing` |
 | Contingencies | 325, from 7 CO files | 312 solve on the CGM without limits, the reference taking the imbalance; 13 of Espheim's stall, unexplained | `test_every_contingency_runs_on_the_cgm` |
-| Security analysis | the CGM, 325 contingencies | 301 solve, the machines sharing the imbalance; 11 base-case and 3,364 post-contingency violations | `test_the_counts` |
-| SAR | 1 dataset, 3,429 results | cimoxide reports nothing on its results, and nothing on its header the supplied SAR's does not have | `test_cimoxide_finds_nothing_on_the_results_or_new_on_the_header` |
+| Security analysis | the CGM, 325 contingencies | 301 solve, the machines sharing the imbalance; 11 base-case and 3,358 post-contingency violations | `test_the_counts` |
+| SAR | 1 dataset, 3,421 results | cimoxide reports nothing on its results, and nothing on its header the supplied SAR's does not have | `test_cimoxide_finds_nothing_on_the_results_or_new_on_the_header` |
 
 ---
 
@@ -220,13 +220,13 @@ and the base case of each terminal a contingency violates. See [Security Analysi
 | Contingencies solved / not converging | 301 / 22, Espheim's; the profile has no place for these, so they are not in the SAR |
 | Contingencies not solved | 2, of what the model does not have: one of two busbar sections, and one of a transformer the TP has on no node |
 | Base-case violations of PATL | 11 |
-| Contingency results | 3,364, on 300 contingencies |
-| Of those, on a limit the base case does not violate | 214, on 81 contingencies and 54 terminals |
-| Base cases of other terminals, given for comparison | 54, for 3,429 results in the dataset |
+| Contingency results | 3,358, on 300 contingencies |
+| Of those, on a limit the base case does not violate | 208, on 81 contingencies and 52 terminals |
+| Base cases of other terminals, given for comparison | 52, for 3,421 results in the dataset |
 | Machines shared past their limits | none, in the base case or any contingency solved |
 
-The largest of the 214 are `BO-TR2_3` at 194% after `CO1_CL7_and_CT72_T1_LAST`, `68-81` at 192% and `65-68` at 178% after
-`CO190_Aaa_1_`, and `CT11_T401` at 168% after `CO31_CT112_T401`.
+The largest of the 208 are `68-81` at 192% and `65-68` at 178% after `CO190_Aaa_1_`, and `CT11_T401` at 167% after
+`CO31_CT112_T401`.
 
 **How far the numbers can be taken.**
 
@@ -240,7 +240,7 @@ The largest of the 214 are `BO-TR2_3` at 194% after `CO1_CL7_and_CT72_T1_LAST`, 
 
   | `sharing` | Solved / stalled | Base-case violations | `BO-TR2_3`, behind the reference: contingencies, worst |
   |---|---|---|---|
-  | `capability`, by `maxOperatingP` (default) | 301 / 22 | 11 | 2, 194% |
+  | `capability`, by `maxOperatingP` (default) | 301 / 22 | 11 | none |
   | `reference`, the CGM's one reference | 310 / 13 | 17 | 296, 525% |
   | `equal`, the same for every generator bus | 285 / 38 | 19 | none |
 
@@ -249,8 +249,8 @@ The largest of the 214 are `BO-TR2_3` at 194% after `CO1_CL7_and_CT72_T1_LAST`, 
   (`test_the_cgms_state_leaves_the_imbalance_on_one_machine`). `normalPF` is scaled per IGM, so Belgovia's 2 units (700 MW)
   would take the share of Svedala's 38 (16,750 MW) (`test_normal_pf_is_scaled_per_igm`).
 - *Little outside check.* The supplied SAR has one base case, the charging of a dead-end line under 2 MW. `reference`
-  gives its flow, and `capability` the one of the CGM's SvPowerFlow, 0.03 MW apart
-  (`test_the_supplied_sars_one_base_case`). Its one contingency result is on the line that contingency trips, so there
+  and `capability` both give its flow, to 0.002 MW (`test_the_supplied_sars_one_base_case`), so it says nothing about who
+  takes the imbalance. The CGM's SvPowerFlow has 0.03 MW more. Its one contingency result is on the line that contingency trips, so there
   is nothing to compare.
 - *The limits.* Only PATL. All 578 TATLs are 500 A and none is above its PATL, so they cannot be what they say
   (`test_every_tatl_in_the_data_is_500_a_and_none_above_its_patl`). Remedial actions are not applied.

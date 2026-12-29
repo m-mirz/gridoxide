@@ -94,7 +94,8 @@ against its setpoint in addition to comparing its \\(Q\\) against its limits, no
 5. Otherwise go back to step 1. Other bus types are other equations, so `PersistentSolver` makes
    another symbolic factorization for them.
 6. If the outer-loop budget runs out without stabilizing, the run reports `budget_exhausted` rather
-   than dressing the state up as converged.
+   than dressing the state up as converged; a model's result has a note of the kind
+   `controls_not_settled`.
 
 Steps 4 and 5 are the [driver's](./outer_loops.md) job rather than this loop's: it returns
 `Unstable` after switching anything, and the driver re-solves. That separation is what lets reactive limits run *alongside*

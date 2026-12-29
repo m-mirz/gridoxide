@@ -737,10 +737,6 @@ impl PyModel {
                     .map_err(analysis_error)?,
             );
         }
-        if control_taps || control_areas {
-            // A changer moves a few positions per pass, and may have 30 to go.
-            options.max_outer_iter = 60;
-        }
         options.tol = tol.unwrap_or(options.tol);
         options.max_iter = max_iter.unwrap_or(options.max_iter);
         let result = py.detach(|| lock(&self.model).power_flow_lazy(options));

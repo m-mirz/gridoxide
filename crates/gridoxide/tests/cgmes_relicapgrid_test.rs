@@ -388,9 +388,9 @@ fn security_analysis_of_the_cgm() {
     let contingencies = read_contingencies(&decode(&co_files(&root))).expect("all outOfService");
     assert_eq!(contingencies.len(), 325);
     for (sharing, solved, stalled, base, after) in [
-        (ImbalanceSharing::Capability, 301, 22, 11, 3364),
+        (ImbalanceSharing::Capability, 301, 22, 11, 3358),
         (ImbalanceSharing::Reference, 310, 13, 17, 5168),
-        (ImbalanceSharing::Equal, 285, 38, 19, 5386),
+        (ImbalanceSharing::Equal, 285, 38, 19, 5368),
     ] {
         let options = SecurityOptions {
             sharing,
