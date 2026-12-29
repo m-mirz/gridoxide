@@ -435,7 +435,7 @@ fn dispatched(g: &Generator) -> bool {
 }
 
 /// How much a generator can be asked for, MW.
-fn capability(g: &Generator) -> f64 {
+pub(super) fn capability(g: &Generator) -> f64 {
     let p_max = g
         .p_max
         .filter(|p| g.participates && *p > 0.0 && p.is_finite());

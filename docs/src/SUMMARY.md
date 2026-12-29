@@ -24,6 +24,7 @@
 - [Multi-Island Power Flow](./powerflow/multi_island.md)
 - [Continuation Power Flow](./powerflow/continuation.md)
 - [Q-V Curves and the Reactive Margin](./powerflow/qv.md)
+- [Cascading Outages](./powerflow/cascade.md)
 
 # Sensitivity Analysis
 

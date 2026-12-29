@@ -555,7 +555,7 @@ impl Model {
 }
 
 /// The buses that branches join.
-fn joined(network: &super::BalancedNetwork) -> UnionFind {
+pub(super) fn joined(network: &super::BalancedNetwork) -> UnionFind {
     let mut found = UnionFind::new(network.buses.len());
     for line in &network.lines {
         found.union(line.from, line.to);
@@ -591,7 +591,11 @@ fn violations(
 }
 
 /// The generators that feed in other than scheduled, and past a limit.
-fn past_limits(model: &Model, state: &PowerFlow<f64>, contingency: Option<&str>) -> Vec<PastLimit> {
+pub(super) fn past_limits(
+    model: &Model,
+    state: &PowerFlow<f64>,
+    contingency: Option<&str>,
+) -> Vec<PastLimit> {
     // MW: above what the solves leave open at their tolerance.
     const NOTICED: f64 = 1e-3;
     let mut found = Vec::new();
