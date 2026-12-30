@@ -14,11 +14,6 @@ use crate::powerflow::solver::IslandStatus;
 /// to trip: a grid that runs so is not one where it trips at once.
 const RISE: f64 = 1.05;
 
-/// How often a round may be solved again to share the imbalance and hold the reactive limits. The
-/// two take turns, and sharing alone takes some ten solves each time: with fewer than both need, a
-/// solve ends with the limits not held.
-const SOLVES: usize = 200;
-
 #[derive(Clone, Copy, Debug)]
 pub struct CascadeOptions {
     /// Where a branch without a temporary limit trips, in percent of its permanent one. One with
@@ -430,7 +425,6 @@ fn solve(model: &Model, options: &CascadeOptions) -> Result<PowerFlow<f64>, Mode
         distribute_slack,
         tol: options.tol,
         max_iter: options.max_iter,
-        max_outer_iter: SOLVES,
         ..Default::default()
     })
 }
