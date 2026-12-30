@@ -1877,6 +1877,7 @@ fn _gridoxide(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<model::PyShortCircuit>()?;
     m.add_class::<model::PyFault>()?;
     m.add_class::<model::PyQvCurve>()?;
+    m.add_class::<model::PyContinuation>()?;
     m.add_class::<dc_power_flow::PyDcPowerFlow>()?;
     m.add_class::<batch::PyPowerFlows>()?;
     m.add_class::<arrays::PyArrays>()?;

@@ -45,7 +45,7 @@ use augmented::{Layout, Parametrization, dominant_index};
 use corrector::{Constraint, CorrectorStatus, Segment, zip_buses};
 pub use direction::{BaseSpec, LoadingDirection};
 pub use events::{ContinuationEvent, QLimitKind};
-use events::{Illinois, worst_violation};
+use events::{Illinois, Released, worst_violation};
 
 /// Where to stop walking.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -414,7 +414,8 @@ pub fn run_continuation(
 
 /// Runs `ReactiveLimits` exactly once against the current state.
 ///
-/// The **only** place in continuation that flips a bus type. Keeping it a call
+/// The **only** place in continuation that takes a bus's voltage from it; a bus
+/// is given it back where [`Released`] says. Keeping it a call
 /// into `outerloop::qlimits` rather than a reimplementation means the PV → PQ
 /// rule — including that it is one-directional, and that `q_spec` is pinned at
 /// the limit — is written down once in the crate and cannot drift between the
@@ -431,6 +432,15 @@ fn switch_q_limits(buses: &mut [Bus], ybus: &mut YBusSparse) -> Vec<usize> {
         let _ = limits.check(&mut lc);
     }
     limits.switches().to_vec()
+}
+
+/// Which limit a bus just switched to `PQ` was pinned at.
+fn limit_of(bus: &Bus) -> QLimitKind {
+    if bus.q_spec >= bus.q_max {
+        QLimitKind::Max
+    } else {
+        QLimitKind::Min
+    }
 }
 
 /// Predict along `tangent` by arclength `s` from `anchor`, then correct.
@@ -728,6 +738,7 @@ fn trace(
     zip: Vec<usize>,
 ) -> ContinuationCurve {
     let n_buses = buses.len();
+    let set_points: Vec<f64> = buses.iter().map(|b| b.voltage_mag).collect();
     let mut ybus = admittance_matrix(n_buses, lines, transformers, shunts);
     let (tol, max_iter) = (opts.power_flow.tol, opts.power_flow.max_iter);
     let lu_backend = opts.power_flow.backend.lu_backend();
@@ -809,6 +820,18 @@ fn trace(
         let clamped = buses[b].q_spec;
         dir.freeze_reactive(b, &mut base, clamped, 0.0);
     }
+    // Those that may hold their voltage again. Each does so once: one that then
+    // reaches a limit stays there, so that the walk cannot go back and forth at
+    // one point.
+    let mut released: Vec<Released> = base_switches
+        .iter()
+        .map(|&bus| Released {
+            bus,
+            voltage: set_points[bus],
+            limit: limit_of(&buses[bus]),
+        })
+        .collect();
+    let mut held_again = vec![false; n_buses];
 
     let p_load_base_pu: f64 = buses
         .iter()
@@ -935,12 +958,12 @@ fn trace(
         let mut event_lambda = new_lambda;
         let mut event_arc = step;
         if opts.power_flow.enforce_q_limits
-            && worst_violation(&work, &seg.q_injections(&work, &ybus)) > 0.0
+            && worst_violation(&work, &seg.q_injections(&work, &ybus), &released) > 0.0
         {
             hit_limit = true;
-            let f_hi = worst_violation(&work, &seg.q_injections(&work, &ybus));
+            let f_hi = worst_violation(&work, &seg.q_injections(&work, &ybus), &released);
             if opts.locate_events {
-                let f_lo = worst_violation(&anchor, &seg.q_injections(&anchor, &ybus));
+                let f_lo = worst_violation(&anchor, &seg.q_injections(&anchor, &ybus), &released);
                 if f_lo < 0.0 {
                     if let Some((l, s_at, iters)) = locate(
                         &mut seg,
@@ -956,12 +979,19 @@ fn trace(
                         f_lo,
                         f_hi,
                         new_lambda,
-                        |s, b, y| worst_violation(b, &s.q_injections(b, y)),
+                        |s, b, y| worst_violation(b, &s.q_injections(b, y), &released),
                     ) {
                         event_lambda = l;
                         event_arc = s_at;
                         corrector_iterations += iters;
                     }
+                } else if f_lo > 0.0 {
+                    // Due where the step starts: the switch before put another
+                    // machine past its limit, or the base solve left one at a
+                    // limit it need not be at.
+                    work.clone_from_slice(&anchor);
+                    event_lambda = lambda0;
+                    event_arc = 0.0;
                 }
             }
         }
@@ -977,18 +1007,39 @@ fn trace(
             lambda = event_lambda;
             arclength += event_arc;
             let switched = switch_q_limits(&mut buses, &mut ybus);
+            // A machine that holds its voltage again takes its set-point exactly,
+            // from which the located point differs by no more than the dead band and
+            // the event tolerance.
+            let mut back: Vec<usize> = Vec::new();
+            released.retain(|r| {
+                let holds = r.event(&buses) >= 0.0;
+                if holds {
+                    buses[r.bus].bus_type = BusType::PV;
+                    buses[r.bus].voltage_mag = r.voltage;
+                    back.push(r.bus);
+                }
+                !holds
+            });
+            for &bus in &back {
+                held_again[bus] = true;
+                events.push(ContinuationEvent::HeldAgain { bus, lambda });
+            }
             debug_assert!(
-                !switched.is_empty(),
+                !(switched.is_empty() && back.is_empty()),
                 "the locator must return a point at which a machine is genuinely \
                  outside its limits, or the same crossing is found forever"
             );
             for &b in &switched {
                 let clamped = buses[b].q_spec;
-                let limit = if clamped >= buses[b].q_max {
-                    QLimitKind::Max
-                } else {
-                    QLimitKind::Min
-                };
+                let limit = limit_of(&buses[b]);
+                if !held_again[b] {
+                    let voltage = buses[b].voltage_mag;
+                    released.push(Released {
+                        bus: b,
+                        voltage,
+                        limit,
+                    });
+                }
                 dir.freeze_reactive(b, &mut base, clamped, lambda);
                 events.push(ContinuationEvent::QLimit {
                     bus: b,
@@ -1026,6 +1077,12 @@ fn trace(
                 max_iter,
             );
             corrector_iterations += out.iterations;
+            // Where a machine takes its voltage back at the start of a step, the
+            // state jumps, and there may be no solution to jump to.
+            if out.status != CorrectorStatus::Converged {
+                status = ContinuationStatus::StepFloor;
+                break;
+            }
             let Some(t_new) = seg.tangent(&buses, &ybus, &border.0, &border.1, border.2) else {
                 status = ContinuationStatus::Singular;
                 break;
@@ -1048,7 +1105,9 @@ fn trace(
             // nonsense λ_max.
             if t_lambda_after < 0.0 {
                 critical = Some(build_critical(
-                    CriticalPointKind::LimitInduced { bus: switched[0] },
+                    CriticalPointKind::LimitInduced {
+                        bus: switched.first().copied().unwrap_or_else(|| back[0]),
+                    },
                     &seg,
                     &buses,
                     &tangent,

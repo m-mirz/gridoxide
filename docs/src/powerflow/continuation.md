@@ -162,11 +162,26 @@ until the machine sits on its limit. Every trial is a genuine solution of the po
 located point is a real point on the curve rather than an interpolation between two.
 
 What is *not* duplicated is the switching rule.
-[`ReactiveLimits::check`](./q_limits.md) remains the only code in the crate that flips a bus type
-and pins `q_spec` to a limit; continuation calls it once, at the located crossing. Measured against a
+[`ReactiveLimits::check`](./q_limits.md) is the only code in the crate that takes a bus's voltage from
+it and pins `q_spec` to a limit; continuation calls it once, at the located crossing. Measured against a
 brute-force bisection that uses nothing but `run_power_flow`, located events land within
 \\(10^{-6}\\) in \\(\lambda\\); switching at step granularity instead is off by \\(10^{-2}\\) to
 \\(10^{-1}\\).
+
+### Holding the voltage again
+
+`ReactiveLimits` never gives a bus its voltage back, which keeps the outer loop from oscillating. Along
+a curve that would make the margin too small. A machine at its lowest output leaves the voltage above
+its set-point; as the load grows the voltage sinks to it, and from there the machine has all its range
+to hold it. So the voltage of each machine at a limit is an event function too, and where it comes back
+to what was held, the machine holds it again (`ContinuationEvent::HeldAgain`). The crossing is located
+like any other, so the state is continuous across the switch and there is no oscillation of the
+outer loop's kind. Each machine gets its voltage back once: one that then reaches a limit stays there,
+so that a walk cannot alternate at one point.
+
+A solve of the outer loop puts all machines past a limit at it together, though some would be within
+theirs once the others are. An event that is due where a step starts is handled there, without a step,
+which brings those back at \\(\lambda = 0\\).
 
 Two loops are handled differently again. [Distributed slack](./distributed_slack.md) and
 [area interchange](./area_interchange.md) move `p_spec` as a function of the solved state — a
@@ -267,6 +282,30 @@ for event in curve.events:
     print(f"bus {event.bus} hit q_{event.limit} at lambda {event.lambda_:.6f}")
 ```
 
+From a model, by the ids of its loads, nodes and generators:
+
+```python
+found = model.continuation(enforce_q_limits=True)
+print(found.end, found.margin, found.max_growth)     # "fold", MW, and as a share of the load
+node, participation, voltage = found.weakest[0]
+print(found.growth, found.v_pu[node])                # its P-V curve
+```
+
+```rust
+use gridoxide::model::ContinuationOptions;
+
+let found = model.continuation(ContinuationOptions { enforce_q_limits: true, ..Default::default() })?;
+println!("{:.0} MW, {:?}", found.margin, found.end);
+```
+
+There the loads grow by what each load draws rather than by the net injection of its bus, generators
+feed the growth by their `p_max` unless `sharing` says otherwise, each island its own, and what they feed
+in beyond `p_max` is listed. The longest step grows with the square root of the number of buses: an
+arclength is over all unknowns together, so on a large grid a fixed one is a small change of each.
+`flow` is the grid at the end, as a power flow.
+
+On numbered buses, per unit:
+
 ```rust
 use gridoxide::analysis::continuation::{run_continuation, ContinuationOptions, LoadingDirection};
 
@@ -279,8 +318,8 @@ let curve = run_continuation(
 
 ## Limitations
 
-- **PV → PQ is one-directional**, inherited from `ReactiveLimits`. A machine that comes back into
-  range on the lower branch stays clamped, so lower-branch results are conservative.
+- **A machine holds its voltage again only once.** One that would do so a second time stays at its
+  limit.
 - **Multi-island:** one \\(\lambda\\) and one parametrization row couple every island, so
   \\(\lambda_{max}\\) is *the first island to collapse* and the weakest-bus ranking describes only
   that island.
