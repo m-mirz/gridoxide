@@ -65,6 +65,10 @@ longer", "this was a bug", "an earlier version", "now fixed" and "found while bu
 taught something that still holds, state that as a property of the method ("a split step length breaks a
 quadratic program") and leave the story to the commit message.
 
+Code examples in the docs are files in `docs/examples/`, included with
+`{{#include ../../examples/<file>:<anchor>}}`, so that CI runs them: list a `.rs` file in
+`crates/gridoxide/tests/all.rs`; a `.py` file is found by `test_docs_examples.py`.
+
 Validation results belong in the docs as they stand: what was compared, how closely it agrees, and what
 explains the rest. When a number is measured again, replace it; do not keep the old one beside it.
 

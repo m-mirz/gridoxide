@@ -261,13 +261,7 @@ curve. See [Q-V Curves](../powerflow/qv.md) for the method.
 collapses.
 
 ```python
-found = m.continuation(enforce_q_limits=True)
-found.end               # "fold", "generator_limit", or "stopped" where the margin is a lower bound
-found.margin            # MW; found.max_growth is the same as a share of found.load
-found.weakest           # the nodes that give way, the fastest first: (node, participation, voltage)
-found.growth, found.v_pu["bus 14"]    # the P-V curve of a node
-found.at_q_limit        # the generators that stopped holding their voltage, and when
-found.power_flow        # the grid at the end
+{{#include ../../examples/continuation.py:margin}}
 ```
 
 The generators feed the growth by their `p_max`, past which nothing stops them: `past_limits` lists those
