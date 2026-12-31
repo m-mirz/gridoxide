@@ -110,6 +110,9 @@ is the X-node where two areas' lines meet, and `TN_Border_AL11` carries both
 `NL-Line_1`'s and `BE-Line_3`'s tie flow. What belongs to the area is the
 *equipment*; the node is shared. So the seed is the cut branch's **far** end.
 Seeding from the named end would put every area's seed on the same border node.
+`positiveFlowIn` says so: flow in at that terminal is flow into the area. Where
+it is false the terminal is on the area's own side, and the named end is the
+seed.
 
 The sign matters as much. CGMES states `netInterchange` as an *import* —
 "positive sign means flow in to the area" — and `AreaDefinition::targets` is an

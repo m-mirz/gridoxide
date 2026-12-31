@@ -407,6 +407,41 @@ fn control_areas_are_what_their_tie_flows_enclose() {
     }
 }
 
+/// A tie flow at the boundary counts what flows in there as flowing into the area. At the other end
+/// of the same line it is the other way round, and the area is the same.
+#[test]
+fn a_tie_flow_may_be_at_either_end_of_its_line() {
+    let Some(dir) = conformity("MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged") else {
+        return;
+    };
+    let mut ds = decode(&[dir]);
+    let areas = |ds: &CimDataset| -> Vec<Option<String>> {
+        let model = to_model(ds, BusBranchFromTp).unwrap();
+        model.nodes.iter().map(|(_, n)| n.area.clone()).collect()
+    };
+    let at_the_boundary = areas(&ds);
+
+    let id = |reference: &str| reference.trim_start_matches('#').to_string();
+    let equipment = |terminal: &str| {
+        let terminal = ds.entries.get(terminal).unwrap();
+        id(terminal.get_ref("Terminal.ConductingEquipment").unwrap())
+    };
+    let mut turned = String::new();
+    for tie in &ds.by_type["TieFlow"] {
+        let terminal = id((ds.entries[tie].get_ref("TieFlow.Terminal")).unwrap());
+        let of = equipment(&terminal);
+        let other = (ds.by_type["Terminal"].iter())
+            .find(|t| **t != terminal && equipment(t) == of)
+            .unwrap();
+        turned += &format!(
+            "<cim:TieFlow rdf:about=\"#{tie}\"><cim:TieFlow.Terminal rdf:resource=\"#{other}\"/>\
+             <cim:TieFlow.positiveFlowIn>false</cim:TieFlow.positiveFlowIn></cim:TieFlow>"
+        );
+    }
+    merge_ssh(&mut ds, &turned);
+    assert_eq!(areas(&ds), at_the_boundary);
+}
+
 /// SmallGrid's published state is on its schedule, and MicroGrid's is not until it is held.
 #[test]
 fn control_areas_export_what_their_documents_schedule() {
