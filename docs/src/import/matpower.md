@@ -6,21 +6,11 @@ function that assigns literal matrices to `mpc.baseMVA`, `mpc.bus`, `mpc.gen`
 and `mpc.branch`, and those four are what is read.
 
 ```rust
-use gridoxide::powerflow::{NetworkView, PowerFlowOptions, run_power_flow};
-
-let net = gridoxide::matpower::read("case118.m")?;
-let network = NetworkView {
-    lines: &net.lines,
-    transformers: &net.transformers,
-    shunts: &net.shunts,
-    ..Default::default()
-};
-let report = run_power_flow(net.buses, network, PowerFlowOptions { tol: 1e-8, ..Default::default() });
+{{#include ../../examples/power_flow.rs:matpower}}
 ```
 
 ```python
-result = gridoxide.Model.load("case118.m").power_flow(tol=1e-8)
-result.v_pu["bus 118"]
+{{#include ../../examples/power_flow.py:tolerance}}
 ```
 
 From the command line, `gridox solve case118.m`. Behind the `matpower`

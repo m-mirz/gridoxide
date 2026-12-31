@@ -135,19 +135,11 @@ From a model, by node id, the voltages per unit of the node's nominal one and th
 MVAr:
 
 ```python
-curve = model.qv_curve("14", v_min=0.20)
-print(curve.status, curve.nose["margin"])
-for v, q in zip(curve.voltage, curve.q):
-    print(v, q)
+{{#include ../../examples/qv.py:curve}}
 ```
 
 ```rust
-use gridoxide::model::QvOptions;
-
-let curve = model.qv_curve("14", QvOptions { v_min: 0.2, ..Default::default() })?;
-if let Some(nose) = &curve.nose {
-    println!("{:.1} MVAr at |V| = {:.4}", nose.margin, nose.voltage);
-}
+{{#include ../../examples/qv.rs:curve}}
 ```
 
 `gridoxide::analysis::qv::qv_curve` is the same sweep on numbered buses, per unit.

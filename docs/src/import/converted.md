@@ -7,8 +7,7 @@
 | pandapower 3 or later | `.json`, from its `to_json` |
 
 ```python
-m = gridoxide.Model.load("grid.raw")
-m.power_flow().v_pu
+{{#include ../../examples/load.py:psse}}
 ```
 
 On the command line it is `gridox solve grid.raw`, and the other commands that take a network read these
@@ -65,7 +64,7 @@ The ids are mRIDs, and `name` is what the file calls an element. Reading a file 
 renaming it gives others.
 
 ```python
-by_name = {node.name: id for id, node in m.nodes.items()}
+{{#include ../../examples/load.py:names}}
 ```
 
 ## Costs and measurements

@@ -66,8 +66,8 @@ taught something that still holds, state that as a property of the method ("a sp
 quadratic program") and leave the story to the commit message.
 
 Code examples in the docs are files in `docs/examples/`, included with
-`{{#include ../../examples/<file>:<anchor>}}`, so that CI runs them: list a `.rs` file in
-`crates/gridoxide/tests/all.rs`; a `.py` file is found by `test_docs_examples.py`.
+`{{#include ../../examples/<file>:<anchor>}}`, so that CI runs them. List a `.rs` file in
+`docs/examples/mod.rs`; `test_docs_examples.py` finds a `.py` file, and has the grids that these name.
 
 Validation results belong in the docs as they stand: what was compared, how closely it agrees, and what
 explains the rest. When a number is measured again, replace it; do not keep the old one beside it.

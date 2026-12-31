@@ -7,13 +7,7 @@ the contingencies can come from a dataset of the Contingency (CO) profile, and t
 as one of the `SecurityAnalysisResult` (SAR) profile.
 
 ```python
-import gridoxide
-
-m = gridoxide.Model.load(profiles, buses="reported")
-analysis = m.security_analysis(gridoxide.read_contingencies(co_files))
-print(analysis.solved, analysis.stalled, analysis.violations[:1])
-xml = analysis.to_sar(profiles, co_files, publisher=..., is_version_of=..., rights_holder=...,
-                      generated_at=..., title=..., description=...)
+{{#include ../../examples/security_analysis_cgmes.py:sar}}
 ```
 
 ```bash

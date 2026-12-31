@@ -4,19 +4,7 @@ A `Model` is a grid as its equipment: loads, generators, lines, transformers, sw
 change it, and run several analyses on it.
 
 ```python
-import gridoxide
-
-m = gridoxide.Model.load("case14.m")
-before = m.power_flow()
-
-m.loads["load 9"].p = 50                        # MW
-m.lines["branch 1"].in_service = False
-after = m.power_flow()
-print(after.v_pu["bus 9"] - before.v_pu["bus 9"])
-
-variant = m.copy()                              # changes apart from m
-variant.generators["gen 2"].p_max = 60
-print(variant.optimal_power_flow().cost)
+{{#include ../../examples/model.py:change}}
 ```
 
 In Rust it is `gridoxide::model::Model`, and `gridoxide::load::model` reads a file into one.
@@ -60,8 +48,7 @@ the EQ has no `ConnectivityNode`s.
 Names are in an element's `name`, since they need not be unique:
 
 ```python
-by_name = {load.name: id for id, load in m.loads.items()}
-m.loads[by_name["Load A"]].p = 250
+{{#include ../../examples/model.py:names}}
 ```
 
 - **Limits** of machines come from their `GeneratingUnit`s and capability curves, those of nodes from
@@ -116,10 +103,7 @@ nominal voltage is taken to be at 1 kV, so its voltages read as per unit.
 `p` and `q` of a load or generator are a total, or a value for each of phases a, b and c:
 
 ```python
-m.loads["4"].p = 0.9                            # 0.3 MW in each phase
-m.loads["4"].p = [0.5, 0.2, 0.2]
-m.power_flow()                                  # balanced
-m.power_flow(three_phase=True)                  # a tuple per value
+{{#include ../../examples/three_phase.py:phases}}
 ```
 
 Which analysis runs is independent of how the data is given. The balanced one solves one equivalent
@@ -148,12 +132,13 @@ A tap changer's `control` says what it is there to hold, the voltage of a node i
 power into a line or transformer in MW:
 
 ```python
-t.tap = {**t.tap, "control": {"holds": "voltage", "node": "b", "target": 20.5, "deadband": 0.3}}
-t.tap = {**t.tap, "control": {"holds": "active_power", "branch": "line 4", "end": 0,
-                              "target": 100, "deadband": 10}}
+{{#include ../../examples/tap_control.py:voltage}}
+```
 
-result = m.power_flow(control_taps=True)
-result.taps     # [{"transformer": "t", "winding": 0, "before": 0, "position": 4, "outcome": ...}]
+or, for a power:
+
+```python
+{{#include ../../examples/tap_control.py:power}}
 ```
 
 Without `control_taps` every tap changer stays at its position. With it, they move in whole steps until
@@ -167,12 +152,7 @@ A converter is between an AC node and two DC nodes, the positive one first. The 
 current returns from: earth, a neutral, or the negative pole.
 
 ```python
-m.dc_nodes.add("a+")
-m.dc_nodes.add("b+")
-m.dc_nodes.add("earth", ground=0)                   # ohm; without it a node has no connection to earth
-m.dc_lines.add("cable", **{"from": "a+"}, to="b+", r=2)
-m.converters.add("a", node="1", dc_nodes=["a+", "earth"], control={"holds": "dc_voltage", "target": 200})
-m.converters.add("b", node="2", dc_nodes=["b+", "earth"], control={"holds": "power", "target": -50})
+{{#include ../../examples/dc_link.py:link}}
 ```
 
 A converter's `control` says what it holds with its active power:
@@ -205,12 +185,7 @@ A node's `area` names the area it is in. An area's `export` is the active power 
 out, negative for an import:
 
 ```python
-m.areas.add("west")
-m.areas.add("east", export=-10)
-m.nodes["n1"].area = "west"
-
-m.power_flow().areas                        # {"west": 31.2, "east": 29.9}: what they do export
-result = m.power_flow(control_areas=True)   # moves the generators until each has its export
+{{#include ../../examples/areas.py:areas}}
 ```
 
 An area's export is the power into its lines and transformers to elsewhere, measured at its own side,
@@ -246,10 +221,7 @@ together, so one is past a limit only where all are; `notes` names each generato
 Voltages are per unit of the node's nominal one.
 
 ```python
-curve = m.qv_curve("bus 14", v_min=0.2)
-curve.status            # "nose_found", or "nose_not_reached" where the margin is a lower bound
-curve.nose["margin"]    # MVAr
-curve.voltage, curve.q  # the curve, from the highest voltage down
+{{#include ../../examples/qv.py:curve}}
 ```
 
 What holds the node is a condenser without limits. A node that holds the angle reference has no
@@ -275,16 +247,7 @@ MATPOWER's `rundcpf` does. The result keeps the factorization of the susceptance
 sensitivity factor and each outage after it is one solve against it.
 
 ```python
-dc = m.dc_power_flow()                 # approximation="ignore_g" for b = x/(r²+x²)
-dc.branches, dc.flows                  # MW into each branch at its `from` end
-dc.nodes, dc.angles                    # degrees, for the nodes with supply
-dc.ptdf_column("bus 7")                # per branch, what one MW more at the node adds
-dc.ptdf_row("line 3")                  # per node, the same for one branch, in one solve
-dc.lodf_column("line 3")               # per branch, its share of line 3's flow if that goes out
-dc.outage_flows(["line 3", "line 5"])  # the flows after both go out together
-dc.separates("line 3")                 # whether its outage cuts the grid apart
-dc.flow_changes({"bus 7": 10, "bus 9": -10})
-angles, flows, solved = dc.contingencies(dc.branches)  # each out on its own, in parallel
+{{#include ../../examples/dc_power_flow.py:factors}}
 ```
 
 What is per branch is a list in the order of `branches`, and what is per node one in the order of
@@ -302,17 +265,7 @@ The result is of the model as it was: after a change, call `dc_power_flow()` aga
 [IEC 60909](../short_circuit/iec60909.md):
 
 ```python
-r = m.short_circuit("4")                    # three-phase, at node 4
-f = r.faults[0]
-f.ik, f.peak, f.breaking                    # A
-r.lines["line 4"]                           # phases a, b, c into it at each end, as complex numbers
-r.external_grids, r.generators              # what each feeds in
-
-r = m.short_circuit({"node": "4", "type": "single_phase_to_ground", "phase": "b", "r": 0.1})
-abs(r.voltages["4"][1])                     # per unit
-
-m.short_circuit_currents("two_phase")       # A, at every node
-m.short_circuit("4", scaling="min")         # the smallest current, which protection has to notice
+{{#include ../../examples/short_circuit.py:faults}}
 ```
 
 The types are `three_phase`, `single_phase_to_ground`, `two_phase` and `two_phase_to_ground`.
@@ -321,8 +274,7 @@ External grids feed in by their `short_circuit_mva`. A generator, and a motor am
 its `infeed`:
 
 ```python
-m.generators["g"].infeed = {"kind": "synchronous_machine", "rated_mva": 50, "x": 0.2}
-m.loads["m"].infeed = {"kind": "asynchronous_machine", "rated_mva": 5, "locked_rotor_current": 6}
+{{#include ../../examples/short_circuit.py:infeed}}
 ```
 
 One without it feeds nothing, so the current is too small: the result's `left_out` names it. `assumed`
@@ -338,14 +290,7 @@ nothing. See [The Short-Circuit Problem](../short_circuit/index.md) for both.
 against the limits of the branches: `rating_a` at each end, `temporary_a` and `rating_mva`.
 
 ```python
-m.lines["line 4"].rating_a = [600, 600]
-m.lines["line 4"].temporary_a = [[{"amps": 750, "duration": 900}], []]      # 750 A for 15 minutes
-
-a = m.security_analysis()                               # each branch out in turn
-a = m.security_analysis({"both": ["line 4", "gen 2"]})  # or what goes out together
-a.violations        # [{"contingency": "both", "branch": "line 7", "end": 0, "percent": 112.4, ...}]
-a.worst_flows       # by (branch, end), the highest flow after any contingency
-a.stalled           # the contingencies whose power flow did not converge
+{{#include ../../examples/security_analysis.py:outages}}
 ```
 
 An outage of a generator leaves the others to make up for it. `sharing` says how: by their `p_max`
@@ -365,18 +310,7 @@ out as well, until nothing else trips: see [Cascading Outages](../powerflow/casc
 flow finds. In Rust it needs the `dynamics` feature. It takes what each generator does:
 
 ```python
-m.generators["g"].dynamics = {
-    "kind": "synchronous_machine",
-    "machine": {"model": "gen_cls", "h": 4, "d": 10, "ra": 0, "xdp": 0.3, "mbase": 80},
-    "avr": {"model": "sexs", "k": 200, "ta": 0.1, "tb": 1, "te": 0.05},
-}
-
-r = m.simulate([
-    {"t": 1.0, "kind": "fault", "node": "b"},                   # with r and x in ohm, if wanted
-    {"t": 1.1, "kind": "clear_fault", "node": "b"},
-    {"t": 1.1, "kind": "branch_trip", "branch": "line 4"},
-], stop=10)
-r.time, r.series("g.omega"), r.series("b.vmag")                 # s, and per unit
+{{#include ../../examples/simulate.py:fault}}
 ```
 
 There are also `branch_close`, `generator_trip` and `load_step`. From CGMES the data comes from the DY
@@ -392,8 +326,7 @@ and `angle_max` of the branches. `rating_a` is the current allowed at each end. 
 `cost`, per hour over its output in MW, is dispatched between `p_min` and `p_max`, which it has to have:
 
 ```python
-g.cost = {"model": "polynomial", "coefficients": [0, 20, 0.01]}      # 20 p + 0.01 p²
-g.cost = {"model": "piecewise_linear", "points": [[0, 0], [50, 900], [100, 2100]]}
+{{#include ../../examples/costs.py:costs}}
 ```
 
 One without a cost keeps its active power, and its reactive power is free within its limits if it holds
@@ -427,24 +360,14 @@ the model as it is. A scenario is a dict of what it changes: `"loads"` by id to 
 by id to `p`, and `"out"`, the branches out of service, named as `dc_power_flow().branches` names them.
 
 ```python
-found = m.power_flows([{"out": [b]} for b in m.dc_power_flow().branches])   # AC N-1
-found = m.power_flows(
-    [{"loads": {"load 3": (30 * f, 10 * f)}} for f in (0.8, 0.9, 1.1)],
-    start="base",                       # from the solved model, for changes around it
-)
-found.status            # per scenario: "converged", "max_iterations" or "singular"
-found.nodes             # the nodes with supply, the columns of each row
-v = numpy.frombuffer(found.v_pu).reshape(len(found), -1)   # and found.angle, degrees
+{{#include ../../examples/power_flows.py:scenarios}}
 ```
 
 A sweep that changes the same loads and generators in every scenario is better given as arrays: one dict,
 with the ids once and a float64 array of a row per scenario and a column per id.
 
 ```python
-found = m.power_flows(
-    {"loads": (load_ids, p, q), "generators": (generator_ids, output)},   # MW, MVAr
-    start="base",
-)
+{{#include ../../examples/power_flows.py:arrays}}
 ```
 
 The results are those of the same changes as a dict per scenario. `GpuBatchSolver` and `GpuDcSolver`

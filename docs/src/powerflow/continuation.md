@@ -262,12 +262,7 @@ gridox continuation network.json --buses 12,13 --pickup 1,2      # a zonal stres
 ```
 
 ```python
-import gridoxide
-
-curve = gridoxide.continuation("network.json", enforce_q_limits=True)
-print(curve.lambda_max, curve.critical_kind, curve.margin_mw)
-for event in curve.events:
-    print(f"bus {event.bus} hit q_{event.limit} at lambda {event.lambda_:.6f}")
+{{#include ../../examples/continuation_file.py:curve}}
 ```
 
 From a model, by the ids of its loads, nodes and generators:
@@ -284,13 +279,7 @@ unless `sharing` says otherwise. Nothing stops them at `p_max`: `past_limits` li
 On numbered buses, per unit:
 
 ```rust
-use gridoxide::analysis::continuation::{run_continuation, ContinuationOptions, LoadingDirection};
-
-let direction = LoadingDirection::scale_loads(&buses);
-let curve = run_continuation(
-    buses, &lines, &transformers, &shunts,
-    ContinuationOptions { direction, ..Default::default() },
-);
+{{#include ../../examples/continuation.rs:buses}}
 ```
 
 ## Limitations

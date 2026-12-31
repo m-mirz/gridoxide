@@ -41,13 +41,7 @@ same.
 as many times as needed; only the first call pays for symbolic factorization.
 
 ```rust
-use gridoxide::powerflow::solver::{JacobianBackend, PersistentSolver};
-
-let mut solver = PersistentSolver::new(JacobianBackend::Klu);
-for scenario in scenarios {
-    apply_scenario(&mut buses, scenario); // changes p_spec/q_spec only
-    solver.solve(&mut buses, &ybus, 1e-6, 20);
-}
+{{#include ../../examples/solver_reuse.rs:scenarios}}
 ```
 
 Call `.reset()` (or construct a new solver) if the topology itself changes between solves. This is a

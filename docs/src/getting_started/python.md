@@ -9,12 +9,7 @@ pip install gridoxide
 Prebuilt wheels are published for Python 3.11 and later on Linux (x86_64), Windows, and macOS (arm64).
 
 ```python
-import gridoxide
-
-model = gridoxide.Model.load("SmallGrid-Merged")   # a folder of CGMES profiles
-result = model.power_flow()
-print(result.v_pu)    # node id to voltage, per unit
-print(result.angle)   # node id to angle, degrees
+{{#include ../../examples/load.py:cgmes}}
 ```
 
 Grids are loaded from CGMES profiles, MATPOWER cases and [other formats](./model.md#what-it-reads).
@@ -30,13 +25,7 @@ AC sensitivities each still read a file of their own, as does `gridoxide.dynamic
 ### The power flow's options
 
 ```python
-result = model.power_flow(
-    enforce_q_limits=True,     # a generator at a reactive limit stops holding its voltage
-    control_taps=True,         # tap changers with a `control` move to hold it
-    sharing="equal",           # who takes up the imbalance
-    init="flat",               # where Newton's method starts
-)
-result.taps, result.remote, result.notes, result.unsupplied, result.islands, result.q_limited
+{{#include ../../examples/power_flow.py:options}}
 ```
 
 - `sharing` is `"reference"` (the default: what is at the angle reference), `"capability"` (the
@@ -59,9 +48,7 @@ solve pays for it.
 A contingency that loses a shunt, a generator, a load or a converter is a change of the model:
 
 ```python
-outage = model.copy()
-outage.generators["gen 2"].in_service = False
-outage.power_flow(enforce_q_limits=True)
+{{#include ../../examples/power_flow.py:outage}}
 ```
 
 Closed switches make the nodes they join one bus. To open one, set its `open` and solve again: the
@@ -81,13 +68,7 @@ It is a class rather than a function because there is something worth keeping be
 Jacobian factorization, arbitrarily many questions.
 
 ```python
-s = gridoxide.AcSensitivityModel("grid.json")
-
-col = s.column(active_injection=2)   # bus 2 ramps — what responds?
-row = s.row(branch=8)                # branch 8 is loaded — what moves it?
-
-# Which tap has the most leverage on branch 8?
-best = max(range(s.n_branches), key=lambda b: abs(row.d_transformer_ratio[b]))
+{{#include ../../examples/ac_sensitivity.py:factors}}
 ```
 
 - `AcSensitivityModel(path, s_base_va=1e6, freq_hz=50.0, tol=1e-8, max_iter=50)` — solves the power
@@ -119,19 +100,7 @@ overloading anything*. A plain function rather than a class: each solve builds i
 so there is nothing worth keeping between calls.
 
 ```python
-import gridoxide
-
-result = gridoxide.dc_opf("grid.json")
-
-print(result.objective)                       # total cost, $/h
-for index, mw in zip(result.generator_index, result.dispatch):
-    print(index, mw)
-
-# The price spread between buses *is* the congestion.
-spread = max(result.lmp) - min(result.lmp)
-for b in result.binding:
-    print(f"branch {b.branch} at {b.flow:.1f}/{b.rate:.1f} MW, "
-          f"worth {abs(b.price):.2f} $/MWh to relieve")
+{{#include ../../examples/dc_opf.py:dispatch}}
 ```
 
 - `dc_opf(path, data_path=None, shed_price=10000.0, allow_shedding=True,
@@ -159,14 +128,7 @@ for b in result.binding:
 and losses, optimizing generator active *and* reactive output together.
 
 ```python
-r = gridoxide.ac_opf("grid.json")
-
-print(f"{r.objective:.2f} $/h in {r.iterations} iterations")
-print(f"largest violation: {r.violation:.2e} pu")
-print(f"voltage range: {min(r.magnitudes):.4f} - {max(r.magnitudes):.4f} pu")
-
-for index, p, q in zip(r.generator_index, r.p_gen, r.q_gen):
-    print(f"generator {index}: {p:8.2f} MW  {q:8.2f} MVAr")
+{{#include ../../examples/ac_opf.py:dispatch}}
 ```
 
 - `OptimalPowerFlowModel.from_matpower(path, solver="nlp", tol=1e-8, max_iter=3000)` reads a
@@ -228,10 +190,7 @@ how they compare.
 own convergence, from the model's power flow:
 
 ```python
-model = gridoxide.Model.load("case9241pegase.m")
-gpu = gridoxide.GpuBatchSolver(model, capacity=1024)  # keeps its analysis for every later call
-found = gpu.solve_sweep(scenarios)                    # as model.power_flows gives
-outages = gpu.solve_contingencies([[b] for b in model.dc_power_flow().branches])
+{{#include ../../examples/gpu.py:batch}}
 ```
 
 Outages that cut the grid apart are solved on the CPU. On an A100 the GPU pays only on large networks and
@@ -244,25 +203,23 @@ Two helpers produce or convert the JSON of
 [power-grid-model (PGM)](https://github.com/PowerGridModel/power-grid-model), so a working grid
 doesn't require hand-writing one. Both ship in the pip package itself and are installed as console scripts:
 
-- `gridoxide.generate_grid` — synthetic radial MV/LV distribution grid generator at any scale, pure
-  stdlib, no extra dependencies:
+`gridoxide.generate_grid` makes synthetic radial MV/LV distribution grids at any scale. It needs only the
+standard library:
 
-  ```python
-  from gridoxide.generate_grid import generate
-  generate(target_nodes=2200, seed=42, out_path="grid.json")  # ~2,600 nodes
-  ```
+```python
+{{#include ../../examples/input_grids.py:generate}}
+```
 
-  or `gridoxide-generate-grid grid.json --target-nodes 2200 --seed 42`.
+or `gridoxide-generate-grid grid.json --target-nodes 2200 --seed 42`.
 
-- `gridoxide.matpower` (needs `pip install gridoxide[matpower]`) — converts a raw MATPOWER `.m`/`.mat`
-  case into PGM JSON:
+`gridoxide.matpower` (needs `pip install gridoxide[matpower]`) converts a raw MATPOWER `.m`/`.mat` case into
+PGM JSON:
 
-  ```python
-  from gridoxide.matpower import convert
-  convert("case14.m", "case14.json")
-  ```
+```python
+{{#include ../../examples/input_grids.py:convert}}
+```
 
-  or `gridoxide-matpower case14.m case14.json`.
+or `gridoxide-matpower case14.m case14.json`.
 
 A pandapower network needs no converter: save it with `pandapower.to_json(net, "net.json")` and read it
 with `Model.load("net.json")` (see [Reading PSS/E, PowerFactory and pandapower Input](../import/converted.md)).

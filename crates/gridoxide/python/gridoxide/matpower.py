@@ -168,9 +168,10 @@ def parse_matpower_m(m_path: Path) -> dict:
     return result
 
 
-def load_mpc(mat_path: Path) -> dict:
+def load_mpc(mat_path: str | Path) -> dict:
     """Loads a MATPOWER case (`.m` or `.mat`) into a plain dict with
     `version`/`baseMVA`/`bus`/`gen`/`branch` keys."""
+    mat_path = Path(mat_path)
     if mat_path.suffix == ".m":
         return parse_matpower_m(mat_path)
     import scipy.io as sio
@@ -321,7 +322,10 @@ class _IdCounter:
         return self._next
 
 
-def convert(mat_path: Path, output_path: Path, opf_path: Path | None = None) -> None:
+def convert(
+    mat_path: str | Path, output_path: str | Path, opf_path: str | Path | None = None
+) -> None:
+    output_path = Path(output_path)
     mpc = load_mpc(mat_path)
     next_id = _IdCounter()
     base_mva = float(mpc["baseMVA"])
@@ -558,7 +562,7 @@ def convert(mat_path: Path, output_path: Path, opf_path: Path | None = None) -> 
     # for one. A case with no `gencost` still gets a file: the generator
     # limits and branch ratings are useful on their own, and a missing file
     # would be indistinguishable from a conversion that silently skipped it.
-    opf_path = opf_path or output_path.with_suffix(".opf.json")
+    opf_path = Path(opf_path) if opf_path else output_path.with_suffix(".opf.json")
     opf_path.write_text(json.dumps(build_opf_data(mpc, branch_ids, load_ids)))
 
 

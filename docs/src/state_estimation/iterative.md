@@ -237,7 +237,7 @@ gridox estimate grid.json --iterative-linear
 ```
 
 ```python
-gridoxide.Model.load("grid.json").state_estimation(method="iterative_linear")
+{{#include ../../examples/state_estimation.py:linear}}
 ```
 
 Its iteration limit is 100 rather than Newton-Raphson's 20: this method converges linearly where Newton-Raphson

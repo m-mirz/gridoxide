@@ -161,28 +161,12 @@ question being asked.
 OPF modelling never touches an optimizer directly. Everything crosses a small in-crate
 interface:
 
-```rust
-pub struct LinearProgram {
-    pub n_vars: usize,
-    pub col_lower: Vec<f64>,
-    pub col_upper: Vec<f64>,
-    pub col_cost: Vec<f64>,
-    pub offset: f64,
-    /// Lower triangle of the objective Hessian, `(i, j, value)` with `i >= j`.
-    /// `None` for a pure LP.
-    pub hessian: Option<Vec<(usize, usize, f64)>>,
-    /// Constraint matrix as `(row, col, value)` triplets.
-    pub rows: Vec<(usize, usize, f64)>,
-    pub row_lower: Vec<f64>,
-    pub row_upper: Vec<f64>,
-}
-```
+\\[ \min_x \; c^{T}x + \tfrac{1}{2} x^{T}Hx + c_0 \qquad
+    \text{subject to} \quad r_{lower} \le Ax \le r_{upper}, \quad x_{lower} \le x \le x_{upper} \\]
 
-Two-sided row bounds express everything DC-OPF needs uniformly: an equality is
-`lower == upper` (the balance rows), a range is `-rate ≤ flow ≤ rate`, and a one-sided limit
-sets the other side infinite. Triplets rather than a compressed format because that is the
-shape the rest of the crate already speaks; the backend converts internally, where the
-conversion is tested once.
+`LinearProgram` holds these, \\(H\\) as its lower triangle, or absent for a linear program. Two-sided row
+bounds express everything DC-OPF needs uniformly: an equality is `lower == upper` (the balance rows), a
+range is `-rate ≤ flow ≤ rate`, and a one-sided limit sets the other side infinite.
 
 There are **two backends** behind that interface, and having two is deliberate.
 
@@ -287,24 +271,7 @@ option, `--shed-price` re-prices it, `--ignore-r` selects the textbook \\(b = 1/
 ### Rust
 
 ```rust
-use gridoxide::powerflow::linear::DcApproximation;
-use gridoxide::opf::dc::{DcOpf, DcOpfOptions};
-use gridoxide::opf::ipm::IpmSolver;
-use gridoxide::opf::Solver;
-use gridoxide::opf::from_model::dc_problem;
-
-let model = gridoxide::pgm::opf::to_model(&input, &data, 50.0)?;
-let problem = dc_problem(&model, DcApproximation::IgnoreG)?;
-let opf = DcOpf::build(problem.network, DcOpfOptions::default())?;
-
-let mut solver = IpmSolver::new();
-let solution = opf.interpret(&solver.solve(opf.problem())?);
-let result = problem.back.read_dc(&model, &solution);
-
-println!("{:.2} $/h", result.cost);
-for b in &result.binding {
-    println!("{} at {:.1} MW, worth {:.2} $/h per MW", b.id, b.flow, b.price);
-}
+{{#include ../../examples/dc_opf.rs:dispatch}}
 ```
 
 `build` and `solve` are separate steps because the assembled `LinearProgram` is worth
@@ -313,15 +280,7 @@ inspecting on its own — and because that is the seam a second backend plugs in
 ### Python
 
 ```python
-import gridoxide
-
-r = gridoxide.dc_opf("network.json")
-
-print(f"{r.objective:.2f} $/h")
-print(f"congestion: {max(r.lmp) - min(r.lmp):.2f} $/MWh")
-
-for b in r.binding:
-    print(f"branch {b.branch}: {b.flow:.1f} of {b.rate:.1f} MW, {b.price:.2f} $/MWh to relieve")
+{{#include ../../examples/dc_opf.py:dispatch}}
 ```
 
 `dc_opf` is a function rather than a class because — unlike
@@ -412,11 +371,8 @@ exactly the right magnitude, negated, on every bus.
 system, its inertia read from cuDSS, and `cudss_llt_solver` for HyKKT's condensed positive
 definite one (`KktForm::Hybrid`). The assembly and equilibration are the CPU solvers' own, so
 cuDSS factorizes the same matrix faer does. From Python, `OptimalPowerFlowModel.from_matpower(...,
-solver="nlp-gpu")`.
-
-```rust
-options.nlp.kkt_solver = gridoxide::gpu::cudss_ldlt_solver;
-```
+solver="nlp-gpu")`. In Rust, set
+`options.nlp.kkt_solver` to `gridoxide::gpu::cudss_ldlt_solver`.
 
 The KKT matrix's assembly and equilibration (to the bit the CPU's), its factorization and
 solves, and refinement's products with it run on the device. `AcOpf::evaluate_on_device` puts
@@ -520,13 +476,7 @@ From Python, `OptimalPowerFlowModel` reads the case once and solves on demand, w
 solver:
 
 ```python
-model = gridoxide.OptimalPowerFlowModel.from_matpower(
-    "pglib_opf_case118_ieee.m", solver="ipopt", tol=1e-6, max_iter=200)
-model.solve()                # or solve(init="flat"): generators at mid-range
-print(model.objective, model.iterations, model.violation)
-for row, p_mw, q_mvar in model.dispatch():   # row in mpc.gen, 0-based
-    ...
-voltages = {bus: model.voltage_mag()[i] for bus, i in model.nodes()}
+{{#include ../../examples/ac_opf_matpower.py:model}}
 ```
 
 `solver="ipopt"` needs the extension built with `opf-ipopt`. On the eleven PGLib cases
@@ -576,13 +526,7 @@ by up to 0.15% on these cases.
 ### Reading the answer
 
 ```python
-import gridoxide
-
-r = gridoxide.ac_opf("network.json")
-
-print(f"{r.objective:.2f} $/h in {r.iterations} iterations")
-print(f"largest violation: {r.violation:.2e} pu")   # read this with the objective
-print(f"voltage range: {min(r.magnitudes):.4f} – {max(r.magnitudes):.4f} pu")
+{{#include ../../examples/ac_opf.py:dispatch}}
 ```
 
 `violation` is part of the answer rather than diagnostics. On a nonconvex problem a lower cost
@@ -591,15 +535,7 @@ misleading.
 
 ## Integrality, and which backend can honour it
 
-`LinearProgram` carries a `col_integral` vector. Empty means every column is continuous, which is
-what every caller written before it existed produces, so adding it changed nothing:
-
-```rust
-let mut lp = LinearProgram::new(2);
-lp.set_binary(1);          // integral, and bounded to [0, 1]
-lp.has_integers();         // true
-```
-
+Every column of a `LinearProgram` is continuous unless `set_integral` or `set_binary` makes it an integer.
 `set_binary` sets the bounds as well as the type deliberately. An "integral but unbounded"
 indicator is not a binary, and the big-M constraints written against one are wrong in exactly the
 cases where the bound would have bound.
@@ -621,10 +557,7 @@ other backend.
 therefore testable in CI:
 
 ```rust
-let mut solver = BranchAndBound::new();      // over the in-house interior-point method
-let solution = solver.solve(&program)?;
-solver.nodes();                              // what the search cost
-solver.gap();                                // 0.0 means proven optimal
+{{#include ../../examples/branch_and_bound.rs:solve}}
 ```
 
 Depth-first, diving toward the rounded value, branching on the most fractional column. Best-first

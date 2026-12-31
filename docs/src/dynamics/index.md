@@ -82,13 +82,7 @@ flat line to machine precision. See [Initialization](./initialization.md).
 leave it early. How it is cut into pieces changes nothing: the results are the same to the last bit.
 
 ```rust
-let mut simulation = Simulation::new(system, options)
-    .record(Recording::new(vec![Quantity::RotorAngle(0), Quantity::Speed(0)], 0.0))
-    .record(Recording::new(voltages, 0.04));
-while simulation.advance(10) {
-    // simulation.time(), simulation.recordings()
-}
-let (system, report) = simulation.finish();
+{{#include ../../examples/simulation.rs:follow}}
 ```
 
 A `Recording` keeps chosen quantities in single precision, at every step or once in an interval, and

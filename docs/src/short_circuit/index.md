@@ -143,15 +143,7 @@ gridox short-circuit cgmes_folder                     # the current of a fault a
 ```
 
 ```rust
-use gridoxide::model::{Fault, ShortCircuitMethod, ShortCircuitOptions};
-use gridoxide::shortcircuit::FaultType;
-
-let options = ShortCircuitOptions { method: ShortCircuitMethod::Sources, ..Default::default() };
-let result = model.short_circuit(&[Fault::bolted("4", FaultType::TwoPhase)], options)?;
-println!("{:.1} A", result.faults[0].ik);
-for (id, [from, to]) in result.lines.iter() {
-    println!("line {id}: {:.1} A into it at its `to` end, phase b", to[1].norm());
-}
+{{#include ../../examples/short_circuit.rs:sources}}
 ```
 
 The result has the fault's current by phase, the voltages of the nodes, the currents into each line and

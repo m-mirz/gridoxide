@@ -6,16 +6,7 @@ C++ wrapper `gridoxide.hpp` beside it, and `libgridoxide.a` /
 `libgridoxide.so`.
 
 ```cpp
-#include "gridoxide.hpp"
-
-auto options = gridoxide::PowerFlow::default_options();
-options.s_base_va = 1e8;
-
-auto pf = gridoxide::PowerFlow::from_pgm_file("network.json", options);
-pf.solve();
-
-const auto vm = pf.voltage_magnitude();
-const auto [p, q] = pf.branch_flow();
+{{#include ../../examples/c_api.cpp:solve}}
 ```
 
 Unlike `klu`, `opf-highs` and `opf-ipopt`, this feature needs
@@ -45,16 +36,13 @@ Two ways, both first-class.
 **A power-grid-model document**, by path or from memory:
 
 ```cpp
-auto pf = gridoxide::PowerFlow::from_pgm_file("network.json", options);
-auto pf = gridoxide::PowerFlow::from_pgm_string(json_text, options);
+{{#include ../../examples/c_api.cpp:string}}
 ```
 
 **Arrays you already hold**, in per-unit:
 
 ```cpp
-std::vector<gridoxide_bus> buses = { /* ... */ };
-std::vector<gridoxide_line> lines = { /* ... */ };
-auto pf = gridoxide::PowerFlow::from_arrays(buses, lines);
+{{#include ../../examples/c_api.cpp:arrays}}
 ```
 
 The structs are plain C layout — no pointers, nothing owned — so a
@@ -135,9 +123,7 @@ is the backstop for the panics nobody predicted.
 caller-owned buffers whose length you learn from a `_count` call first:
 
 ```c
-size_t n = gridoxide_powerflow_bus_count(pf);
-double *vm = malloc(n * sizeof(double));
-gridoxide_powerflow_voltage_magnitude(pf, vm, n);
+{{#include ../../examples/c_api.c:voltages}}
 ```
 
 That removes allocator-mismatch bugs entirely, and costs nothing since every
