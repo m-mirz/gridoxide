@@ -96,3 +96,26 @@ fn a_grid_whose_generators_run_out_one_by_one_is_followed_to_the_end() {
     assert!(found.at_q_limit.len() > 50, "{}", found.at_q_limit.len());
     assert!(found.at_q_limit.is_sorted_by(|a, b| a.growth <= b.growth));
 }
+
+#[test]
+fn a_walk_given_up_has_the_margin_up_to_there() {
+    let model = open("case118");
+    let options = ContinuationOptions {
+        enforce_q_limits: true,
+        ..Default::default()
+    };
+    let whole = model.continuation(options.clone()).unwrap();
+    let mut walk = model.load_growth(options).unwrap();
+    assert_eq!(walk.growth(), 0.0);
+    for _ in 0..40 {
+        walk.advance();
+    }
+    assert!(!walk.ended());
+    let reached = walk.growth();
+    let part = walk.finish().unwrap();
+    assert_eq!(part.end, ContinuationEnd::Stopped);
+    assert!(part.weakest.is_empty());
+    assert_eq!(part.growth, reached);
+    assert!(0.0 < reached && reached < whole.growth);
+    assert_eq!(part.points[..], whole.points[..part.points.len()]);
+}

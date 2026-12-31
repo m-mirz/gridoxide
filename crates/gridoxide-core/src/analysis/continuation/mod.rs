@@ -40,6 +40,7 @@ use crate::network::{ShuntAdm, YBusSparse, admittance_matrix};
 use crate::powerflow::outerloop::{OuterLoop, OuterLoopContext, ReactiveLimits, SolveContext};
 use crate::powerflow::solver::{IslandReport, JacobianBackend, SolveStatus};
 use crate::powerflow::{PowerFlowMethod, PowerFlowOptions};
+use gridoxide_sparse::lu::LuBackend;
 
 use augmented::{Layout, Parametrization, dominant_index};
 use corrector::{Constraint, CorrectorStatus, Segment, zip_buses};
@@ -374,23 +375,43 @@ pub fn run_continuation(
     shunts: &[ShuntAdm],
     opts: ContinuationOptions,
 ) -> ContinuationCurve {
+    match begin(buses, lines, transformers, shunts, opts) {
+        Ok(mut walk) => {
+            while !walk.ended() {
+                walk.advance();
+            }
+            walk.curve()
+        }
+        Err(curve) => *curve,
+    }
+}
+
+/// The walk of [`run_continuation`], at the base case; the curve where there is none to walk along.
+pub(crate) fn begin(
+    buses: Vec<Bus>,
+    lines: &[Line],
+    transformers: &[Transformer],
+    shunts: &[ShuntAdm],
+    opts: ContinuationOptions,
+) -> Result<Walk, Box<ContinuationCurve>> {
+    let rejected = |why, buses| Err(Box::new(ContinuationCurve::rejected(why, buses)));
     if opts.power_flow.method != PowerFlowMethod::NewtonRaphson {
-        return ContinuationCurve::rejected(
+        return rejected(
             ContinuationError::MethodUnsupported(opts.power_flow.method),
             buses,
         );
     }
     if opts.power_flow.control_taps {
-        return ContinuationCurve::rejected(ContinuationError::TapControlUnsupported, buses);
+        return rejected(ContinuationError::TapControlUnsupported, buses);
     }
     if opts.power_flow.backend == JacobianBackend::Block {
-        return ContinuationCurve::rejected(
+        return rejected(
             ContinuationError::BackendUnsupported(JacobianBackend::Block),
             buses,
         );
     }
     if opts.direction.d_p.len() != buses.len() || opts.direction.d_q.len() != buses.len() {
-        return ContinuationCurve::rejected(
+        return rejected(
             ContinuationError::DirectionLengthMismatch {
                 got: opts.direction.d_p.len(),
                 want: buses.len(),
@@ -399,17 +420,14 @@ pub fn run_continuation(
         );
     }
     if opts.direction.is_empty() {
-        return ContinuationCurve::rejected(ContinuationError::EmptyDirection, buses);
+        return rejected(ContinuationError::EmptyDirection, buses);
     }
     let zip = zip_buses(&buses);
     if !zip.is_empty() && !opts.allow_zip {
-        return ContinuationCurve::rejected(
-            ContinuationError::ZipTermsUnsupported { buses: zip },
-            buses,
-        );
+        return rejected(ContinuationError::ZipTermsUnsupported { buses: zip }, buses);
     }
 
-    trace(buses, lines, transformers, shunts, opts, zip)
+    start(buses, lines, transformers, shunts, opts, zip)
 }
 
 /// Runs `ReactiveLimits` exactly once against the current state.
@@ -728,19 +746,55 @@ fn snapshot(
     }
 }
 
-/// The walk itself, factoring with the sparse LU the power-flow options select.
-fn trace(
+/// The walk along the curve, as far as it has come.
+pub(crate) struct Walk {
+    opts: ContinuationOptions,
+    lu_backend: LuBackend,
+    ybus: YBusSparse,
+    /// The base case as solved.
+    base_state: Vec<Bus>,
+    islands: Vec<IslandReport>,
+    warnings: Vec<ContinuationWarning>,
+    base: BaseSpec,
+    dir: LoadingDirection,
+    released: Vec<Released>,
+    held_again: Vec<bool>,
+    p_load_base_pu: f64,
+    load_per_lambda: f64,
+    seg: Segment,
+    buses: Vec<Bus>,
+    /// Holds the last point tried.
+    work: Vec<Bus>,
+    tangent: Vec<f64>,
+    lambda: f64,
+    arclength: f64,
+    /// The length of the next step.
+    step: f64,
+    points: Vec<CurvePoint>,
+    events: Vec<ContinuationEvent>,
+    critical: Option<CriticalPoint>,
+    status: ContinuationStatus,
+    ended: bool,
+    steps_attempted: usize,
+    corrector_iterations: usize,
+    solves: usize,
+    segments: usize,
+    reanalyses: usize,
+}
+
+/// Solves the base case and stands at it, factoring with the sparse LU the power-flow options
+/// select. The curve, without a point, where that has no solution or no way on.
+fn start(
     buses: Vec<Bus>,
     lines: &[Line],
     transformers: &[Transformer],
     shunts: &[ShuntAdm],
     opts: ContinuationOptions,
     zip: Vec<usize>,
-) -> ContinuationCurve {
+) -> Result<Walk, Box<ContinuationCurve>> {
     let n_buses = buses.len();
     let set_points: Vec<f64> = buses.iter().map(|b| b.voltage_mag).collect();
-    let mut ybus = admittance_matrix(n_buses, lines, transformers, shunts);
-    let (tol, max_iter) = (opts.power_flow.tol, opts.power_flow.max_iter);
+    let ybus = admittance_matrix(n_buses, lines, transformers, shunts);
     let lu_backend = opts.power_flow.backend.lu_backend();
 
     let mut warnings = Vec::new();
@@ -770,7 +824,7 @@ fn trace(
             )
         })
     {
-        return ContinuationCurve {
+        return Err(Box::new(ContinuationCurve {
             points: Vec::new(),
             events: Vec::new(),
             critical: None,
@@ -783,10 +837,10 @@ fn trace(
             solves: 0,
             segments: 0,
             reanalyses: 0,
-        };
+        }));
     }
 
-    let mut buses = base_report.buses;
+    let buses = base_report.buses;
     let islands = base_report.islands;
     let base_switches: Vec<usize> = base_report
         .outer
@@ -823,7 +877,7 @@ fn trace(
     // Those that may hold their voltage again. Each does so once: one that then
     // reaches a limit stays there, so that the walk cannot go back and forth at
     // one point.
-    let mut released: Vec<Released> = base_switches
+    let released: Vec<Released> = base_switches
         .iter()
         .map(|&bus| Released {
             bus,
@@ -831,7 +885,7 @@ fn trace(
             limit: limit_of(&buses[bus]),
         })
         .collect();
-    let mut held_again = vec![false; n_buses];
+    let held_again = vec![false; n_buses];
 
     let p_load_base_pu: f64 = buses
         .iter()
@@ -846,150 +900,188 @@ fn trace(
         Layout::analyze(&buses).n_unknowns,
     );
     let mut seg = Segment::analyze(&buses, &ybus, &dir, initial_border.0.clone(), lu_backend);
-    let mut segments = 1usize;
-    let mut reanalyses = 0usize;
-    let mut solves = 0usize;
-    let mut events: Vec<ContinuationEvent> = Vec::new();
-    let mut points: Vec<CurvePoint> = Vec::new();
-    let mut corrector_iterations = 0usize;
 
-    macro_rules! finish {
-        ($status:expr, $critical:expr) => {
-            return ContinuationCurve {
-                points,
-                events,
-                critical: $critical,
-                status: $status,
-                base: base_state,
-                islands,
-                warnings,
-                steps_attempted: 0,
-                corrector_iterations,
-                solves: solves + seg.solves,
-                segments,
-                reanalyses: reanalyses + seg.reanalyses,
-            }
-        };
-    }
-
-    let Some(mut tangent) = seg.tangent(
+    let tangent = seg.tangent(
         &buses,
         &ybus,
         &initial_border.0,
         &initial_border.1,
         initial_border.2,
-    ) else {
-        finish!(ContinuationStatus::Singular, None);
+    );
+    let mut walk = Walk {
+        step: opts.step.clamp(opts.step_min, opts.step_max),
+        status: ContinuationStatus::MaxSteps,
+        ended: false,
+        lambda: 0.0,
+        arclength: 0.0,
+        work: buses.clone(),
+        points: Vec::new(),
+        events: Vec::new(),
+        critical: None,
+        steps_attempted: 0,
+        corrector_iterations: 0,
+        solves: 0,
+        segments: 1,
+        reanalyses: 0,
+        tangent: Vec::new(),
+        opts,
+        lu_backend,
+        ybus,
+        base_state,
+        islands,
+        warnings,
+        base,
+        dir,
+        released,
+        held_again,
+        p_load_base_pu,
+        load_per_lambda,
+        seg,
+        buses,
     };
-
-    let mut lambda = 0.0f64;
-    let mut arclength = 0.0f64;
-    let mut step = opts.step.clamp(opts.step_min, opts.step_max);
-    let mut work = buses.clone();
-    let mut critical: Option<CriticalPoint> = None;
-    let mut status = ContinuationStatus::MaxSteps;
-    let mut steps_attempted = 0usize;
-
-    points.push(snapshot(
-        &buses,
-        lambda,
-        arclength,
-        tangent[seg.n()],
+    let Some(tangent) = tangent else {
+        walk.end(ContinuationStatus::Singular);
+        return Err(Box::new(walk.curve()));
+    };
+    walk.points.push(snapshot(
+        &walk.buses,
+        0.0,
+        0.0,
+        tangent[walk.seg.n()],
         0,
         CurveBranch::Upper,
     ));
+    walk.tangent = tangent;
+    Ok(walk)
+}
 
-    while steps_attempted < opts.max_steps {
-        steps_attempted += 1;
-        let n = seg.n();
-        let anchor = buses.clone();
-        let lambda0 = lambda;
+impl Walk {
+    /// Whether the walk goes no further.
+    pub(crate) fn ended(&self) -> bool {
+        self.ended
+    }
+
+    /// How far the load has grown.
+    pub(crate) fn lambda(&self) -> f64 {
+        self.lambda
+    }
+
+    fn end(&mut self, status: ContinuationStatus) {
+        self.status = status;
+        self.ended = true;
+    }
+
+    /// One step on, unless the walk has ended.
+    pub(crate) fn advance(&mut self) {
+        if self.steps_attempted >= self.opts.max_steps {
+            self.ended = true;
+        }
+        if self.ended {
+            return;
+        }
+        self.steps_attempted += 1;
+        let (tol, max_iter) = (self.opts.power_flow.tol, self.opts.power_flow.max_iter);
+        let n = self.seg.n();
+        let anchor = self.buses.clone();
+        let lambda0 = self.lambda;
         let z0: Vec<f64> = (0..=n)
-            .map(|k| seg.layout.get(&anchor, lambda0, k))
+            .map(|k| self.seg.layout.get(&anchor, lambda0, k))
             .collect();
-        let t_lambda_before = tangent[n];
+        let t_lambda_before = self.tangent[n];
         // One continuation index for the whole step — the tangent solve, the
         // corrector, and every locator trial — so the sparsity pattern is
         // stable across all of them and one symbolic factorization serves.
-        let k = dominant_index(&tangent);
+        let k = dominant_index(&self.tangent);
         let bracket = Bracket {
             anchor: &anchor,
-            tangent: &tangent,
+            tangent: &self.tangent,
             z0: &z0,
             lambda0,
-            step,
-            param: opts.parametrization,
+            step: self.step,
+            param: self.opts.parametrization,
             k,
         };
 
         let Some((new_lambda, iterations)) = probe(
-            &mut seg,
-            &mut work,
+            &mut self.seg,
+            &mut self.work,
             &anchor,
-            &ybus,
-            &base,
-            &dir,
-            &tangent,
+            &self.ybus,
+            &self.base,
+            &self.dir,
+            &self.tangent,
             &z0,
             lambda0,
-            step,
-            opts.parametrization,
+            self.step,
+            self.opts.parametrization,
             k,
             tol,
             max_iter,
         ) else {
-            events.push(ContinuationEvent::StepRejected {
+            self.events.push(ContinuationEvent::StepRejected {
                 lambda: lambda0,
-                step,
+                step: self.step,
             });
-            step *= 0.5;
-            if step < opts.step_min {
-                status = ContinuationStatus::StepFloor;
-                break;
+            self.step *= 0.5;
+            if self.step < self.opts.step_min {
+                self.end(ContinuationStatus::StepFloor);
+                return;
             }
-            continue;
+            return;
         };
-        corrector_iterations += iterations;
+        self.corrector_iterations += iterations;
 
         // --- reactive-limit events -------------------------------------------
         // Checked before the point is accepted, because the answer is *where*
         // the machine saturated, not that it had by the time a step landed.
         let mut hit_limit = false;
         let mut event_lambda = new_lambda;
-        let mut event_arc = step;
-        if opts.power_flow.enforce_q_limits
-            && worst_violation(&work, &seg.q_injections(&work, &ybus), &released) > 0.0
+        let mut event_arc = self.step;
+        if self.opts.power_flow.enforce_q_limits
+            && worst_violation(
+                &self.work,
+                &self.seg.q_injections(&self.work, &self.ybus),
+                &self.released,
+            ) > 0.0
         {
             hit_limit = true;
-            let f_hi = worst_violation(&work, &seg.q_injections(&work, &ybus), &released);
-            if opts.locate_events {
-                let f_lo = worst_violation(&anchor, &seg.q_injections(&anchor, &ybus), &released);
+            let f_hi = worst_violation(
+                &self.work,
+                &self.seg.q_injections(&self.work, &self.ybus),
+                &self.released,
+            );
+            if self.opts.locate_events {
+                let f_lo = worst_violation(
+                    &anchor,
+                    &self.seg.q_injections(&anchor, &self.ybus),
+                    &self.released,
+                );
                 if f_lo < 0.0 {
                     if let Some((l, s_at, iters)) = locate(
-                        &mut seg,
-                        &mut work,
-                        &ybus,
-                        &base,
-                        &dir,
+                        &mut self.seg,
+                        &mut self.work,
+                        &self.ybus,
+                        &self.base,
+                        &self.dir,
                         &bracket,
                         tol,
                         max_iter,
-                        opts.event_tol,
-                        opts.event_max_iter,
+                        self.opts.event_tol,
+                        self.opts.event_max_iter,
                         f_lo,
                         f_hi,
                         new_lambda,
-                        |s, b, y| worst_violation(b, &s.q_injections(b, y), &released),
+                        |s, b, y| worst_violation(b, &s.q_injections(b, y), &self.released),
                     ) {
                         event_lambda = l;
                         event_arc = s_at;
-                        corrector_iterations += iters;
+                        self.corrector_iterations += iters;
                     }
                 } else if f_lo > 0.0 {
                     // Due where the step starts: the switch before put another
                     // machine past its limit, or the base solve left one at a
                     // limit it need not be at.
-                    work.clone_from_slice(&anchor);
+                    self.work.clone_from_slice(&anchor);
                     event_lambda = lambda0;
                     event_arc = 0.0;
                 }
@@ -1003,26 +1095,29 @@ fn trace(
         // point than `buses` does — a desynchronization that survives every
         // convergence check and corrupts everything downstream of it.
         if hit_limit {
-            buses.clone_from_slice(&work);
-            lambda = event_lambda;
-            arclength += event_arc;
-            let switched = switch_q_limits(&mut buses, &mut ybus);
+            self.buses.clone_from_slice(&self.work);
+            self.lambda = event_lambda;
+            self.arclength += event_arc;
+            let switched = switch_q_limits(&mut self.buses, &mut self.ybus);
             // A machine that holds its voltage again takes its set-point exactly,
             // from which the located point differs by no more than the dead band and
             // the event tolerance.
             let mut back: Vec<usize> = Vec::new();
-            released.retain(|r| {
-                let holds = r.event(&buses) >= 0.0;
+            self.released.retain(|r| {
+                let holds = r.event(&self.buses) >= 0.0;
                 if holds {
-                    buses[r.bus].bus_type = BusType::PV;
-                    buses[r.bus].voltage_mag = r.voltage;
+                    self.buses[r.bus].bus_type = BusType::PV;
+                    self.buses[r.bus].voltage_mag = r.voltage;
                     back.push(r.bus);
                 }
                 !holds
             });
             for &bus in &back {
-                held_again[bus] = true;
-                events.push(ContinuationEvent::HeldAgain { bus, lambda });
+                self.held_again[bus] = true;
+                self.events.push(ContinuationEvent::HeldAgain {
+                    bus,
+                    lambda: self.lambda,
+                });
             }
             debug_assert!(
                 !(switched.is_empty() && back.is_empty()),
@@ -1030,21 +1125,22 @@ fn trace(
                  outside its limits, or the same crossing is found forever"
             );
             for &b in &switched {
-                let clamped = buses[b].q_spec;
-                let limit = limit_of(&buses[b]);
-                if !held_again[b] {
-                    let voltage = buses[b].voltage_mag;
-                    released.push(Released {
+                let clamped = self.buses[b].q_spec;
+                let limit = limit_of(&self.buses[b]);
+                if !self.held_again[b] {
+                    let voltage = self.buses[b].voltage_mag;
+                    self.released.push(Released {
                         bus: b,
                         voltage,
                         limit,
                     });
                 }
-                dir.freeze_reactive(b, &mut base, clamped, lambda);
-                events.push(ContinuationEvent::QLimit {
+                self.dir
+                    .freeze_reactive(b, &mut self.base, clamped, self.lambda);
+                self.events.push(ContinuationEvent::QLimit {
                     bus: b,
                     limit,
-                    lambda,
+                    lambda: self.lambda,
                     iterations,
                 });
             }
@@ -1055,45 +1151,56 @@ fn trace(
             // continuous across the switch, so this should take at most an
             // iteration or two) and re-seed the tangent, which belonged to the
             // old Jacobian.
-            solves += seg.solves;
-            reanalyses += seg.reanalyses;
-            let carried_layout = Layout::analyze(&buses);
-            let carried = carried_layout.embed(&seg.layout, &tangent);
+            self.solves += self.seg.solves;
+            self.reanalyses += self.seg.reanalyses;
+            let carried_layout = Layout::analyze(&self.buses);
+            let carried = carried_layout.embed(&self.seg.layout, &self.tangent);
             let border = tangent_border(
-                opts.parametrization,
+                self.opts.parametrization,
                 Some(&carried),
                 carried_layout.n_unknowns,
             );
-            seg = Segment::analyze(&buses, &ybus, &dir, border.0.clone(), lu_backend);
-            segments += 1;
-            let out = seg.correct(
-                &mut buses,
-                &ybus,
-                &base,
-                &dir,
-                &Constraint::Natural { target: lambda },
-                lambda,
+            self.seg = Segment::analyze(
+                &self.buses,
+                &self.ybus,
+                &self.dir,
+                border.0.clone(),
+                self.lu_backend,
+            );
+            self.segments += 1;
+            let out = self.seg.correct(
+                &mut self.buses,
+                &self.ybus,
+                &self.base,
+                &self.dir,
+                &Constraint::Natural {
+                    target: self.lambda,
+                },
+                self.lambda,
                 tol,
                 max_iter,
             );
-            corrector_iterations += out.iterations;
+            self.corrector_iterations += out.iterations;
             // Where a machine takes its voltage back at the start of a step, the
             // state jumps, and there may be no solution to jump to.
             if out.status != CorrectorStatus::Converged {
-                status = ContinuationStatus::StepFloor;
-                break;
+                self.end(ContinuationStatus::StepFloor);
+                return;
             }
-            let Some(t_new) = seg.tangent(&buses, &ybus, &border.0, &border.1, border.2) else {
-                status = ContinuationStatus::Singular;
-                break;
+            let Some(t_new) =
+                self.seg
+                    .tangent(&self.buses, &self.ybus, &border.0, &border.1, border.2)
+            else {
+                self.end(ContinuationStatus::Singular);
+                return;
             };
-            tangent = t_new;
-            work = buses.clone();
-            let t_lambda_after = tangent[seg.n()];
-            points.push(snapshot(
-                &buses,
-                lambda,
-                arclength,
+            self.tangent = t_new;
+            self.work = self.buses.clone();
+            let t_lambda_after = self.tangent[self.seg.n()];
+            self.points.push(snapshot(
+                &self.buses,
+                self.lambda,
+                self.arclength,
                 t_lambda_after,
                 out.iterations,
                 CurveBranch::Upper,
@@ -1104,72 +1211,76 @@ fn trace(
             // watching only for a smooth fold marches past this and reports a
             // nonsense λ_max.
             if t_lambda_after < 0.0 {
-                critical = Some(build_critical(
+                self.critical = Some(build_critical(
                     CriticalPointKind::LimitInduced {
                         bus: switched.first().copied().unwrap_or_else(|| back[0]),
                     },
-                    &seg,
-                    &buses,
-                    &tangent,
-                    lambda,
-                    arclength,
-                    load_per_lambda,
-                    p_load_base_pu,
-                    opts.base_mva,
+                    &self.seg,
+                    &self.buses,
+                    &self.tangent,
+                    self.lambda,
+                    self.arclength,
+                    self.load_per_lambda,
+                    self.p_load_base_pu,
+                    self.opts.base_mva,
                 ));
-                status = ContinuationStatus::LimitInducedNose;
-                break;
+                self.end(ContinuationStatus::LimitInducedNose);
+                return;
             }
-            step = (step * 0.25).clamp(opts.step_min, opts.step_max);
-            continue;
+            self.step = (self.step * 0.25).clamp(self.opts.step_min, self.opts.step_max);
+            return;
         }
 
         // --- accept -----------------------------------------------------------
-        buses.clone_from_slice(&work);
-        lambda = new_lambda;
-        arclength += step;
+        self.buses.clone_from_slice(&self.work);
+        self.lambda = new_lambda;
+        self.arclength += self.step;
 
         // Bordered so the new tangent is guaranteed to point the same way as
         // the old one, which leaves `t_λ` free to change sign at the fold.
-        let tb = tangent_border(opts.parametrization, Some(&tangent), seg.n());
-        let Some(t_new) = seg.tangent(&buses, &ybus, &tb.0, &tb.1, tb.2) else {
-            status = ContinuationStatus::Singular;
-            break;
+        let tb = tangent_border(self.opts.parametrization, Some(&self.tangent), self.seg.n());
+        let Some(t_new) = self
+            .seg
+            .tangent(&self.buses, &self.ybus, &tb.0, &tb.1, tb.2)
+        else {
+            self.end(ContinuationStatus::Singular);
+            return;
         };
-        let t_lambda_after = t_new[seg.n()];
+        let t_lambda_after = t_new[self.seg.n()];
         let branch = if t_lambda_after < 0.0 {
             CurveBranch::Lower
         } else {
             CurveBranch::Upper
         };
-        points.push(snapshot(
-            &buses,
-            lambda,
-            arclength,
+        self.points.push(snapshot(
+            &self.buses,
+            self.lambda,
+            self.arclength,
             t_lambda_after,
             iterations,
             branch,
         ));
 
         // --- the nose ----------------------------------------------------------
-        if critical.is_none() && t_lambda_before > 0.0 && t_lambda_after <= 0.0 {
+        if self.critical.is_none() && t_lambda_before > 0.0 && t_lambda_after <= 0.0 {
             // `dλ/dσ` changed sign across this step, so the fold is inside it.
             // Refine on arclength with the same predict-correct the step used,
             // measuring `t_λ` at each trial. `−t_λ` is the bracketed scalar so
             // it runs negative-to-positive, as the locator expects.
-            let nose_border = tangent_border(opts.parametrization, Some(&tangent), seg.n());
-            let refined = if opts.locate_nose {
+            let nose_border =
+                tangent_border(self.opts.parametrization, Some(&self.tangent), self.seg.n());
+            let refined = if self.opts.locate_nose {
                 locate(
-                    &mut seg,
-                    &mut work,
-                    &ybus,
-                    &base,
-                    &dir,
+                    &mut self.seg,
+                    &mut self.work,
+                    &self.ybus,
+                    &self.base,
+                    &self.dir,
                     &bracket,
                     tol,
                     max_iter,
                     1e-9,
-                    opts.nose_refine_iters,
+                    self.opts.nose_refine_iters,
                     -t_lambda_before,
                     -t_lambda_after,
                     // `−t_λ` at each trial, so the bracketed scalar runs
@@ -1187,93 +1298,96 @@ fn trace(
                 None
             };
             let (nose_state, nose_lambda) = match refined {
-                Some((l, _, _)) => (work.clone(), l),
-                None => (buses.clone(), lambda),
+                Some((l, _, _)) => (self.work.clone(), l),
+                None => (self.buses.clone(), self.lambda),
             };
-            let nose_tangent = seg
+            let nose_tangent = self
+                .seg
                 .tangent(
                     &nose_state,
-                    &ybus,
+                    &self.ybus,
                     &nose_border.0,
                     &nose_border.1,
                     nose_border.2,
                 )
                 .unwrap_or_else(|| t_new.clone());
-            critical = Some(build_critical(
+            self.critical = Some(build_critical(
                 CriticalPointKind::SaddleNode,
-                &seg,
+                &self.seg,
                 &nose_state,
                 &nose_tangent,
                 nose_lambda,
-                arclength,
-                load_per_lambda,
-                p_load_base_pu,
-                opts.base_mva,
+                self.arclength,
+                self.load_per_lambda,
+                self.p_load_base_pu,
+                self.opts.base_mva,
             ));
-            status = ContinuationStatus::NoseReached;
-            tangent = t_new;
-            if !opts.stop.trace_lower_branch {
-                break;
-            }
-            continue;
+            self.status = ContinuationStatus::NoseReached;
+            self.tangent = t_new;
+            self.ended = !self.opts.stop.trace_lower_branch;
+            return;
         }
 
-        tangent = t_new;
+        self.tangent = t_new;
 
         // --- termination --------------------------------------------------------
-        if let Some(target) = opts.stop.target_lambda {
-            if lambda >= target {
-                let out = seg.correct(
-                    &mut buses,
-                    &ybus,
-                    &base,
-                    &dir,
+        if let Some(target) = self.opts.stop.target_lambda {
+            if self.lambda >= target {
+                let out = self.seg.correct(
+                    &mut self.buses,
+                    &self.ybus,
+                    &self.base,
+                    &self.dir,
                     &Constraint::Natural { target },
                     target,
                     tol,
                     max_iter,
                 );
-                corrector_iterations += out.iterations;
+                self.corrector_iterations += out.iterations;
                 if out.status == CorrectorStatus::Converged {
-                    lambda = out.lambda;
-                    if let Some(last) = points.last_mut() {
+                    self.lambda = out.lambda;
+                    if let Some(last) = self.points.last_mut() {
                         *last = snapshot(
-                            &buses,
-                            lambda,
-                            arclength,
-                            tangent[seg.n()],
+                            &self.buses,
+                            self.lambda,
+                            self.arclength,
+                            self.tangent[self.seg.n()],
                             out.iterations,
                             branch,
                         );
                     }
                 }
-                status = ContinuationStatus::TargetReached;
-                break;
+                self.end(ContinuationStatus::TargetReached);
+                return;
             }
         }
-        if opts.stop.trace_lower_branch && critical.is_some() && lambda <= 0.0 {
-            status = ContinuationStatus::TracedToZero;
-            break;
+        if self.opts.stop.trace_lower_branch && self.critical.is_some() && self.lambda <= 0.0 {
+            self.end(ContinuationStatus::TracedToZero);
+            return;
         }
 
         // --- step adaptation ------------------------------------------------------
         let scale =
-            (opts.target_iterations.max(1) as f64 / iterations.max(1) as f64).clamp(0.5, 2.0);
-        step = (step * scale).clamp(opts.step_min, opts.step_max);
+            (self.opts.target_iterations.max(1) as f64 / iterations.max(1) as f64).clamp(0.5, 2.0);
+        self.step = (self.step * scale).clamp(self.opts.step_min, self.opts.step_max);
     }
 
-    ContinuationCurve {
-        points,
-        events,
-        critical,
-        status,
-        base: base_state,
-        islands,
-        warnings,
-        steps_attempted,
-        corrector_iterations,
-        solves: solves + seg.solves,
-        segments,
-        reanalyses: reanalyses + seg.reanalyses,
+    /// The curve up to here. Before the nose, one that has not ended is
+    /// [`MaxSteps`](ContinuationStatus::MaxSteps), as one with no steps left is.
+    pub(crate) fn curve(self) -> ContinuationCurve {
+        ContinuationCurve {
+            points: self.points,
+            events: self.events,
+            critical: self.critical,
+            status: self.status,
+            base: self.base_state,
+            islands: self.islands,
+            warnings: self.warnings,
+            steps_attempted: self.steps_attempted,
+            corrector_iterations: self.corrector_iterations,
+            solves: self.solves + self.seg.solves,
+            segments: self.segments,
+            reanalyses: self.reanalyses + self.seg.reanalyses,
+        }
     }
 }
