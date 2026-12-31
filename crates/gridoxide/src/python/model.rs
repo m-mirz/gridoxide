@@ -701,7 +701,7 @@ impl PyModel {
             }
             let result = py.detach(|| {
                 let model = lock(&self.model);
-                (model.power_flow_3ph()).map(|flow| OfPhases(model.nodes.clone(), flow))
+                (model.power_flow_3ph()).map(|flow| Whole(model.nodes.clone(), flow))
             });
             return PyPowerFlow::new(result.map_err(analysis_error)?);
         }
@@ -869,6 +869,44 @@ impl PyModel {
         pf.max_iter = max_iter.unwrap_or(pf.max_iter);
         let curve = py.detach(|| lock(&self.model).qv_curve(node, options));
         PyQvCurve::new(py, curve.map_err(analysis_error)?)
+    }
+
+    /// Lets the loads grow, all by one factor and each at its power factor, until the voltage
+    /// collapses: how far they can, the P-V curve on the way, and the nodes that give way.
+    ///
+    /// `loads` are the ids of those that grow, all without it. `sharing` is who feeds the growth, as
+    /// for `security_analysis`. With `enforce_q_limits`, generators stop holding their voltage at a
+    /// reactive limit: without, the margin is larger than the grid has. `max_steps` bounds the
+    /// steps along the curve; `tol` (per unit) and `max_iter` are those of each solve.
+    ///
+    /// Raises `ValueError` if no load can grow, a load depends on the voltage, or the power flow
+    /// before they grow does not converge.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (loads=None, *, sharing="capability", enforce_q_limits=false, max_steps=None, tol=None, max_iter=None))]
+    fn continuation(
+        &self,
+        py: Python<'_>,
+        loads: Option<Vec<String>>,
+        sharing: &str,
+        enforce_q_limits: bool,
+        max_steps: Option<usize>,
+        tol: Option<f64>,
+        max_iter: Option<usize>,
+    ) -> PyResult<PyContinuation> {
+        let default = crate::model::ContinuationOptions::default();
+        let options = crate::model::ContinuationOptions {
+            loads,
+            sharing: sharing.parse().map_err(PyValueError::new_err)?,
+            enforce_q_limits,
+            max_steps: max_steps.unwrap_or(default.max_steps),
+            tol: tol.unwrap_or(default.tol),
+            max_iter: max_iter.unwrap_or(default.max_iter),
+        };
+        let (nodes, found) = py.detach(|| {
+            let model = lock(&self.model);
+            (model.nodes.clone(), model.continuation(options))
+        });
+        PyContinuation::new(py, nodes, found.map_err(analysis_error)?)
     }
 
     /// Finds the cheapest dispatch of the generators within the limits of the model. Every generator
@@ -1546,17 +1584,17 @@ impl Found for LazyPowerFlow {
     }
 }
 
-/// The nodes a three-phase power flow was solved with, and all it found.
-struct OfPhases(Table<Node>, PowerFlow<[f64; 3]>);
+/// The nodes a power flow was solved with, and all it found.
+struct Whole<T>(Table<Node>, PowerFlow<T>);
 
-impl Found for OfPhases {
-    type Value = [f64; 3];
+impl<T: Phased + Send + Sync + 'static> Found for Whole<T> {
+    type Value = T;
 
     fn ended(&self) -> (bool, usize) {
         (self.1.converged, self.1.iterations)
     }
 
-    fn voltages(&self) -> &Table<Voltage<[f64; 3]>> {
+    fn voltages(&self) -> &Table<Voltage<T>> {
         &self.1.voltages
     }
 
@@ -1564,7 +1602,7 @@ impl Found for OfPhases {
         crate::model::unsupplied(&self.0, &self.1.voltages)
     }
 
-    fn flow(&self) -> Result<&PowerFlow<[f64; 3]>, ModelError> {
+    fn flow(&self) -> Result<&PowerFlow<T>, ModelError> {
         Ok(&self.1)
     }
 }
@@ -1684,6 +1722,93 @@ impl PyQvCurve {
             self.node,
             self.status,
             self.voltage.len()
+        )
+    }
+}
+
+/// How far the loads can grow: what `Model.continuation` found.
+#[pyclass(frozen, get_all, module = "gridoxide", name = "ModelContinuation")]
+pub struct PyContinuation {
+    /// `"fold"` where the curve turns, `"generator_limit"` where a generator that reaches a
+    /// reactive limit ends it, or `"stopped"` where the curve could not be followed further, so
+    /// that the margin is a lower bound.
+    end: &'static str,
+    /// Of `"generator_limit"`, the node whose voltage the generator held.
+    limit_node: Option<String>,
+    /// What the growing loads draw before they grow, MW.
+    load: f64,
+    /// How much they can grow, as a share of that: 0.5 is half as much again.
+    max_growth: f64,
+    /// The same in MW.
+    margin: f64,
+    /// The growth at each point of the curve.
+    growth: Vec<f64>,
+    /// Node id to its voltage at each point, per unit of its nominal one.
+    v_pu: Py<PyDict>,
+    /// The nodes that give way, the fastest first, as `(node, participation, voltage)`:
+    /// participation is a share of the first one's, the voltage per unit at the end.
+    weakest: Vec<(String, f64, f64)>,
+    /// The generators that stopped holding a voltage, in order, as dicts: `node`, `generators`,
+    /// `limit` (`"max"` or `"min"`), `growth`, and `until`, the growth at which they held it again,
+    /// or `None`.
+    at_q_limit: Py<PyList>,
+    /// The generators that feed in more than they can at the end, as `(generator, p, limit)`.
+    past_limits: Vec<(String, f64, f64)>,
+    /// The power flow at the end.
+    power_flow: Py<PyPowerFlow>,
+}
+
+impl PyContinuation {
+    fn new(py: Python<'_>, nodes: Table<Node>, c: crate::model::Continuation) -> PyResult<Self> {
+        use crate::model::ContinuationEnd;
+        let v_pu = PyDict::new(py);
+        for (k, node) in c.nodes.iter().enumerate() {
+            v_pu.set_item(
+                node,
+                c.points.iter().map(|p| p.voltages[k]).collect::<Vec<_>>(),
+            )?;
+        }
+        let (end, limit_node) = match c.end {
+            ContinuationEnd::Fold => ("fold", None),
+            ContinuationEnd::GeneratorLimit(node) => ("generator_limit", Some(node)),
+            ContinuationEnd::Stopped => ("stopped", None),
+        };
+        Ok(Self {
+            end,
+            limit_node,
+            load: c.load,
+            max_growth: c.growth,
+            margin: c.margin,
+            growth: c.points.iter().map(|p| p.growth).collect(),
+            v_pu: v_pu.unbind(),
+            weakest: (c.weakest.into_iter())
+                .map(|w| (w.node, w.participation, w.voltage))
+                .collect(),
+            at_q_limit: list(py, &c.at_q_limit, |py, a| {
+                let dict = PyDict::new(py);
+                dict.set_item("node", &a.node)?;
+                dict.set_item("generators", &a.generators)?;
+                dict.set_item("limit", if a.highest { "max" } else { "min" })?;
+                dict.set_item("growth", a.growth)?;
+                dict.set_item("until", a.until)?;
+                Ok(dict.unbind())
+            })?,
+            past_limits: (c.past_limits.into_iter())
+                .map(|g| (g.generator, g.p, g.limit))
+                .collect(),
+            power_flow: Py::new(py, PyPowerFlow::new(Whole(nodes, c.flow))?)?,
+        })
+    }
+}
+
+#[pymethods]
+impl PyContinuation {
+    fn __repr__(&self) -> String {
+        format!(
+            "ModelContinuation(end={:?}, margin={:.1} MW, points={})",
+            self.end,
+            self.margin,
+            self.growth.len()
         )
     }
 }

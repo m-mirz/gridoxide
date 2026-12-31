@@ -255,6 +255,19 @@ curve.voltage, curve.q  # the curve, from the highest voltage down
 What holds the node is a condenser without limits. A node that holds the angle reference has no
 curve. See [Q-V Curves](../powerflow/qv.md) for the method.
 
+## How far the loads can grow
+
+`m.continuation()` lets all loads grow by one factor, or those whose ids it is given, until the voltage
+collapses.
+
+```python
+{{#include ../../examples/continuation.py:margin}}
+```
+
+The generators feed the growth by their `p_max`, past which nothing stops them: `past_limits` lists those
+that go there. Without `enforce_q_limits` the margin is larger than the grid has. A load that depends on
+the voltage is refused. See [Continuation Power Flow](../powerflow/continuation.md) for the method.
+
 ## DC power flow and sensitivity factors
 
 `m.dc_power_flow()` solves for the angles alone, every voltage at 1 per unit and no losses, as

@@ -46,6 +46,9 @@ pub enum ContinuationEvent {
         lambda: f64,
         iterations: usize,
     },
+    /// A bus switched to `PQ` at a limit is at the voltage it held again, and
+    /// was switched back to `PV`: its machine is off the limit from here on.
+    HeldAgain { bus: usize, lambda: f64 },
     /// The safety net fired: an accepted point violated a limit the locator did
     /// not bracket. The switch is applied anyway, so the curve stays
     /// outer-loop-consistent, but the λ is the step's, not the true crossing.
@@ -74,11 +77,49 @@ pub(crate) fn q_violations(buses: &[Bus], q_calc: &[f64]) -> Vec<(usize, f64)> {
         .collect()
 }
 
-/// The largest event value over every still-`PV` bus: the scalar the locator
-/// brackets, so the *earliest* crossing along the step is the one found.
-pub(crate) fn worst_violation(buses: &[Bus], q_calc: &[f64]) -> f64 {
+/// How far past its set-point, per unit, a voltage is before it is held again. At
+/// the limit itself the voltage is still at the set-point: without a band the
+/// event would be there too, and no crossing after it bracketed.
+const DEAD_BAND: f64 = 1e-6;
+
+/// A bus that a reactive limit took the voltage from, which it takes again where
+/// that comes back to what it held.
+///
+/// A machine at its lowest output leaves the voltage above its set-point. As the
+/// load grows the voltage sinks to it, and the machine has all its range to hold
+/// it there. Left at the limit it would let the voltage sag, and the margin come
+/// out too small. The crossing is located like that of a limit, so the state is
+/// continuous across the switch: what makes the reverse switch oscillate in
+/// [`ReactiveLimits`](crate::powerflow::outerloop::ReactiveLimits), a jump of the
+/// state from one solve to the next, is not there.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Released {
+    pub bus: usize,
+    /// The voltage it held.
+    pub voltage: f64,
+    /// Which limit it is at.
+    pub limit: QLimitKind,
+}
+
+impl Released {
+    /// Positive where the machine would hold the voltage again.
+    pub fn event(&self, buses: &[Bus]) -> f64 {
+        let v = buses[self.bus].voltage_mag;
+        let past = match self.limit {
+            QLimitKind::Min => self.voltage - v,
+            QLimitKind::Max => v - self.voltage,
+        };
+        past - DEAD_BAND
+    }
+}
+
+/// The largest event value over every still-`PV` bus and every one that may
+/// hold its voltage again: the scalar the locator brackets, so the *earliest*
+/// crossing along the step is the one found.
+pub(crate) fn worst_violation(buses: &[Bus], q_calc: &[f64], released: &[Released]) -> f64 {
     q_violations(buses, q_calc)
         .into_iter()
         .map(|(_, e)| e)
+        .chain(released.iter().map(|r| r.event(buses)))
         .fold(f64::NEG_INFINITY, f64::max)
 }

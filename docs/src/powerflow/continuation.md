@@ -161,12 +161,15 @@ arclength, re-predict and re-correct at each trial, and narrow with Illinois-dam
 until the machine sits on its limit. Every trial is a genuine solution of the power flow, so the
 located point is a real point on the curve rather than an interpolation between two.
 
-What is *not* duplicated is the switching rule.
-[`ReactiveLimits::check`](./q_limits.md) remains the only code in the crate that flips a bus type
-and pins `q_spec` to a limit; continuation calls it once, at the located crossing. Measured against a
-brute-force bisection that uses nothing but `run_power_flow`, located events land within
+Measured against a brute-force bisection with ordinary power flows, located events land within
 \\(10^{-6}\\) in \\(\lambda\\); switching at step granularity instead is off by \\(10^{-2}\\) to
 \\(10^{-1}\\).
+
+A machine at a limit can also come off it. At its lowest output it leaves the voltage above its
+set-point; as the load grows the voltage sinks to that, and from there the machine has its whole range
+to hold it. Kept at the limit it would make the margin too small. So where the voltage comes back to
+the set-point, the machine holds it again. This point is located in the same way, and the state is
+continuous there.
 
 Two loops are handled differently again. [Distributed slack](./distributed_slack.md) and
 [area interchange](./area_interchange.md) move `p_spec` as a function of the solved state — a
@@ -267,6 +270,19 @@ for event in curve.events:
     print(f"bus {event.bus} hit q_{event.limit} at lambda {event.lambda_:.6f}")
 ```
 
+From a model, by the ids of its loads, nodes and generators:
+
+```rust
+{{#include ../../examples/continuation.rs:margin}}
+```
+
+[The Model](../getting_started/model.md#how-far-the-loads-can-grow) has it in Python.
+
+Each load grows at its own power factor. The generators of each island feed the growth by their `p_max`,
+unless `sharing` says otherwise. Nothing stops them at `p_max`: `past_limits` lists those that go beyond.
+
+On numbered buses, per unit:
+
 ```rust
 use gridoxide::analysis::continuation::{run_continuation, ContinuationOptions, LoadingDirection};
 
@@ -279,8 +295,7 @@ let curve = run_continuation(
 
 ## Limitations
 
-- **PV → PQ is one-directional**, inherited from `ReactiveLimits`. A machine that comes back into
-  range on the lower branch stays clamped, so lower-branch results are conservative.
+- **A machine comes off a limit only once.** After that it stays at the next one it reaches.
 - **Multi-island:** one \\(\lambda\\) and one parametrization row couple every island, so
   \\(\lambda_{max}\\) is *the first island to collapse* and the weakest-bus ranking describes only
   that island.
