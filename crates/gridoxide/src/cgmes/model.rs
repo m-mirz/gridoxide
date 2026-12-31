@@ -1518,19 +1518,22 @@ impl<'a> Reader<'a> {
             else {
                 continue;
             };
-            // Its terminal is at the boundary, which areas share, so the other end of what it is of
-            // is in the area.
+            // What flows in at the terminal flows into the area where it is at the boundary, which
+            // areas share: the other end of what it is of is in the area. Where it flows out of the
+            // area, the terminal's own end is.
+            let into = tie.get_bool("TieFlow.positiveFlowIn") != Some(false);
+            let inner = |end: usize| if into { 1 - end } else { end };
             let inside = tie.get_ref("TieFlow.Terminal").and_then(|terminal| {
                 if let Some((branch, end)) = self.flow_end(terminal) {
                     let model = &self.model;
                     let inside = (model.lines.get(&branch))
                         .map(|l| [&l.from, &l.to])
                         .or(model.transformers.get(&branch).map(|t| [&t.from, &t.to]))?;
-                    return Some((branch, inside[1 - end].clone()));
+                    return Some((branch, inside[inner(end)].clone()));
                 }
                 let &(switch, end) = end_of.get(terminal)?;
                 self.model.switches.get(switch)?;
-                let (inside, _) = self.terminals.at(switch, 1 - end)?;
+                let (inside, _) = self.terminals.at(switch, inner(end))?;
                 Some((switch.to_string(), inside))
             });
             match inside {
