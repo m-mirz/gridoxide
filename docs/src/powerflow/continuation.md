@@ -276,6 +276,9 @@ From a model, by the ids of its loads, nodes and generators:
 Each load grows at its own power factor. The generators of each island feed the growth by their `p_max`,
 unless `sharing` says otherwise. Nothing stops them at `p_max`: `past_limits` lists those that go beyond.
 
+In Rust, `Model::load_growth` takes the curve a step at a time, to show how far it is or to stop it. What
+it has by then is a lower bound of the margin.
+
 On numbered buses, per unit:
 
 ```rust

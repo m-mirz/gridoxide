@@ -2,13 +2,14 @@
 //! [`crate::analysis::continuation`].
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use super::security::{joined, past_limits};
 use super::topology::invalid;
 use super::{BalancedNetwork, ImbalanceSharing, Model, ModelError, PastLimit, PowerFlow};
 use crate::analysis::continuation::{
     self as walk, ContinuationError, ContinuationEvent, ContinuationStatus, CriticalPointKind,
-    CurveBranch, CurvePoint, LoadingDirection, QLimitKind, StopCriterion, run_continuation,
+    CurveBranch, CurvePoint, LoadingDirection, QLimitKind, StopCriterion, Walk,
 };
 use crate::network::{Bus, BusType, without_supply};
 use crate::powerflow::outerloop::SlackDistributionReport;
@@ -54,8 +55,8 @@ pub enum ContinuationEnd {
     /// A generator reached a reactive limit, and with its voltage no longer held the load is past
     /// what the grid can take already. The first node of its bus.
     GeneratorLimit(String),
-    /// The curve could not be followed further, for want of steps or as none of any length was
-    /// solved. The margin is a lower bound.
+    /// The curve was not followed further, for want of steps, as none of any length was solved, or as
+    /// it was given up. The margin is a lower bound.
     Stopped,
 }
 
@@ -131,6 +132,15 @@ impl Model {
     /// An error if no load can grow, the power flow before does not converge, or a load depends on
     /// the voltage, which the method has no way to take.
     pub fn continuation(&self, options: ContinuationOptions) -> Result<Continuation, ModelError> {
+        let mut growth = self.load_growth(options)?;
+        while !growth.ended() {
+            growth.advance();
+        }
+        growth.finish()
+    }
+
+    /// [`continuation`](Self::continuation) step by step, to show how far it is, or to stop it.
+    pub fn load_growth(&self, options: ContinuationOptions) -> Result<LoadGrowth, ModelError> {
         let network = self.balanced()?;
         let mut start = network.buses.clone();
         without_supply(&mut start, &network.ybus());
@@ -146,7 +156,7 @@ impl Model {
         // A step's length is over all unknowns together, so the same one is less of each the more
         // there are.
         let step_max = (0.25 * (2.0 * start.len() as f64).sqrt()).max(1.0);
-        let curve = run_continuation(
+        let walk = walk::begin(
             start,
             &network.lines,
             &network.transformers,
@@ -170,91 +180,37 @@ impl Model {
         );
         let first = first_nodes(self, &network);
         let named = |bus: usize| first[bus].clone().unwrap_or_default();
-        let end = match &curve.status {
+        let walk = walk.map_err(|curve| match curve.status {
             ContinuationStatus::BaseCaseFailed(_) => {
-                return Err(ModelError::Invalid(
-                    "the power flow before the loads grow does not converge".into(),
-                ));
+                ModelError::Invalid("the power flow before the loads grow does not converge".into())
             }
             ContinuationStatus::Rejected(ContinuationError::ZipTermsUnsupported { buses }) => {
-                return Err(ModelError::Unsupported(format!(
+                ModelError::Unsupported(format!(
                     "how far the loads can grow is only found where none depends on the voltage, \
                      as they do at {} buses, the first \"{}\"",
                     buses.len(),
                     named(buses[0])
-                )));
+                ))
             }
-            ContinuationStatus::Rejected(ContinuationError::EmptyDirection) => {
-                return Err(ModelError::Invalid(
-                    "the generators feed the growth of the loads where they are: it changes no \
-                     voltage"
-                        .into(),
-                ));
-            }
+            ContinuationStatus::Rejected(ContinuationError::EmptyDirection) => ModelError::Invalid(
+                "the generators feed the growth of the loads where they are: it changes no \
+                 voltage"
+                    .into(),
+            ),
             ContinuationStatus::Rejected(why) => {
-                return Err(ModelError::Unsupported(format!(
-                    "the growth of the loads: {why:?}"
-                )));
+                ModelError::Unsupported(format!("the growth of the loads: {why:?}"))
             }
-            _ => match curve.critical.as_ref().map(|c| c.kind) {
-                Some(CriticalPointKind::SaddleNode) => ContinuationEnd::Fold,
-                Some(CriticalPointKind::LimitInduced { bus }) => {
-                    ContinuationEnd::GeneratorLimit(named(bus))
-                }
-                None => ContinuationEnd::Stopped,
-            },
-        };
-
-        // The last step to a fold lands past it: the point located in it takes its place.
-        let mut points: Vec<&CurvePoint> = (curve.points.iter())
-            .filter(|p| p.branch == CurveBranch::Upper)
-            .collect();
-        if let Some(critical) = &curve.critical {
-            points.retain(|p| p.lambda < critical.lambda_max);
-            points.push(&critical.point);
-        }
-        let last = *points.last().expect("the point before the loads grow");
-        let growth = last.lambda;
-
-        let supplied: Vec<(usize, usize, f64)> = (self.nodes.iter().enumerate())
-            .zip(&network.topology.bus_of_node)
-            .filter_map(|((at, (_, node)), bus)| {
-                let bus = bus.filter(|&bus| curve.base[bus].voltage_mag != 0.0)?;
-                Some((at, bus, network.topology.kv[bus] / node.kv))
-            })
-            .collect();
-        let load: f64 = growing.iter().map(|g| g.0).sum::<f64>() * self.base_mva;
-        let flow = self.grown(&network, &curve, last, &growing, &fed)?;
-        Ok(Continuation {
-            end,
-            load,
-            growth,
-            margin: growth * load,
-            nodes: (supplied.iter())
-                .map(|(at, ..)| self.nodes.ids()[*at].clone())
-                .collect(),
-            points: (points.iter())
-                .map(|p| ContinuationPoint {
-                    growth: p.lambda,
-                    voltages: (supplied.iter())
-                        .map(|(_, bus, to_node)| p.voltage_mag[*bus] * to_node)
-                        .collect(),
-                })
-                .collect(),
-            weakest: (curve.critical.iter().flat_map(|c| &c.weakest))
-                .filter_map(|w| {
-                    let node = first[w.bus].clone()?;
-                    let kv = self.nodes.get(&node).expect("a node of a bus").kv;
-                    Some(WeakNode {
-                        voltage: w.voltage_mag * network.topology.kv[w.bus] / kv,
-                        participation: w.participation,
-                        node,
-                    })
-                })
-                .collect(),
-            at_q_limit: self.at_q_limit(&network, &curve, &named)?,
-            past_limits: past_limits(self, &flow, None),
-            flow,
+            ContinuationStatus::Singular => {
+                ModelError::Invalid("the grid is at the most it can take already".into())
+            }
+            status => ModelError::Unsupported(format!("the growth of the loads: {status:?}")),
+        })?;
+        Ok(LoadGrowth {
+            model: self.clone(),
+            network,
+            growing,
+            fed,
+            walk,
         })
     }
 
@@ -302,7 +258,112 @@ impl Model {
         }
         Ok(growing)
     }
+}
 
+/// The loads of a model growing, from [`Model::load_growth`]: a walk along the curve of the voltages
+/// that takes a step at a time.
+pub struct LoadGrowth {
+    model: Model,
+    network: Arc<BalancedNetwork>,
+    /// What the loads that grow draw at each bus, active and reactive, per unit.
+    growing: Vec<(f64, f64)>,
+    /// What is fed in at each bus for each time they grow by as much.
+    fed: Vec<f64>,
+    walk: Walk,
+}
+
+impl LoadGrowth {
+    /// One step on, unless it has [`ended`](Self::ended).
+    pub fn advance(&mut self) {
+        self.walk.advance();
+    }
+
+    /// Whether the loads grow no further.
+    pub fn ended(&self) -> bool {
+        self.walk.ended()
+    }
+
+    /// How much the loads have grown, as a share of what they drew. The last step can be past the
+    /// most they can.
+    pub fn growth(&self) -> f64 {
+        self.walk.lambda()
+    }
+
+    /// What was found up to here: [`Stopped`](ContinuationEnd::Stopped) unless it has ended.
+    pub fn finish(self) -> Result<Continuation, ModelError> {
+        let Self {
+            model,
+            network,
+            growing,
+            fed,
+            walk,
+        } = self;
+        let curve = walk.curve();
+        let first = first_nodes(&model, &network);
+        let named = |bus: usize| first[bus].clone().unwrap_or_default();
+        let end = match curve.critical.as_ref().map(|c| c.kind) {
+            Some(CriticalPointKind::SaddleNode) => ContinuationEnd::Fold,
+            Some(CriticalPointKind::LimitInduced { bus }) => {
+                ContinuationEnd::GeneratorLimit(named(bus))
+            }
+            None => ContinuationEnd::Stopped,
+        };
+
+        // The last step to a fold lands past it: the point located in it takes its place.
+        let mut points: Vec<&CurvePoint> = (curve.points.iter())
+            .filter(|p| p.branch == CurveBranch::Upper)
+            .collect();
+        if let Some(critical) = &curve.critical {
+            points.retain(|p| p.lambda < critical.lambda_max);
+            points.push(&critical.point);
+        }
+        let last = *points.last().expect("the point before the loads grow");
+        let growth = last.lambda;
+
+        let supplied: Vec<(usize, usize, f64)> = (model.nodes.iter().enumerate())
+            .zip(&network.topology.bus_of_node)
+            .filter_map(|((at, (_, node)), bus)| {
+                let bus = bus.filter(|&bus| curve.base[bus].voltage_mag != 0.0)?;
+                Some((at, bus, network.topology.kv[bus] / node.kv))
+            })
+            .collect();
+        let load: f64 = growing.iter().map(|g| g.0).sum::<f64>() * model.base_mva;
+        let flow = model.grown(&network, &curve, last, &growing, &fed)?;
+        Ok(Continuation {
+            end,
+            load,
+            growth,
+            margin: growth * load,
+            nodes: (supplied.iter())
+                .map(|(at, ..)| model.nodes.ids()[*at].clone())
+                .collect(),
+            points: (points.iter())
+                .map(|p| ContinuationPoint {
+                    growth: p.lambda,
+                    voltages: (supplied.iter())
+                        .map(|(_, bus, to_node)| p.voltage_mag[*bus] * to_node)
+                        .collect(),
+                })
+                .collect(),
+            weakest: (curve.critical.iter().flat_map(|c| &c.weakest))
+                .filter_map(|w| {
+                    let node = first[w.bus].clone()?;
+                    let kv = model.nodes.get(&node).expect("a node of a bus").kv;
+                    Some(WeakNode {
+                        voltage: w.voltage_mag * network.topology.kv[w.bus] / kv,
+                        participation: w.participation,
+                        node,
+                    })
+                })
+                .collect(),
+            at_q_limit: model.at_q_limit(&network, &curve, &named)?,
+            past_limits: past_limits(&model, &flow, None),
+            flow,
+        })
+    }
+}
+
+impl Model {
     /// The power flow at `point`, read as one solved with the loads that much larger.
     fn grown(
         &self,
