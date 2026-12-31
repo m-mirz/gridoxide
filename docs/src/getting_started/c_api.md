@@ -6,7 +6,7 @@ C++ wrapper `gridoxide.hpp` beside it, and `libgridoxide.a` /
 `libgridoxide.so`.
 
 ```cpp
-{{#include ../../examples/c_api.cpp:solve}}
+{{#include ../../../crates/gridoxide/capi/examples/powerflow.cpp:solve}}
 ```
 
 Unlike `klu`, `opf-highs` and `opf-ipopt`, this feature needs
@@ -36,13 +36,13 @@ Two ways, both first-class.
 **A power-grid-model document**, by path or from memory:
 
 ```cpp
-{{#include ../../examples/c_api.cpp:string}}
+{{#include ../../../crates/gridoxide/capi/examples/powerflow.cpp:string}}
 ```
 
 **Arrays you already hold**, in per-unit:
 
 ```cpp
-{{#include ../../examples/c_api.cpp:arrays}}
+{{#include ../../../crates/gridoxide/capi/examples/powerflow.cpp:arrays}}
 ```
 
 The structs are plain C layout — no pointers, nothing owned — so a
@@ -123,7 +123,7 @@ is the backstop for the panics nobody predicted.
 caller-owned buffers whose length you learn from a `_count` call first:
 
 ```c
-{{#include ../../examples/c_api.c:voltages}}
+{{#include ../../../crates/gridoxide/capi/examples/powerflow.c:voltages}}
 ```
 
 That removes allocator-mismatch bugs entirely, and costs nothing since every

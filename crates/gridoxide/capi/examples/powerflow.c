@@ -4,6 +4,8 @@
  * struct layouts and the symbol linkage are all checked by a real C compiler
  * rather than assumed.
  *
+ * The book includes what is between the ANCHOR comments.
+ *
  *   usage: powerflow_c <network.json>
  */
 
@@ -18,6 +20,19 @@ static int fail(const char *what, gridoxide_status status) {
             message ? message : "no message");
     return 1;
 }
+
+/* ANCHOR: voltages */
+/* The magnitude at each bus, for the caller to free, or NULL. */
+static double *voltages(const gridoxide_powerflow *pf, size_t *n) {
+    *n = gridoxide_powerflow_bus_count(pf);
+    double *vm = malloc(*n * sizeof(double));
+    if (vm != NULL && gridoxide_powerflow_voltage_magnitude(pf, vm, *n) != GRIDOXIDE_STATUS_OK) {
+        free(vm);
+        return NULL;
+    }
+    return vm;
+}
+/* ANCHOR_END: voltages */
 
 int main(int argc, char **argv) {
     if (argc != 2) {
@@ -46,18 +61,12 @@ int main(int argc, char **argv) {
         return fail("solving", status);
     }
 
-    size_t n = gridoxide_powerflow_bus_count(pf);
-    double *vm = malloc(n * sizeof(double));
+    size_t n = 0;
+    double *vm = voltages(pf, &n);
     if (vm == NULL) {
         gridoxide_powerflow_free(pf);
-        fprintf(stderr, "out of memory\n");
+        fprintf(stderr, "could not read the voltages\n");
         return 1;
-    }
-    status = gridoxide_powerflow_voltage_magnitude(pf, vm, n);
-    if (status != GRIDOXIDE_STATUS_OK) {
-        free(vm);
-        gridoxide_powerflow_free(pf);
-        return fail("reading voltages", status);
     }
 
     double lo = vm[0], hi = vm[0];

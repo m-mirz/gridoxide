@@ -128,14 +128,6 @@ jobs:
         python testdata/pglib_opf.py /tmp/pglib-opf
         /tmp/powerflow_c   /tmp/pglib-opf/pglib_opf_case14_ieee.json
         /tmp/powerflow_cpp /tmp/pglib-opf/pglib_opf_case14_ieee.json
-    - name: Compile and run the book's C and C++ examples
-      run: |
-        cc  -std=c11   -Wall -Wextra -Werror -Icrates/gridoxide/include \
-            docs/examples/c_api.c   target/release/libgridoxide.a -o /tmp/c_api   -lpthread -ldl -lm
-        c++ -std=c++17 -Wall -Wextra -Werror -Icrates/gridoxide/include \
-            docs/examples/c_api.cpp target/release/libgridoxide.a -o /tmp/c_api_cpp -lpthread -ldl -lm
-        /tmp/c_api     /tmp/pglib-opf/pglib_opf_case14_ieee.json
-        /tmp/c_api_cpp /tmp/pglib-opf/pglib_opf_case14_ieee.json
     # The header is committed so a prebuilt-artifact consumer needs no Rust
     # toolchain. Nothing keeps it in step with the code unless something checks,
     # and building with `capi` regenerates it — so a diff here means a
