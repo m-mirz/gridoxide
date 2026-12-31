@@ -41,9 +41,14 @@
 //! instead. Every other area's position is met exactly, and the slack's area
 //! absorbs the tie losses — which is what a real interconnection does, and what
 //! makes one area's position a residual rather than an agreement.
-//! [`AreaInterchangeReport::dependent`] names it, and its
-//! [`residual`](AreaInterchangeReport::residual) entry reports how far its
-//! nominal target was missed, so the number is visible rather than implied.
+//!
+//! The count holds for each island by itself: DC links carry power between
+//! islands, but neither angle nor losses, so every island has a slack, and one
+//! area that depends. An area with the slack of one island and a part in another
+//! balances the first with its generators there.
+//! [`AreaInterchangeReport::dependent`] names these areas, and their
+//! [`residual`](AreaInterchangeReport::residual) entries report how far their
+//! nominal targets were missed, so the number is visible rather than implied.
 //!
 //! # Deriving the sign, which is the rest of the difficulty
 //!
@@ -159,14 +164,14 @@ pub struct AreaInterchangeReport {
     /// Per area, its measured net export at exit, per-unit.
     pub interchange: Vec<f64>,
     /// Per area, how far its interchange is from its target at exit. The
-    /// [`dependent`](Self::dependent) area's entry is a *reported* residual
+    /// entry of a [`dependent`](Self::dependent) area is a *reported* residual
     /// rather than a driven one — see the module docs.
     pub residual: Vec<f64>,
-    /// The area holding the slack, whose own target is not enforced because the
-    /// system is over-determined by one. `None` when the slack is in no area,
-    /// in which case nothing drives the slack to its schedule and
-    /// [`unbalanced`](Self::unbalanced) says so.
-    pub dependent: Option<usize>,
+    /// The areas holding an island's slack, whose own targets are not enforced
+    /// because each island is over-determined by one. An island whose slack is
+    /// in no area has none, in which case nothing drives the slack to its
+    /// schedule and [`unbalanced`](Self::unbalanced) says so.
+    pub dependent: Vec<usize>,
     /// Per bus, how much its active schedule moved, per-unit.
     pub shift: Vec<f64>,
     pub outer_iterations: usize,
@@ -195,6 +200,65 @@ pub struct AreaInterchange {
     exhausted: bool,
     /// Passes since the loop last settled.
     passes: usize,
+    /// What those passes showed. Another loop's changes in between are not an answer to a step.
+    response: Option<Response>,
+}
+
+/// What is driven to zero, and the buses that do it with their share.
+struct Driven {
+    weights: Vec<(usize, f64)>,
+    off: f64,
+}
+
+/// How far each of the driven quantities moves with what the participants feed in, found from the
+/// steps taken: Broyden's method.
+///
+/// A megawatt more in an area is about a megawatt more exported, and that is the first guess. The
+/// losses make it more or less, in the neighbours' areas as well, and on a heavily loaded grid by a
+/// third and more. Steps that leave it out overshoot, each area answering the others' last one, and
+/// settle in dozens of passes or not at all.
+#[derive(Clone, Debug, Default)]
+struct Response {
+    /// By quantity, what each one's participants are to feed in more for it to rise by one.
+    inverse: Vec<Vec<f64>>,
+    /// The last step, and what was off before it.
+    last: Option<(Vec<f64>, Vec<f64>)>,
+}
+
+impl Response {
+    /// What each quantity's participants are to feed in more, where the quantities are `off`.
+    fn step(&mut self, off: Vec<f64>) -> Vec<f64> {
+        let n = off.len();
+        let dot = |a: &[f64], b: &[f64]| -> f64 { a.iter().zip(b).map(|(a, b)| a * b).sum() };
+        match self.last.take() {
+            Some((step, before)) if step.len() == n => {
+                let change: Vec<f64> = off.iter().zip(&before).map(|(a, b)| a - b).collect();
+                let expected: Vec<f64> = self.inverse.iter().map(|r| dot(r, &change)).collect();
+                let along = dot(&step, &expected);
+                // A step that seems to have done next to nothing, or the opposite, says nothing
+                // of use.
+                if along > 0.1 * dot(&step, &step) {
+                    let row: Vec<f64> = (0..n)
+                        .map(|j| (0..n).map(|i| step[i] * self.inverse[i][j]).sum())
+                        .collect();
+                    for i in 0..n {
+                        let missed = (step[i] - expected[i]) / along;
+                        for j in 0..n {
+                            self.inverse[i][j] += missed * row[j];
+                        }
+                    }
+                }
+            }
+            _ => {
+                self.inverse = (0..n)
+                    .map(|i| (0..n).map(|j| f64::from(i == j)).collect())
+                    .collect();
+            }
+        }
+        let step: Vec<f64> = self.inverse.iter().map(|r| -dot(r, &off)).collect();
+        self.last = Some((step.clone(), off));
+        step
+    }
 }
 
 impl AreaInterchange {
@@ -204,6 +268,7 @@ impl AreaInterchange {
             report: AreaInterchangeReport::default(),
             exhausted: false,
             passes: 0,
+            response: None,
         }
     }
 
@@ -284,6 +349,7 @@ impl OuterLoop for AreaInterchange {
             // Of this turn only: what another loop changes next is to be shared out again.
             self.exhausted = false;
             self.passes = 0;
+            self.response = None;
             return OuterLoopStatus::Stable;
         }
         if ctx.net.lines.is_empty() && ctx.net.transformers.is_empty() {
@@ -305,17 +371,30 @@ impl OuterLoop for AreaInterchange {
             n_areas,
         );
 
-        // The slack's excess over its own schedule, attributed to the area it
-        // sits in. powsybl attributes it the same way; a slack outside every
-        // area has nowhere to put it, and is reported rather than ignored.
+        let mut unbalanced = Vec::new();
+        let mut driven: Vec<Driven> = Vec::new();
+        // `off` is to be driven to zero by the participants among `members`.
+        let mut drive = |area: usize, members: &mut dyn Iterator<Item = usize>, off: f64| {
+            let mut weights: Vec<(usize, f64)> = members
+                .filter(|&i| self.areas.of_bus[i] == Some(area) && self.areas.factors[i] > 0.0)
+                .map(|i| (i, self.areas.factors[i]))
+                .collect();
+            let total: f64 = weights.iter().map(|(_, w)| w).sum();
+            if total > 0.0 {
+                weights.iter_mut().for_each(|(_, w)| *w /= total);
+                driven.push(Driven { weights, off });
+            } else if off.abs() > self.areas.tolerance {
+                unbalanced.push((area, "no participating generator in this area"));
+            }
+        };
+
+        // The slack's excess over its own schedule, taken up by the area it
+        // sits in, on the slack's island: a generator on another one cannot. powsybl
+        // attributes it the same way; a slack outside every area has nowhere to
+        // put it, and is reported rather than ignored.
         let (p_calc, _) = power_injections(ctx.net.buses, ctx.net.ybus);
-        let mut slack_delta = vec![0.0; n_areas];
+        let mut dependent: Vec<usize> = Vec::new();
         let mut homeless_slack = false;
-        // The first area found holding a slack. With several islands there are
-        // several slacks; the first is enough, because an island with no
-        // reference has nothing to schedule against anyway and one with its own
-        // reference is balanced by its own participants.
-        let mut dependent: Option<usize> = None;
         for island in ctx.islands {
             let [slack] = island.slack_indices.as_slice() else {
                 continue;
@@ -323,14 +402,25 @@ impl OuterLoop for AreaInterchange {
             let delta = p_calc[*slack] - effective_injection(&ctx.net.buses[*slack]).0;
             match self.areas.of_bus[*slack] {
                 Some(a) => {
-                    slack_delta[a] += delta;
-                    dependent = dependent.or(Some(a));
+                    if !dependent.contains(&a) {
+                        dependent.push(a);
+                    }
+                    drive(a, &mut island.bus_indices.iter().copied(), -delta);
                 }
                 None => homeless_slack = homeless_slack || delta.abs() > self.areas.tolerance,
             }
         }
 
-        let mut unbalanced = Vec::new();
+        // The reported residual is always the same quantity — how far an area's
+        // position is from what was asked — whether or not the loop drives it.
+        let residual: Vec<f64> = (interchange.iter().zip(&self.areas.targets))
+            .map(|(got, target)| got - target)
+            .collect();
+        for (a, off) in residual.iter().enumerate() {
+            if !dependent.contains(&a) {
+                drive(a, &mut (0..self.areas.of_bus.len()), *off);
+            }
+        }
         if homeless_slack {
             unbalanced.push((
                 usize::MAX,
@@ -338,66 +428,27 @@ impl OuterLoop for AreaInterchange {
             ));
         }
 
-        let mut residual = vec![0.0; n_areas];
-        let mut worst = 0.0f64;
-        // Collected first, applied after, so every area's mismatch is measured
-        // against one consistent solved state.
-        let mut updates: Vec<(usize, f64)> = Vec::new();
-
-        for a in 0..n_areas {
-            // The reported residual is always the same quantity — how far this
-            // area's position is from what was asked — whether or not the loop
-            // is driving it.
-            residual[a] = interchange[a] - self.areas.targets[a];
-
-            // What the loop actually drives. For the slack's area that is the
-            // slack's own deviation, not its position: the position is the
-            // dependent one, and it absorbs the tie losses. For every other
-            // area it is the position. See the module docs for the count that
-            // forces this.
-            let driven = if dependent == Some(a) {
-                -slack_delta[a]
-            } else {
-                residual[a]
-            };
-
-            let total: f64 = (0..ctx.net.buses.len())
-                .filter(|&i| self.areas.of_bus[i] == Some(a))
-                .map(|i| self.areas.factors[i].max(0.0))
-                .sum();
-            if total <= 0.0 {
-                if driven.abs() > self.areas.tolerance {
-                    unbalanced.push((a, "no participating generator in this area"));
-                }
-                continue;
-            }
-            worst = worst.max(driven.abs());
-            for i in 0..ctx.net.buses.len() {
-                if self.areas.of_bus[i] != Some(a) {
-                    continue;
-                }
-                let weight = self.areas.factors[i].max(0.0);
-                if weight > 0.0 {
-                    updates.push((i, -weight / total * driven));
-                }
-            }
-        }
-
         self.report.dependent = dependent;
         self.report.interchange = interchange;
         self.report.residual = residual;
         self.report.unbalanced = unbalanced;
 
+        let off: Vec<f64> = driven.iter().map(|d| d.off).collect();
+        let worst = off.iter().fold(0.0f64, |worst, off| worst.max(off.abs()));
         if worst <= self.areas.tolerance {
             self.report.converged = true;
             self.passes = 0;
+            self.response = None;
             return OuterLoopStatus::Stable;
         }
 
         self.report.converged = false;
-        for (i, amount) in updates {
-            ctx.net.buses[i].p_spec += amount;
-            self.report.shift[i] += amount;
+        let response = self.response.get_or_insert_with(Response::default);
+        for (d, amount) in driven.iter().zip(response.step(off)) {
+            for &(i, weight) in &d.weights {
+                ctx.net.buses[i].p_spec += weight * amount;
+                self.report.shift[i] += weight * amount;
+            }
         }
 
         // The cap is spent on this redistribution: re-solve once more so the
@@ -406,5 +457,35 @@ impl OuterLoop for AreaInterchange {
             self.exhausted = true;
         }
         OuterLoopStatus::Unstable
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two areas that answer each other's steps by more than their own: taken a megawatt for a
+    /// megawatt, each step overshoots by more than the last.
+    #[test]
+    fn steps_learn_how_the_areas_answer_each_other() {
+        let rises = [[1.35, 0.8], [0.7, 1.3]];
+        let after = |fed: &[f64]| -> Vec<f64> {
+            (rises.iter().zip([1.4, -8.6]))
+                .map(|(by, off)| off + by[0] * fed[0] + by[1] * fed[1])
+                .collect()
+        };
+        let worst = |off: &[f64]| off.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+
+        let mut fixed = vec![0.0; 2];
+        let mut fed = vec![0.0; 2];
+        let mut response = Response::default();
+        for _ in 0..8 {
+            let off = after(&fixed);
+            fixed.iter_mut().zip(off).for_each(|(f, off)| *f -= off);
+            let step = response.step(after(&fed));
+            fed.iter_mut().zip(step).for_each(|(f, step)| *f += step);
+        }
+        assert!(worst(&after(&fixed)) > 1.0);
+        assert!(worst(&after(&fed)) < 1e-6, "{:?}", after(&fed));
     }
 }

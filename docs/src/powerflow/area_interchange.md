@@ -54,6 +54,11 @@ That is what a real interconnection does — one area's position ends up a resid
 agreement — and gridoxide reports it as such rather than implying it. `AreaInterchangeReport::dependent`
 names the area, and its `residual` entry is how far its nominal target was missed.
 
+The count holds for each island by itself. DC links carry power between islands, but neither angle nor
+losses, so every island has a slack, and one area that takes the residual there: in Europe one on the
+continent, one in the Nordic countries, one in Ireland. An area may have the slack of one island and a
+part in another. It then balances the first with its generators there.
+
 ## The sign
 
 For an area that is not the slack's, exporting above target means it should generate less, so
@@ -61,6 +66,14 @@ For an area that is not the slack's, exporting above target means it should gene
 
 For the slack's area, write \\(\delta_s\\) for the slack's excess over its own schedule. Its
 participants must take that excess up, so the quantity subtracted is \\(-\delta_s\\).
+
+## Areas answer each other
+
+A megawatt more generated in an area is about a megawatt more exported, but only about: the losses
+change with it, in the area and in its neighbours. On long, heavily loaded lines that is a third and more.
+Were every area moved by exactly what it is off, each would answer the others' last move, and they could
+overshoot each other without end. So each pass also takes from the last ones how far the exports really
+moved, by [Broyden's method](https://en.wikipedia.org/wiki/Broyden%27s_method).
 
 ## It generalizes distributed slack rather than sitting beside it
 
@@ -143,8 +156,6 @@ network without controlling it.
 
 ## Deliberately out of scope
 
-- **Several slacks per area, and areas spanning islands.** The first area found holding a slack is
-  the dependent one; an island with its own reference balances through its own participants.
 - **Boundary-point areas**, where a bus sits on a tie whose flow the area does not count toward its
   own position. powsybl handles this by attributing the slack across the areas that *do* count it.
 - **A per-area tolerance**, and powsybl's separate `areaInterchangePMaxMismatch` beside

@@ -478,7 +478,7 @@ fn power_flow(session: &mut Session, args: &Value) -> Result<String, String> {
                     "  {name}: {:.3} MW exported, {:.3} MW off schedule{}",
                     a.interchange.get(i).copied().unwrap_or(0.0) * base_mva,
                     a.residual.get(i).copied().unwrap_or(0.0) * base_mva,
-                    if a.dependent == Some(i) {
+                    if a.dependent.contains(&i) {
                         " (dependent: takes the residual)"
                     } else {
                         ""
