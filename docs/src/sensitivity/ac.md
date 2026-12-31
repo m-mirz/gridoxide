@@ -49,6 +49,10 @@ For a branch flow, \\(\partial f/\partial x\\) is already computed by
 `branch_flow::terminal_flow_derivs`, which the state estimator uses too. The second term is zero unless \\(p\\) is the branch's own tap; see
 [below](#the-direct-term).
 
+Where a load depends on the voltage, \\(s_{spec}\\) does too, and
+\\(-\partial s_{spec}/\partial |V|\\) belongs to \\(J\\). Newton's method finds the same solution
+without it, but the derivative would be that of a load of constant power.
+
 ## Two directions
 
 The expression above can be bracketed either way, and the two groupings cost very differently:
@@ -196,9 +200,20 @@ gridox sensitivity network.json --watch 8
 `--terminal from|to` picks the end. It refuses to differentiate a power flow that did not
 converge, rather than printing derivatives of nothing.
 
-From Rust:
+From Python, of a [model](../getting_started/model.md#ac-sensitivities) and by its ids, in MW, MVAr, kV
+and tap positions:
 
-From the voltages of a solved power flow:
+```python
+{{#include ../../examples/ac_sensitivity_model.py:factors}}
+```
+
+The same from Rust:
+
+```rust
+{{#include ../../examples/ac_sensitivity_model.rs:answers}}
+```
+
+By the solver's own indices and per unit, from the voltages of a solved power flow:
 
 ```rust
 {{#include ../../examples/ac_sensitivity.rs:new}}
@@ -208,7 +223,7 @@ From the voltages of a solved power flow:
 {{#include ../../examples/ac_sensitivity.rs:both}}
 ```
 
-From Python:
+From Python, of a power-grid-model file:
 
 ```python
 {{#include ../../examples/ac_sensitivity.py:factors}}

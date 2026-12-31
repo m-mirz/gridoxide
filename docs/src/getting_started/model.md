@@ -259,6 +259,25 @@ the grid apart has no flows after it: `outage_flows` and `lodf_column` give `Non
 The result is of the model as it was: after a change, call `dc_power_flow()` again. See
 [DC Power Flow](../powerflow/dc.md) for the method.
 
+## AC sensitivities
+
+`m.ac_sensitivity()` solves the power flow and says what small changes to it do, to voltages, reactive
+power and losses as well:
+
+```python
+{{#include ../../examples/ac_sensitivity_model.py:factors}}
+```
+
+`response` takes several changes at once and gives what all of them do. `effects_on_flow` and
+`effects_on_voltage` go the other way: every node and tap changer that moves one quantity, for the price
+of one.
+
+The answers are derivatives: right for a small change, and less so the larger it is. Machines that hold
+a voltage go on holding it, so reactive power fed in there changes nothing. Those at a reactive limit stay
+at it if `enforce_q_limits` found them there, and tap changers stay where they are. The angle reference
+takes up what does not add up to zero. A power flow that does not converge raises `ValueError`. See
+[AC Sensitivity Analysis](../sensitivity/ac.md) for the method.
+
 ## Short circuits
 
 `m.short_circuit(fault)` finds the currents of a short circuit and what feeds it, by the method of

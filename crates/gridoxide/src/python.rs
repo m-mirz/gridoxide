@@ -20,6 +20,7 @@ use crate::pgm::PgmInput;
 use crate::powerflow::linear::DcApproximation;
 use crate::powerflow::solver::{JacobianBackend, SolveStatus};
 
+mod ac_sensitivity;
 mod arrays;
 mod batch;
 mod dc_power_flow;
@@ -1879,6 +1880,9 @@ fn _gridoxide(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<model::PyQvCurve>()?;
     m.add_class::<model::PyContinuation>()?;
     m.add_class::<dc_power_flow::PyDcPowerFlow>()?;
+    m.add_class::<ac_sensitivity::PyAcSensitivity>()?;
+    m.add_class::<ac_sensitivity::PyAcResponse>()?;
+    m.add_class::<ac_sensitivity::PyAcEffects>()?;
     m.add_class::<batch::PyPowerFlows>()?;
     m.add_class::<arrays::PyArrays>()?;
     m.add_class::<security::PySecurityAnalysis>()?;
