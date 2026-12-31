@@ -3147,7 +3147,7 @@ fn run_solve(a: &args::SolveArgs) -> Result<(), String> {
                 a.outer_iterations, a.converged
             );
             for (i, name) in area_names.iter().enumerate() {
-                let dependent = a.dependent == Some(i);
+                let dependent = a.dependent.contains(&i);
                 println!(
                     "  {:<20} {:>10.3} MW exported, {:>8.3} MW off schedule{}",
                     name,

@@ -365,12 +365,15 @@ impl BalancedNetwork {
                 ),
             ));
         }
-        if let Some((id, area)) = report.dependent.and_then(|k| model.areas.iter().nth(k))
-            && let Some(scheduled) = area.export
-        {
+        for &k in &report.dependent {
+            let id = &model.areas.ids()[k];
+            let area = model.areas.get(id).expect("its id");
+            let Some(scheduled) = area.export else {
+                continue;
+            };
             notes.push(Note::on(
                 Kind::AreaFollows,
-                id.to_string(),
+                id.clone(),
                 format!(
                     "area \"{id}\" has the angle reference, so its export follows from the \
                      others' and the losses: {:.1} MW, where {scheduled} MW are scheduled",

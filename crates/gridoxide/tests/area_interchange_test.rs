@@ -242,7 +242,7 @@ fn each_area_reaches_its_scheduled_net_position() {
     // losses, which no set of targets can schedule away. Both ends of a tie are
     // measured into the branch, so the two positions sum to what the tie
     // dissipates rather than cancelling.
-    assert_eq!(report.dependent, Some(0));
+    assert_eq!(report.dependent, [0]);
     let tie_loss = measured[0] + measured[1];
     assert!(
         tie_loss > 0.0,
@@ -268,6 +268,43 @@ fn each_area_reaches_its_scheduled_net_position() {
         "slack produced {} against a schedule of {scheduled}",
         p_calc[0]
     );
+}
+
+/// Two grids that only a DC link would join, so each has a slack and an area that follows. The second
+/// area has a part in both: held as one, by its generators in both.
+#[test]
+fn each_island_has_an_area_that_follows() {
+    let (mut buses, mut lines, _, mut of_bus) = two_areas();
+    let (more, other_lines, _, _) = two_areas();
+    buses.extend(more.into_iter().map(|b| Bus {
+        idx: b.idx + 6,
+        ..b
+    }));
+    lines.extend(other_lines.into_iter().map(|l| Line {
+        from: l.from + 6,
+        to: l.to + 6,
+        ..l
+    }));
+    of_bus.extend([Some(2), Some(2), Some(2), Some(1), Some(1), Some(1)]);
+    let ybus = build_ybus(12, &lines, &Vec::<Transformer>::new()).finish();
+    let areas = AreaDefinition {
+        targets: vec![0.1, -0.35, 0.25],
+        tolerance: 1e-10,
+        ..AreaDefinition::uniform(&buses, of_bus.clone(), 3)
+    };
+    let (islands, report) = run_area(&mut buses, &lines, &ybus, areas);
+
+    assert_eq!(islands.len(), 2);
+    assert!(islands.iter().all(|i| i.status == IslandStatus::Converged));
+    assert!(report.converged, "{report:?}");
+    assert_eq!(report.dependent, [0, 2]);
+    let measured = AreaInterchange::measure(&buses, &lines, &[], &of_bus, 3);
+    assert!((measured[1] - -0.35).abs() < 1e-8, "{measured:?}");
+    let (p_calc, _) = power_injections(&buses, &ybus);
+    for slack in [0, 6] {
+        let off = p_calc[slack] - effective_injection(&buses[slack]).0;
+        assert!(off.abs() < 1e-8, "the slack at {slack} is {off} off");
+    }
 }
 
 /// Changing the schedule changes the answer, in the direction and roughly the
