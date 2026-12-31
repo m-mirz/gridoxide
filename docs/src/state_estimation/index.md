@@ -164,16 +164,7 @@ gridox estimate testdata/pgm/state_estimation/1os2msr/input.json
 From Python, on a model with measurements from any of the formats below:
 
 ```python
-import gridoxide
-
-m = gridoxide.Model.load("testdata/pgm/state_estimation/1os2msr/input.json")
-r = m.state_estimation()
-print(r.v_pu)                # by node
-print(r.lines)               # what flows in at each end, MW and MVAr
-print(r.chi_squared)         # value, degrees of freedom, p-value
-print(r.suspects())          # the values that fit worst
-print(r.unused)              # the measurements without influence, and why
-print(m.observability().undetermined)
+{{#include ../../examples/state_estimation.py:estimate}}
 ```
 
 What the loads and generators are scheduled to have is a start and not an input.
@@ -183,8 +174,7 @@ on one grid, sharing the factorization.
 Measurements can be added and changed like the rest of the model:
 
 ```python
-m.measurements.add("U 1", at={"node": "1"}, voltage=10.7, sigma=0.1)
-m.measurements.add("S 1", at={"branch": {"id": "4", "end": 0}}, p=1.2, q=0.3, sigma=0.05)
+{{#include ../../examples/state_estimation.py:add}}
 ```
 
 ### What a measurement is

@@ -3,6 +3,8 @@
 // Compare with powerflow.c beside it: no manual free, no status checks in the
 // happy path, no malloc. Both link the same library.
 //
+// The book includes what is between the ANCHOR comments.
+//
 //   usage: powerflow_cpp <network.json>
 
 #include "gridoxide.hpp"
@@ -10,8 +12,50 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
+#include <vector>
+
+// ANCHOR: solve
+gridoxide::PowerFlow solve(const std::string &path) {
+    auto options = gridoxide::PowerFlow::default_options();
+    options.s_base_va = 1e8; // pglib documents are per-unit on 100 MVA
+
+    auto pf = gridoxide::PowerFlow::from_pgm_file(path, options);
+    pf.solve();
+
+    const auto vm = pf.voltage_magnitude();
+    const auto [p, q] = pf.branch_flow();
+    std::printf("%.4f pu at the first bus, %.4f + j%.4f pu into the first branch\n", vm[0], p[0],
+                q[0]);
+    return pf;
+}
+// ANCHOR_END: solve
+
+// ANCHOR: string
+gridoxide::PowerFlow from_text(const std::string &json) {
+    return gridoxide::PowerFlow::from_pgm_string(json);
+}
+// ANCHOR_END: string
+
+// ANCHOR: arrays
+gridoxide::PowerFlow two_buses() {
+    std::vector<gridoxide_bus> buses(2); // all zero
+    buses[0].bus_type = GRIDOXIDE_BUS_TYPE_SLACK;
+    buses[0].voltage_magnitude = 1.0;
+    buses[1].bus_type = GRIDOXIDE_BUS_TYPE_PQ;
+    buses[1].voltage_magnitude = 1.0;
+    buses[1].p_spec = -0.5; // a load
+
+    std::vector<gridoxide_line> lines(1);
+    lines[0].from = 0;
+    lines[0].to = 1;
+    lines[0].x = 0.1;
+    return gridoxide::PowerFlow::from_arrays(buses, lines);
+}
+// ANCHOR_END: arrays
 
 int main(int argc, char **argv) {
     if (argc != 2) {
@@ -26,11 +70,7 @@ int main(int argc, char **argv) {
         std::cout << "gridoxide " << gridoxide::version() << ", ABI "
                   << gridoxide_abi_version() << '\n';
 
-        auto options = gridoxide::PowerFlow::default_options();
-        options.s_base_va = 1e8; // pglib documents are per-unit on 100 MVA
-
-        auto pf = gridoxide::PowerFlow::from_pgm_file(argv[1], options);
-        pf.solve();
+        auto pf = solve(argv[1]);
 
         const auto vm = pf.voltage_magnitude();
         const auto [lo, hi] = std::minmax_element(vm.begin(), vm.end());
@@ -56,6 +96,17 @@ int main(int argc, char **argv) {
             moved += s;
         }
         std::printf("distributed slack moved %.4f pu off the reference bus\n", moved);
+
+        // The same document from memory, and a network from arrays.
+        std::ifstream file(argv[1]);
+        auto same = from_text({std::istreambuf_iterator<char>(file), {}});
+        same.solve();
+        auto two = two_buses();
+        two.solve();
+        if (same.bus_count() != vm.size() || two.voltage_magnitude()[1] >= 1.0) {
+            std::cerr << "a network from memory or from arrays was not solved as expected\n";
+            return 1;
+        }
 
         return 0;
     } catch (const gridoxide::Error &e) {

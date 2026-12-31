@@ -10,13 +10,7 @@ The [model](../getting_started/model.md) has the nodes and the switches as they 
 buses each time it is solved. Opening a switch in it can therefore split a bus.
 
 ```rust
-use gridoxide::model::BalancedNetwork;
-
-let mut model = gridoxide::load::model(&["MiniGrid-Merged"], &Default::default())?;
-let before = model.power_flow(Default::default())?;
-
-model.switches.get_mut(id).unwrap().open = true;
-let after = model.power_flow(Default::default())?;
+{{#include ../../examples/switches.rs:open}}
 ```
 
 This reading needs no TP: where the EQ has `ConnectivityNode`s, they are the nodes.
@@ -33,13 +27,7 @@ are to be solved, deriving the buses anew for each one changes the size of the s
 `BalancedNetwork::retaining` keeps the switches it is given as branches:
 
 ```rust
-let keep = model.switches.ids().iter().map(String::as_str).collect(); // or a few
-let mut network = BalancedNetwork::retaining(&model, &keep)?;
-let solved = network.solve(&model, Default::default())?;
-
-// The k-th switch's branch, in the flat numbering of lines and transformers.
-let branch = network.switch_branch[k];
-network.set_switch(k, true); // open, in this network only
+{{#include ../../examples/switches.rs:retain}}
 ```
 
 Python merges every closed switch: to open one there, set the switch's `open` and solve again.

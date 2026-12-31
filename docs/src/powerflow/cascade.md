@@ -5,12 +5,7 @@ grid their protection then takes them out as well, their flow moves to others, a
 cascade works this out in rounds, until nothing else trips.
 
 ```rust
-let mut cascade = model.cascade(&["line 4".into()], CascadeOptions::default())?;
-for round in cascade.by_ref() {
-    let round = round?;
-    println!("{} tripped, {:.0} MW served", round.tripped.len(), round.served);
-}
-println!("{:?}", cascade.end());
+{{#include ../../examples/cascade.rs:rounds}}
 ```
 
 ## A round

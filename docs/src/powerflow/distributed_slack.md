@@ -28,21 +28,7 @@ schedule. Then:
 4. Solve again, and repeat until \\(|\Delta|\\) is below tolerance.
 
 ```rust
-use gridoxide::powerflow::outerloop::{DistributedSlack, OuterLoop, SlackDistribution, SolveContext};
-use gridoxide::powerflow::solver::JacobianBackend;
-
-// Every generator bus — Slack and PV — takes an equal share.
-let distribution = SlackDistribution::uniform(&buses);
-
-let mut slack = DistributedSlack::new(distribution);
-let (islands, _) = {
-    let mut ctx = SolveContext::new(&mut buses, &mut ybus);
-    let mut list: Vec<&mut dyn OuterLoop> = vec![&mut slack];
-    gridoxide::powerflow::outerloop::solve_with_loops(&mut ctx, 1e-10, 30, JacobianBackend::Scalar, &mut list, 20)
-};
-let report = slack.report();
-
-println!("moved {:.3} pu off the slack", report.shift.iter().sum::<f64>());
+{{#include ../../examples/outer_loops.rs:slack}}
 ```
 
 `SlackDistribution::from_weights` takes explicit weights instead. They are **normalized**, so

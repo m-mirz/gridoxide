@@ -82,8 +82,8 @@ mod dc_sensitivity_test;
 #[path = "distributed_slack_test.rs"]
 mod distributed_slack_test;
 #[cfg(feature = "matpower")]
-#[path = "../../../docs/examples/continuation.rs"]
-mod docs_continuation;
+#[path = "../../../docs/examples/mod.rs"]
+mod docs_examples;
 #[cfg(all(feature = "dynamics", feature = "iidm"))]
 #[path = "dynamics_dyd_test.rs"]
 mod dynamics_dyd_test;

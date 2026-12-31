@@ -10,11 +10,7 @@ author — for RDF/XML decoding, via its `cimoxide-model` crate (see
 need JSON input and shouldn't pay for cimoxide's dependency tree or build time.
 
 ```rust
-use gridoxide::cgmes::{CgmesTopologyMode, load_profiles, model::to_model};
-
-let ds = load_profiles(&[&eq_path, &ssh_path, &tp_path, &sv_path])?;
-let model = to_model(&ds, CgmesTopologyMode::NodeBreakerFromEq)?;
-let flow = model.power_flow(Default::default())?;
+{{#include ../../examples/load_cgmes.rs:load}}
 ```
 
 `gridoxide::load::model` does the first two for a directory of profiles.

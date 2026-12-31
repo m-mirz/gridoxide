@@ -198,40 +198,20 @@ converge, rather than printing derivatives of nothing.
 
 From Rust:
 
+From the voltages of a solved power flow:
+
 ```rust
-use gridoxide::analysis::ac_sensitivity::{AcSensitivity, Function, Variable};
-use gridoxide::network::branch_flow::Terminal;
+{{#include ../../examples/ac_sensitivity.rs:new}}
+```
 
-let sens = AcSensitivity::new(&solved_buses, &ybus, &lines, &transformers)
-    .expect("nonsingular at a converged point");
-
-// Forward: bus 2 ramps — what does every branch do?
-let flows = sens.branch_response(Variable::ActiveInjection(2), Terminal::From).unwrap();
-
-// Adjoint: branch 8 is loaded — what moves it?
-let row = sens
-    .function_row(Function::BranchActivePower { branch: 8, terminal: Terminal::From })
-    .unwrap();
-let (best_bus, _) = row
-    .d_active
-    .iter()
-    .enumerate()
-    .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
-    .unwrap();
+```rust
+{{#include ../../examples/ac_sensitivity.rs:both}}
 ```
 
 From Python:
 
 ```python
-import gridoxide
-
-s = gridoxide.AcSensitivityModel("network.json")
-
-col = s.column(active_injection=2)   # bus 2 ramps — what responds?
-row = s.row(branch=8)                # branch 8 is loaded — what moves it?
-
-# Which tap has the most leverage on branch 8?
-best = max(range(s.n_branches), key=lambda b: abs(row.d_transformer_ratio[b]))
+{{#include ../../examples/ac_sensitivity.py:factors}}
 ```
 
 `AcSensitivityModel` is a class rather than a function because there is genuinely something

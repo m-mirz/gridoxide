@@ -24,18 +24,7 @@ one. So each is an [`OuterLoop`](https://docs.rs/gridoxide) implementation, and
 `outerloop::solve_with_loops` drives an ordered list of them.
 
 ```rust
-let mut slack = DistributedSlack::new(SlackDistribution::uniform(&buses));
-let mut qlim = ReactiveLimits::new();
-let mut phase = PhaseControl::new();
-let mut voltage = TransformerVoltageControl::new().max_tap_shift(3);
-
-let mut ctx = SolveContext::new(&mut buses, &mut ybus)
-    .with_branches(&lines, &mut transformers, &shunts)
-    .with_taps(&mut tap_changers, &regulation);
-
-// Innermost first.
-let mut list: Vec<&mut dyn OuterLoop> = vec![&mut slack, &mut qlim, &mut phase, &mut voltage];
-let (islands, report) = solve_with_loops(&mut ctx, 1e-8, 30, backend, &mut list, 40);
+{{#include ../../examples/outer_loops.rs:list}}
 ```
 
 An empty list is exactly one ordinary solve. That is not a special case in the code — it falls

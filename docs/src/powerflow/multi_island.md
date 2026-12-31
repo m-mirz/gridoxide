@@ -151,23 +151,15 @@ Q-limits have stabilized, or immediately if some island's own status is `Singula
 
 ### `PowerFlowReport` and `IslandStatus`
 
-```rust
-pub struct PowerFlowReport {
-    pub buses: Vec<Bus>,
-    pub islands: Vec<solver::IslandReport>,
-    /// Iteration count and per-iteration convergence trace. The solve loop
-    /// itself prints nothing — see `solver::SolveStats`.
-    pub stats: solver::SolveStats,
-}
+The report has the buses, how the solve went as a whole, and for each island its buses and one of:
 
-pub enum IslandStatus {
-    Converged,
-    MaxIterationsReached,
-    Singular,
-    NoReferenceBus,        // no Slack bus at all — placeholder values only, never solved
-    AmbiguousReferenceBus, // more than one Slack bus — solved, but not necessarily meaningful
-}
-```
+| `IslandStatus` | |
+|---|---|
+| `Converged` | solved |
+| `MaxIterationsReached` | not solved within the iterations allowed |
+| `Singular` | the Jacobian became singular |
+| `NoReferenceBus` | no slack bus: never solved, and its values are placeholders |
+| `AmbiguousReferenceBus` | more than one slack bus: solved, but not necessarily meaningful |
 
 ### A real limitation, stated plainly rather than papered over
 

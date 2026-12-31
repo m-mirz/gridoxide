@@ -41,10 +41,9 @@ An absent or zero rating conventionally means *unlimited* rather than *zero* —
 The reactance argument above settles the *unit*. It leaves the **sign** open, and gridoxide's
 conversion depends on it:
 
-```rust
-q_min = z_base / inductiveRating      // wants a negative result: absorbing
-q_max = z_base / capacitiveRating     // wants a positive result: generating
-```
+\\[ q_{min} = \frac{Z_{base}}{\texttt{inductiveRating}}, \qquad q_{max} = \frac{Z_{base}}{\texttt{capacitiveRating}} \\]
+
+The first has to come out negative, for absorbing, and the second positive, for generating.
 
 That is only right if `inductiveRating` is itself negative. Surveyed across every
 `StaticVarCompensator` in the conformity set, it always is:

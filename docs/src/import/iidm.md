@@ -3,8 +3,7 @@
 IIDM is powsybl's own network format, in `.xiidm` files.
 
 ```python
-m = gridoxide.Model.load("nordic32.xiidm")
-m.power_flow()
+{{#include ../../examples/load.py:iidm}}
 ```
 
 In Rust it is `gridoxide::iidm::read`, behind the `iidm` feature. The result is a

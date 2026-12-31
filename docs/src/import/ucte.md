@@ -5,8 +5,7 @@ before CGMES. Much of the published test material for remedial actions and capac
 still in it.
 
 ```python
-m = gridoxide.Model.load("TestCase12Nodes.uct")
-m.power_flow().v_pu["BBE1AA1"]
+{{#include ../../examples/load.py:ucte}}
 ```
 
 In Rust it is `gridoxide::ucte::read`, behind the `ucte` feature. The result is a
