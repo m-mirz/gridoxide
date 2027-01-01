@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use pyo3::prelude::*;
 
 use super::model::{PyPowerFlow, analysis_error};
-use crate::model::{AcChange, AcQuantity, AcSensitivities, BranchEnd};
+use crate::model::{AcChange, AcQuantity, AcSensitivity, BranchEnd};
 
 /// A tap changer: its transformer and the winding it is on.
 type Tap = (String, usize);
@@ -22,14 +22,14 @@ type Tap = (String, usize);
 /// It is of the model as it was when made: a later change does not reach it.
 #[pyclass(frozen, module = "gridoxide", name = "ModelAcSensitivity")]
 pub struct PyAcSensitivity {
-    inner: AcSensitivities,
+    inner: AcSensitivity,
     /// The power flow the changes are to.
     #[pyo3(get)]
     power_flow: Py<PyPowerFlow>,
 }
 
 impl PyAcSensitivity {
-    pub(super) fn new(inner: AcSensitivities, power_flow: Py<PyPowerFlow>) -> Self {
+    pub(super) fn new(inner: AcSensitivity, power_flow: Py<PyPowerFlow>) -> Self {
         Self { inner, power_flow }
     }
 

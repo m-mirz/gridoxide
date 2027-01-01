@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use num_complex::Complex;
 
 use super::{BalancedNetwork, BranchEnd, Model, ModelError, PowerFlow};
-use crate::analysis::ac_sensitivity::{AcSensitivity, Function, Variable};
+use crate::analysis::ac_sensitivity::{self, Function, Variable};
 use crate::network::branch_flow::Terminal;
 use crate::network::{admittance_matrix, without_supply};
 use crate::powerflow::PowerFlowOptions;
@@ -31,7 +31,7 @@ pub enum AcChange {
 /// What a change does.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AcResponse {
-    /// By place in [`AcSensitivities::nodes`]: the change of the voltage, kV, and of its angle,
+    /// By place in [`AcSensitivity::nodes`]: the change of the voltage, kV, and of its angle,
     /// degrees.
     pub voltages: Vec<(f64, f64)>,
     /// At each end of each line and transformer in service, the change of what flows into it, MW
@@ -55,9 +55,9 @@ pub enum AcQuantity {
 /// What moves an [`AcQuantity`], in its unit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AcEffects {
-    /// By place in [`AcSensitivities::nodes`]: per MW and per MVAr fed in there.
+    /// By place in [`AcSensitivity::nodes`]: per MW and per MVAr fed in there.
     pub nodes: Vec<(f64, f64)>,
-    /// By place in [`AcSensitivities::taps`]: of one position up, or, from the highest, of what one
+    /// By place in [`AcSensitivity::taps`]: of one position up, or, from the highest, of what one
     /// position down does the opposite.
     pub taps: Vec<f64>,
 }
@@ -85,10 +85,10 @@ pub struct AcTap {
 /// angle reference takes up what does not add up to zero, with the change of the losses.
 ///
 /// It is of the model as it was: a later change does not reach it.
-pub struct AcSensitivities {
+pub struct AcSensitivity {
     flow: PowerFlow<f64>,
     base_mva: f64,
-    inner: AcSensitivity,
+    inner: ac_sensitivity::AcSensitivity,
     nodes: Vec<String>,
     /// By place in `nodes`.
     bus: Vec<usize>,
@@ -104,7 +104,7 @@ impl Model {
     /// there does to voltages, flows and losses.
     ///
     /// An error where the power flow does not converge: there is nothing to answer from then.
-    pub fn ac_sensitivity(&self, options: PowerFlowOptions) -> Result<AcSensitivities, ModelError> {
+    pub fn ac_sensitivity(&self, options: PowerFlowOptions) -> Result<AcSensitivity, ModelError> {
         // With the buses `balanced` gives, which the options may be by.
         let network = BalancedNetwork::with_all_taps(self, self.balanced()?.topology.clone())?;
         let solved = network.solve(self, options)?;
@@ -117,9 +117,10 @@ impl Model {
         let mut buses = solved.buses;
         let ybus = admittance_matrix(buses.len(), lines, transformers, &network.shunts);
         without_supply(&mut buses, &ybus);
-        let inner = AcSensitivity::new(&buses, &ybus, lines, transformers).ok_or_else(|| {
-            ModelError::Invalid("the Jacobian is singular where the power flow ends".into())
-        })?;
+        let inner = ac_sensitivity::AcSensitivity::new(&buses, &ybus, lines, transformers)
+            .ok_or_else(|| {
+                ModelError::Invalid("the Jacobian is singular where the power flow ends".into())
+            })?;
 
         let mut nodes = Vec::new();
         let mut bus = Vec::new();
@@ -168,7 +169,7 @@ impl Model {
                 steps: changer.steps.clone(),
             });
         }
-        Ok(AcSensitivities {
+        Ok(AcSensitivity {
             flow: solved.flow,
             base_mva: self.base_mva,
             inner,
@@ -202,7 +203,7 @@ impl AcTap {
     }
 }
 
-impl AcSensitivities {
+impl AcSensitivity {
     /// The power flow the changes are to.
     pub fn flow(&self) -> &PowerFlow<f64> {
         &self.flow

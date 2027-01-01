@@ -53,7 +53,7 @@ mod table;
 mod topology;
 pub mod unbalanced;
 
-pub use ac_sensitivity::{AcChange, AcEffects, AcQuantity, AcResponse, AcSensitivities, AcTap};
+pub use ac_sensitivity::{AcChange, AcEffects, AcQuantity, AcResponse, AcSensitivity, AcTap};
 pub use balanced::{BalancedNetwork, Solved};
 pub use batch::{BatchInput, BatchOptions, Change, PowerFlows, Start, Sweep};
 pub use cascade::{Cascade, CascadeEnd, CascadeOptions, CascadeRound, Trip};
