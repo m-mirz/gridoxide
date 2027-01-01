@@ -4,6 +4,7 @@
 use gridoxide::model::Model;
 
 mod ac_sensitivity;
+mod ac_sensitivity_model;
 #[cfg(feature = "opf")]
 mod branch_and_bound;
 mod cascade;

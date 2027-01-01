@@ -55,7 +55,8 @@ pub struct BalancedNetwork {
     pub area_of_bus: Vec<Option<usize>>,
     /// By area, what its converters draw for DC links to elsewhere, per unit.
     dc_export: Vec<f64>,
-    leg_of: Vec<LegOf>,
+    /// By place in [`transformers`](Self::transformers), without the switches at their end.
+    pub(super) leg_of: Vec<LegOf>,
     /// What was decided for the model where it left something open.
     pub notes: Vec<Note>,
 }
@@ -140,6 +141,12 @@ impl BalancedNetwork {
     pub fn retaining(model: &Model, retained: &HashSet<&str>) -> Result<Self, ModelError> {
         let topology = Topology::retaining(model, retained)?;
         Self::build(model, topology, retained, false)
+    }
+
+    /// As [`new`](Self::new), with the positions of every tap changer, also of those that hold
+    /// nothing.
+    pub(super) fn with_all_taps(model: &Model, topology: Topology) -> Result<Self, ModelError> {
+        Self::build(model, topology, &HashSet::new(), true)
     }
 
     /// As [`new`](Self::new), where the buses are known.

@@ -29,6 +29,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+mod ac_sensitivity;
 pub mod balanced;
 mod batch;
 mod cascade;
@@ -52,6 +53,7 @@ mod table;
 mod topology;
 pub mod unbalanced;
 
+pub use ac_sensitivity::{AcChange, AcEffects, AcQuantity, AcResponse, AcSensitivity, AcTap};
 pub use balanced::{BalancedNetwork, Solved};
 pub use batch::{BatchInput, BatchOptions, Change, PowerFlows, Start, Sweep};
 pub use cascade::{Cascade, CascadeEnd, CascadeOptions, CascadeRound, Trip};

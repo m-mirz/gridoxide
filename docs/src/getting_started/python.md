@@ -18,9 +18,9 @@ Grids are loaded from CGMES profiles, MATPOWER cases and [other formats](./model
 
 `gridoxide.Model` loads a grid once, to be changed by the ids of its equipment and analysed again: see
 [The Model](./model.md). Many power flows at once (`power_flows`), the DC power flow and its sensitivity
-factors (`dc_power_flow`), Q-V curves and the network as arrays (`arrays`) are there too. Continuation and
-AC sensitivities each still read a file of their own, as does `gridoxide.dynamics`, beside
-`Model.simulate`.
+factors (`dc_power_flow`), AC sensitivities (`ac_sensitivity`), Q-V curves and the network as arrays
+(`arrays`) are there too. The analyses [below](#analyses-that-read-a-file) and `gridoxide.dynamics` read
+a file of their own.
 
 ### The power flow's options
 
@@ -59,9 +59,9 @@ branches instead.
 
 ### AC sensitivity
 
-The DC factors above are exact but blind to voltage and reactive power. `AcSensitivityModel`
-differentiates a converged *AC* operating point instead — so it has a solve behind it, and the
-answers are local derivatives rather than global constants. See
+`Model.ac_sensitivity` answers by the model's ids; see [The Model](./model.md#ac-sensitivities).
+`AcSensitivityModel` is by the indices of a power-grid-model file's buses and branches. The
+answers are derivatives where its power flow converges. See
 [AC Sensitivity Analysis](../sensitivity/ac.md) for the formulation and the trade-off.
 
 It is a class rather than a function because there is something worth keeping between calls: one

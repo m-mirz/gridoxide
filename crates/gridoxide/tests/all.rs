@@ -154,6 +154,9 @@ mod matpower_test;
 #[cfg(all(feature = "cgmes", feature = "matpower"))]
 #[path = "matpower_via_cgmes_test.rs"]
 mod matpower_via_cgmes_test;
+#[cfg(all(feature = "matpower", feature = "cgmes"))]
+#[path = "model_ac_sensitivity_test.rs"]
+mod model_ac_sensitivity_test;
 #[cfg(feature = "matpower")]
 #[path = "model_continuation_test.rs"]
 mod model_continuation_test;

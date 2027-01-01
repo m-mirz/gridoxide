@@ -15,6 +15,7 @@ use pyo3::types::{
 };
 use serde_json::Value;
 
+use super::ac_sensitivity::PyAcSensitivity;
 use super::arrays::PyArrays;
 use super::batch::{self, PyPowerFlows};
 use super::dc_power_flow::{PyDcPowerFlow, Workers};
@@ -831,6 +832,42 @@ impl PyModel {
         let found = py.detach(|| lock(&self.model).dc_power_flow(options));
         let found = found.map_err(analysis_error)?;
         Ok(PyDcPowerFlow::new(found, self.workers.clone()))
+    }
+
+    /// Solves the power flow, and factorizes its Jacobian where it ends, for what small changes there
+    /// do to voltages, flows and losses: see `ModelAcSensitivity`.
+    ///
+    /// The options are those of `power_flow`. Raises `ValueError` where it does not converge: there
+    /// is no state to change then.
+    #[pyo3(signature = (*, enforce_q_limits=false, control_taps=false, sharing="reference", tol=None, max_iter=None))]
+    fn ac_sensitivity(
+        &self,
+        py: Python<'_>,
+        enforce_q_limits: bool,
+        control_taps: bool,
+        sharing: &str,
+        tol: Option<f64>,
+        max_iter: Option<usize>,
+    ) -> PyResult<PyAcSensitivity> {
+        let sharing = sharing.parse().map_err(PyValueError::new_err)?;
+        let default = PowerFlowOptions::default();
+        let (nodes, found) = py.detach(|| {
+            let model = lock(&self.model);
+            let found = model.slack_distribution(sharing).and_then(|sharing| {
+                model.ac_sensitivity(PowerFlowOptions {
+                    enforce_q_limits,
+                    control_taps,
+                    distribute_slack: sharing,
+                    tol: tol.unwrap_or(default.tol),
+                    max_iter: max_iter.unwrap_or(default.max_iter),
+                    ..Default::default()
+                })
+            });
+            (model.nodes.clone(), found)
+        });
+        let found = found.map_err(analysis_error)?;
+        let flow = PyPowerFlow::new(Whole(nodes, found.flow().clone()))?;
+        Ok(PyAcSensitivity::new(found, Py::new(py, flow)?))
     }
 
     /// The reactive power it takes to hold `node` at each voltage from `v_max` down to `v_min`, by

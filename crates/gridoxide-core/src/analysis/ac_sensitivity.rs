@@ -119,7 +119,7 @@
 //! `batch::BatchSolver::solve_contingencies` is the AC answer, and it re-solves.
 
 use crate::network::branch_flow::{BranchParams, Terminal, branch_params, terminal_flow_derivs};
-use crate::network::{Bus, BusType, Line, Transformer};
+use crate::network::{Bus, BusType, Line, Transformer, ZipKind};
 use crate::network::{YBusSparse, power_injections};
 use crate::powerflow::jacobian::JacobianPattern;
 use gridoxide_sparse::sparse::RealFactorization;
@@ -239,6 +239,43 @@ pub struct AcSensitivity {
     factorization: RealFactorization,
 }
 
+/// Takes \\(\partial s_{spec}/\partial |V|\\) off the Jacobian of \\(s_{calc}\\), where a bus has loads
+/// whose power depends on its voltage.
+///
+/// Newton's iterations leave this out, which costs them speed and not the solution. A derivative
+/// without it is that of a grid whose loads draw constant power.
+fn subtract_specified(
+    buses: &[Bus],
+    theta_pos: &[usize],
+    vmag_pos: &[usize],
+    triplets: &mut [(usize, usize, f64)],
+) {
+    let mut by_entry = std::collections::HashMap::new();
+    for b in buses.iter().filter(|b| vmag_pos[b.idx] != NOT_UNKNOWN) {
+        let ds: Complex<f64> = (b.zip_terms.iter())
+            .map(|term| match term.kind {
+                ZipKind::ConstPower => ZERO,
+                ZipKind::ConstCurrent => term.s_const,
+                ZipKind::ConstImpedance => term.s_const * 2.0 * b.voltage_mag,
+            })
+            .sum();
+        if ds != ZERO {
+            let column = vmag_pos[b.idx];
+            by_entry.insert((theta_pos[b.idx], column), ds.re);
+            by_entry.insert((column, column), ds.im);
+        }
+    }
+    if by_entry.is_empty() {
+        return;
+    }
+    // Every bus with a voltage unknown has both of these entries.
+    for (row, column, value) in triplets {
+        if let Some(ds) = by_entry.remove(&(*row, *column)) {
+            *value -= ds;
+        }
+    }
+}
+
 impl AcSensitivity {
     /// Factorizes the Jacobian at the operating point `buses` describes.
     ///
@@ -301,7 +338,9 @@ impl AcSensitivity {
         let pattern = JacobianPattern::analyze(buses, ybus);
         let mut values = Vec::with_capacity(pattern.len());
         pattern.fill(buses, &p_calc, &q_calc, &mut values);
-        let factorization = RealFactorization::new(n_unknowns, &pattern.to_triplets(&values))?;
+        let mut triplets = pattern.to_triplets(&values);
+        subtract_specified(buses, &theta_pos, &vmag_pos, &mut triplets);
+        let factorization = RealFactorization::new(n_unknowns, &triplets)?;
 
         Some(Self {
             n_buses: n,
@@ -374,15 +413,16 @@ impl AcSensitivity {
         ))
     }
 
-    /// `∂g/∂p` in the unknown layout, for a tap variable.
-    fn tap_residual_derivative(&self, branch: usize, kind: TapKind) -> Option<Vec<f64>> {
+    /// `∂g/∂p` for a tap variable: the up to four equations it is in, by their
+    /// place among the unknowns.
+    fn tap_residual_derivative(&self, branch: usize, kind: TapKind) -> Option<Vec<(usize, f64)>> {
         let (ds_from, ds_to) = self.tap_injection_derivative(branch, kind)?;
         let (f, t) = (self.branches[branch].from, self.branches[branch].to);
 
-        let mut dg = vec![0.0; self.n_unknowns];
+        let mut dg = Vec::with_capacity(4);
         let mut place = |pos: usize, value: f64| {
             if pos != NOT_UNKNOWN {
-                dg[pos] += value;
+                dg.push((pos, value));
             }
         };
         // A bus's P equation sits at its angle unknown's index and its Q
@@ -414,45 +454,42 @@ impl AcSensitivity {
     ///
     /// `None` only for an out-of-range bus, or a singular solve.
     pub fn state_response(&self, variable: Variable) -> Option<StateResponse> {
-        let zero_response = || StateResponse {
-            d_theta: vec![0.0; self.n_buses],
-            d_vmag: vec![0.0; self.n_buses],
-        };
+        self.combined_response(&[(variable, 1.0)])
+    }
 
-        if let Some((branch, kind)) = Self::as_tap(variable) {
-            if branch >= self.branches.len() {
+    /// How the whole state responds to several variables moving together, each
+    /// by its amount: one solve, however many there are.
+    pub fn combined_response(&self, moves: &[(Variable, f64)]) -> Option<StateResponse> {
+        // `dx = J⁻¹ (∂s_spec/∂p − ∂s_calc/∂p) Δp`: an injection is in the
+        // first, as a unit vector, and a tap in the second.
+        let mut rhs = vec![0.0; self.n_unknowns];
+        for &(variable, by) in moves {
+            if let Some((branch, kind)) = Self::as_tap(variable) {
+                if branch >= self.branches.len() {
+                    return None;
+                }
+                // A line has no tap, so moving one moves nothing.
+                for (at, value) in self
+                    .tap_residual_derivative(branch, kind)
+                    .into_iter()
+                    .flatten()
+                {
+                    rhs[at] -= value * by;
+                }
+                continue;
+            }
+            let (Variable::ActiveInjection(bus) | Variable::ReactiveInjection(bus)) = variable
+            else {
+                unreachable!("tap variables were taken above");
+            };
+            if bus >= self.n_buses {
                 return None;
             }
-            // A line has no tap, so moving one moves nothing.
-            let Some(dg) = self.tap_residual_derivative(branch, kind) else {
-                return Some(zero_response());
-            };
-            // `dx/dp = -J⁻¹ ∂g/∂p`, and here `g` depends on `p` through
-            // `s_calc` — hence the negation, which the injection case does not
-            // carry because there `p` enters through `s_spec` instead.
-            let mut dx = self.factorization.solve(&dg)?;
-            for value in &mut dx {
-                *value = -*value;
+            if let Some(row) = self.variable_row(variable) {
+                rhs[row] += by;
             }
-            return Some(self.scatter(&dx));
         }
-
-        let bus = match variable {
-            Variable::ActiveInjection(b) | Variable::ReactiveInjection(b) => b,
-            _ => unreachable!("tap variables returned above"),
-        };
-        if bus >= self.n_buses {
-            return None;
-        }
-
-        let Some(row) = self.variable_row(variable) else {
-            return Some(zero_response());
-        };
-
-        let mut rhs = vec![0.0; self.n_unknowns];
-        rhs[row] = 1.0;
-        let dx = self.factorization.solve(&rhs)?;
-        Some(self.scatter(&dx))
+        Some(self.scatter(&self.factorization.solve(&rhs)?))
     }
 
     /// Spreads a solved unknown vector back over the buses it came from.
@@ -479,42 +516,49 @@ impl AcSensitivity {
         variable: Variable,
         terminal: Terminal,
     ) -> Option<Vec<(f64, f64)>> {
-        let state = self.state_response(variable)?;
+        let moves = [(variable, 1.0)];
+        let state = self.combined_response(&moves)?;
+        Some(self.flows_of(&state, &moves, terminal))
+    }
 
+    /// `(dP, dQ)` at every branch's `terminal` as the state responds with
+    /// `state` to `moves`, which it is the [`combined_response`](
+    /// Self::combined_response) to.
+    pub fn flows_of(
+        &self,
+        state: &StateResponse,
+        moves: &[(Variable, f64)],
+        terminal: Terminal,
+    ) -> Vec<(f64, f64)> {
+        let mut flows: Vec<(f64, f64)> = (self.branches.iter())
+            .map(|branch| {
+                let d = terminal_flow_derivs(branch, terminal, &self.v);
+                let (near, far) = branch.buses(terminal);
+                let dp = d.dp_dtheta_near * state.d_theta[near]
+                    + d.dp_dtheta_far * state.d_theta[far]
+                    + d.dp_dv_near * state.d_vmag[near]
+                    + d.dp_dv_far * state.d_vmag[far];
+                let dq = d.dq_dtheta_near * state.d_theta[near]
+                    + d.dq_dtheta_far * state.d_theta[far]
+                    + d.dq_dv_near * state.d_vmag[near]
+                    + d.dq_dv_far * state.d_vmag[far];
+                (dp, dq)
+            })
+            .collect();
         // The direct term. A tapped branch's own flow depends on its tap
         // without the state moving at all, so that branch — and only that
         // branch — picks up an extra `∂f/∂p|_x`. Leaving it out yields an
         // answer that is right everywhere except on the branch being adjusted,
         // which is the one most likely to be read.
-        let direct = Self::as_tap(variable).and_then(|(branch, kind)| {
-            Some((branch, self.tap_flow_derivative(branch, kind, terminal)?))
-        });
-
-        Some(
-            self.branches
-                .iter()
-                .enumerate()
-                .map(|(i, branch)| {
-                    let d = terminal_flow_derivs(branch, terminal, &self.v);
-                    let (near, far) = branch.buses(terminal);
-                    let mut dp = d.dp_dtheta_near * state.d_theta[near]
-                        + d.dp_dtheta_far * state.d_theta[far]
-                        + d.dp_dv_near * state.d_vmag[near]
-                        + d.dp_dv_far * state.d_vmag[far];
-                    let mut dq = d.dq_dtheta_near * state.d_theta[near]
-                        + d.dq_dtheta_far * state.d_theta[far]
-                        + d.dq_dv_near * state.d_vmag[near]
-                        + d.dq_dv_far * state.d_vmag[far];
-                    if let Some((tapped, s)) = direct {
-                        if tapped == i {
-                            dp += s.re;
-                            dq += s.im;
-                        }
-                    }
-                    (dp, dq)
-                })
-                .collect(),
-        )
+        for &(variable, by) in moves {
+            if let Some((branch, kind)) = Self::as_tap(variable)
+                && let Some(s) = self.tap_flow_derivative(branch, kind, terminal)
+            {
+                flows[branch].0 += s.re * by;
+                flows[branch].1 += s.im * by;
+            }
+        }
+        flows
     }
 
     /// `∂f/∂p|_x` for a tapped branch's own terminal flow — the direct term.
@@ -609,7 +653,7 @@ impl AcSensitivity {
                 let Some(dg) = self.tap_residual_derivative(branch, kind) else {
                     continue;
                 };
-                let mut value: f64 = -dg.iter().zip(&w).map(|(g, wi)| g * wi).sum::<f64>();
+                let mut value: f64 = -dg.iter().map(|&(at, g)| g * w[at]).sum::<f64>();
                 if let Function::BranchActivePower {
                     branch: b,
                     terminal,
