@@ -16,6 +16,8 @@ mod load_cgmes;
 mod outer_loops;
 mod power_flow;
 mod qv;
+#[cfg(all(feature = "rao", feature = "ucte"))]
+mod remedial_actions;
 mod short_circuit;
 #[cfg(feature = "dynamics")]
 mod simulation;

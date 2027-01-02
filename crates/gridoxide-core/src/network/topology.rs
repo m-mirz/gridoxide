@@ -77,7 +77,7 @@ pub const IDEAL_CONNECTION_Y: num_complex::Complex<f64> = num_complex::Complex::
 ///
 /// A branch is opened by giving it this impedance rather than by removing it,
 /// because removal renumbers every later branch and the crate-wide flat index
-/// is what ties a `Line`, a `DcBranch`, a `BranchParams` and a CRAC element id
+/// is what ties a `Line`, a `DcBranch`, a `BranchParams` and the id of an element
 /// together.
 ///
 /// **Large and finite, not infinite.** `Complex::new(f64::INFINITY,

@@ -3,7 +3,7 @@
 use gridoxide::cgmes::{CgmesTopologyMode::BusBranchFromTp, model::to_model};
 use gridoxide::opf::ipm::IpmSolver;
 use gridoxide::rao::{
-    Case, Crac, FlowCnec, Instant, InstantKind, Range, RangeAction, RangeActionKind, RangeKind,
+    Case, FlowCnec, Instant, InstantKind, Problem, Range, RangeAction, RangeActionKind, RangeKind,
     SearchOptions, Side, State, Threshold, Unit, UsageRule, run,
 };
 
@@ -36,7 +36,7 @@ fn a_phase_shifter_range_action_works_on_a_cgmes_network() {
     // A CNEC on the shifter's own branch, with a threshold under the flow it
     // currently carries, so doing nothing is not an answer.
     let view = net.network();
-    let crac = Crac {
+    let crac = Problem {
         id: "pst".into(),
         name: None,
         instants: vec![Instant {

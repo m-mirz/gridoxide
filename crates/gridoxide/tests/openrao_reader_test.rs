@@ -14,8 +14,8 @@
 
 use std::path::PathBuf;
 
-use gridoxide::rao::crac::*;
-use gridoxide::rao::crac_json;
+use crate::crac_json;
+use gridoxide::rao::problem::*;
 
 mod openrao;
 
@@ -23,7 +23,7 @@ fn fixture(name: &str) -> PathBuf {
     openrao::fixture(name)
 }
 
-fn read(name: &str) -> (Crac, crac_json::CracReport) {
+fn read(name: &str) -> (Problem, crac_json::CracReport) {
     let text = std::fs::read_to_string(fixture(name)).expect("fixture");
     crac_json::parse(&text).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
@@ -441,42 +441,4 @@ fn states_are_derived_in_chronological_order() {
             cnec.id
         );
     }
-}
-
-// ---------------------------------------------------------------------------
-// The native companion document
-// ---------------------------------------------------------------------------
-
-#[test]
-fn a_crac_round_trips_through_the_native_format_without_loss() {
-    // The gate this phase was set: whatever is read from OpenRAO's format must
-    // survive being written and read back as gridoxide's own.
-    for name in all_fixtures() {
-        let (crac, _) = read(&name);
-        let text = crac.to_json().expect("serialize");
-        let back = Crac::from_json(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(crac, back, "{name} did not survive the round trip");
-    }
-}
-
-#[test]
-fn the_native_document_declares_its_type_and_is_checked_on_the_way_in() {
-    let crac = Crac {
-        id: "c".into(),
-        ..Default::default()
-    };
-    let text = crac.to_json().expect("serialize");
-    let doc: serde_json::Value = serde_json::from_str(&text).expect("json");
-    assert_eq!(doc["type"], DOCUMENT_TYPE);
-    assert_eq!(doc["version"], DOCUMENT_VERSION);
-
-    // Pointing this at the *other* companion document must fail rather than
-    // deserialize into an empty CRAC and report success — a security analysis
-    // that finds nothing wrong because it was asked nothing.
-    let opf = r#"{"version":"1.0","type":"opf_input","id":"","instants":[],
-                  "contingencies":[],"flow_cnecs":[],"network_actions":[],"range_actions":[]}"#;
-    assert!(
-        Crac::from_json(opf).is_err(),
-        "an opf_input document was accepted as a CRAC"
-    );
 }

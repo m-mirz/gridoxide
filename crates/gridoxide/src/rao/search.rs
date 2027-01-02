@@ -33,10 +33,10 @@
 
 use crate::opf::Solver;
 
-use super::crac::{Crac, ElementaryAction, NetworkAction, State};
 use super::evaluate::{Network, Resolution};
 use super::limits::Limits;
 use super::linear::{LinearOptions, NetworkMut, Setpoint, optimize};
+use super::problem::{ElementaryAction, NetworkAction, Problem, State};
 use super::usage::Constrained;
 
 #[derive(Clone, Debug)]
@@ -64,7 +64,7 @@ pub struct SearchOptions {
     /// `None` — the ordinary case — means the perimeter answers both questions:
     /// a perimeter optimizes its own CNECs using its own actions. Second
     /// preventive is the exception and the reason this exists. It optimizes
-    /// **every** CNEC in the CRAC, curative ones included, while the actions it
+    /// **every** CNEC in the problem, curative ones included, while the actions it
     /// may take are still only the preventive ones; handing it a perimeter of
     /// every state would offer it every contingency's curative actions as
     /// though they were preventive.
@@ -231,7 +231,7 @@ impl Default for SearchOptions {
 /// What the search settled on.
 #[derive(Clone, Debug)]
 pub struct SearchResult {
-    /// Indices into [`Crac::network_actions`], in the order they were chosen.
+    /// Indices into [`Problem::network_actions`], in the order they were chosen.
     pub network_actions: Vec<usize>,
     /// Range-action set-points at the winning leaf.
     pub setpoints: Vec<Setpoint>,
@@ -291,7 +291,7 @@ impl SearchResult {
 /// Actions this cannot express are **rejected outright** rather than applied
 /// partially. A network action is a set of elementary actions taken *together*
 /// — "split this busbar" is one decision, not six — so applying half of one
-/// produces a network the CRAC never described, and an answer that references
+/// produces a network the problem never described, and an answer that references
 /// an action whose effect was not what the optimizer measured.
 struct Effect {
     /// Branches to open, flat indices.
@@ -306,7 +306,7 @@ struct Effect {
     /// Both the position and the angle are kept because applying one is not the
     /// same as applying the other: the network's own tap changer is the
     /// authority where it has the step, and the angle is the fallback for a
-    /// shifter only the CRAC describes. That is the precedence
+    /// shifter only the problem describes. That is the precedence
     /// [`linear::apply`](super::linear) already uses, and splitting it would
     /// let the search evaluate a tap the plan then reports differently.
     taps: Vec<(usize, i32, f64)>,
@@ -315,7 +315,7 @@ struct Effect {
 /// Reduce a network action, or refuse it.
 fn effect_of(
     action: &NetworkAction,
-    crac: &Crac,
+    problem: &Problem,
     resolution: &Resolution,
     tap_changers: &[Option<crate::network::TapChanger>],
     lines: usize,
@@ -352,21 +352,21 @@ fn effect_of(
                 // from a range action describing the same shifter otherwise —
                 // the precedence `linear::tap_table` already establishes, and
                 // for the same reason: the network's `##R` record is the
-                // machine, a CRAC's table is a description of it, and where
+                // machine, a problem's table is a description of it, and where
                 // they disagree the machine wins.
                 //
                 // Consulting only the range actions is not a smaller version of
-                // this rule, it is a different one. A CRAC may declare a PST
+                // this rule, it is a different one. A problem may declare a PST
                 // *set-point network action* and no PST *range action* at all —
                 // 5 of the reference's own AC scenarios do — and there the
                 // range-action lookup finds nothing and the whole action
                 // becomes inexpressible, so the search silently never offers
                 // the one thing the scenario is about.
-                let declared: Vec<(i32, f64)> = crac
+                let declared: Vec<(i32, f64)> = problem
                     .range_actions
                     .iter()
                     .find_map(|r| match &r.kind {
-                        super::crac::RangeActionKind::Pst {
+                        super::problem::RangeActionKind::Pst {
                             element: e,
                             tap_to_angle,
                             ..
@@ -403,7 +403,7 @@ fn effect_of(
 /// combinations — which is every vendored configuration — this is exactly the
 /// greedy chain it has always been.
 struct Candidate {
-    /// Indices into [`Crac::network_actions`], in the CRAC's own order.
+    /// Indices into [`Problem::network_actions`], in the problem's own order.
     actions: Vec<usize>,
     effect: Effect,
     /// The tie-break key: the members' ids joined, so a combination orders
@@ -438,7 +438,7 @@ fn compatible(a: &NetworkAction, b: &NetworkAction) -> bool {
 /// begins somewhere else — a curative one, carrying the preventive stage's and
 /// the automatons' decisions — wants [`search_with_open`] instead.
 pub fn search(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     perimeter: &[State],
@@ -446,7 +446,7 @@ pub fn search(
     options: &SearchOptions,
 ) -> SearchResult {
     search_with_open(
-        crac,
+        problem,
         network,
         resolution,
         perimeter,
@@ -481,7 +481,7 @@ pub fn search(
 /// as outages so the AC path removes those branches from the Y-bus rather than
 /// leaving them coupled through a ~1e-9 admittance.
 pub fn search_with_open(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     perimeter: &[State],
@@ -498,7 +498,7 @@ pub fn search_with_open(
     // even once another action has relieved it — the reference's own scenario
     // 2.4.1.2 is named for that ("no reevaluation"). See `super::usage`.
     let starting = measure_with(
-        crac,
+        problem,
         network,
         resolution,
         &base_open,
@@ -513,7 +513,7 @@ pub fn search_with_open(
     let constrained = Constrained::from_result(
         &starting,
         options.linear.objective_unit,
-        &super::usage::branch_countries(crac, network, resolution, &branches),
+        &super::usage::branch_countries(problem, network, resolution, &branches),
     );
     // Every leaf is optimized against the same candidate set, so the filter
     // travels with the options rather than being re-derived per leaf.
@@ -524,9 +524,9 @@ pub fn search_with_open(
     // a `relativeToPreviousInstant` range is written against. Measured here,
     // once, on the network the perimeter was handed — a curative one carries
     // the preventive stage's and the automatons' decisions, and that is exactly
-    // the "previous instant" the CRAC means. Every leaf then optimizes against
+    // the "previous instant" the problem means. Every leaf then optimizes against
     // the same box, rather than one that moves with whatever the leaf did.
-    linear.previous_taps = super::linear::taps_now(crac, network, resolution);
+    linear.previous_taps = super::linear::taps_now(problem, network, resolution);
     // Cleared, not inherited. `budgeted` fills it per leaf; leaving the
     // caller's value here would bill the preventive stage's actions to every
     // curative leaf, which under a cost objective makes every curative
@@ -539,13 +539,13 @@ pub fn search_with_open(
 
     let available_at = options.available_at.as_deref().unwrap_or(perimeter);
     let offered = |index: usize| -> Option<Effect> {
-        let action = crac.network_actions.get(index)?;
+        let action = problem.network_actions.get(index)?;
         constrained
-            .allows(&action.usage_rules, available_at, crac)
+            .allows(&action.usage_rules, available_at, problem)
             .then(|| {
                 effect_of(
                     action,
-                    crac,
+                    problem,
                     resolution,
                     network.tap_changers,
                     network.lines.len(),
@@ -553,12 +553,12 @@ pub fn search_with_open(
             })
             .flatten()
     };
-    let mut available: Vec<Candidate> = (0..crac.network_actions.len())
+    let mut available: Vec<Candidate> = (0..problem.network_actions.len())
         .filter_map(|index| {
             Some(Candidate {
                 actions: vec![index],
                 effect: offered(index)?,
-                key: crac.network_actions[index].id.clone(),
+                key: problem.network_actions[index].id.clone(),
             })
         })
         .collect();
@@ -570,7 +570,7 @@ pub fn search_with_open(
     for combination in &options.predefined_combinations {
         let members: Option<Vec<usize>> = combination
             .iter()
-            .map(|id| crac.network_actions.iter().position(|a| a.id == *id))
+            .map(|id| problem.network_actions.iter().position(|a| a.id == *id))
             .collect();
         let Some(members) = members else { continue };
         if members.len() < 2 {
@@ -579,7 +579,7 @@ pub fn search_with_open(
         let pairwise_ok = members.iter().enumerate().all(|(i, &a)| {
             members[i + 1..]
                 .iter()
-                .all(|&b| compatible(&crac.network_actions[a], &crac.network_actions[b]))
+                .all(|&b| compatible(&problem.network_actions[a], &problem.network_actions[b]))
         });
         if !pairwise_ok {
             continue;
@@ -605,7 +605,7 @@ pub fn search_with_open(
         }
         let key = members
             .iter()
-            .map(|&i| crac.network_actions[i].id.as_str())
+            .map(|&i| problem.network_actions[i].id.as_str())
             .collect::<Vec<_>>()
             .join("+");
         available.push(Candidate {
@@ -616,7 +616,7 @@ pub fn search_with_open(
     }
     let available = match options.skip_far_actions {
         Some(max) => near_most_limiting(
-            crac,
+            problem,
             network,
             resolution,
             perimeter,
@@ -628,7 +628,7 @@ pub fn search_with_open(
         ),
         None => available,
     };
-    // What the CRAC allows in this perimeter's own instant. A perimeter spans
+    // What the problem allows in this perimeter's own instant. A perimeter spans
     // one optimization instant — castor gives the preventive perimeter the
     // preventive state and every curative perimeter a single curative one — so
     // the earliest instant present is that instant, and an outage or
@@ -637,11 +637,11 @@ pub fn search_with_open(
         .iter()
         .map(|s| s.instant)
         .min()
-        .map_or_else(Limits::unlimited, |i| Limits::of_instant(crac, i));
+        .map_or_else(Limits::unlimited, |i| Limits::of_instant(problem, i));
     // Each leaf is optimized against what its own network actions leave over,
     // so the budget is rebuilt per candidate rather than shared.
     let budgeted = |chosen: &[usize]| LinearOptions {
-        limits: limits.remaining(crac, chosen),
+        limits: limits.remaining(problem, chosen),
         // The same set, so a leaf cannot be budgeted against one answer and
         // scored against another. Only a cost objective reads it.
         activated: chosen.to_vec(),
@@ -651,9 +651,9 @@ pub fn search_with_open(
     // Both from the same assessment the availability filter used, rather than
     // from a second one of a network it has already measured — under an AC flow
     // model that is a Newton-Raphson solve per state.
-    let initial = worst_of(crac, &starting, perimeter);
+    let initial = worst_of(problem, &starting, perimeter);
     // Nothing has been done yet, so nothing has been paid for.
-    let untouched = objective_of(crac, &starting, perimeter, &[], &[], &options.linear);
+    let untouched = objective_of(problem, &starting, perimeter, &[], &[], &options.linear);
 
     let reached = |objective: f64| options.stop_at_target.is_some_and(|t| objective >= t);
 
@@ -682,7 +682,7 @@ pub fn search_with_open(
     }
 
     let root = leaf(
-        crac,
+        problem,
         network,
         resolution,
         perimeter,
@@ -723,20 +723,20 @@ pub fn search_with_open(
                 continue;
             }
             if offer.actions.iter().any(|&index| {
-                chosen
-                    .iter()
-                    .any(|&c| !compatible(&crac.network_actions[c], &crac.network_actions[index]))
+                chosen.iter().any(|&c| {
+                    !compatible(&problem.network_actions[c], &problem.network_actions[index])
+                })
             }) {
                 continue;
             }
             // More than the plan's allowance permits. Checked before the leaf
-            // is evaluated rather than after: a candidate the CRAC forbids is
+            // is evaluated rather than after: a candidate the problem forbids is
             // not a worse answer, it is not an answer. A combination spends one
             // allowance **per member**: the limits count remedial actions, and
             // taking three at once is still taking three.
             let mut with_candidate = chosen.clone();
             with_candidate.extend(&offer.actions);
-            if !limits.admits(crac, &with_candidate) {
+            if !limits.admits(problem, &with_candidate) {
                 continue;
             }
             let mut open = open_here.clone();
@@ -746,7 +746,7 @@ pub fn search_with_open(
             taps.extend(&offer.effect.taps);
 
             let candidate = leaf(
-                crac,
+                problem,
                 network,
                 resolution,
                 perimeter,
@@ -861,7 +861,7 @@ fn improved_enough(current: f64, candidate: f64, options: &SearchOptions) -> boo
 /// Evaluate one leaf: apply `open`, optimize the range actions, report the
 /// margin and the network it left behind.
 fn leaf(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     perimeter: &[State],
@@ -908,7 +908,7 @@ fn leaf(
         base_mva: network.base_mva,
     };
     let (objective, margin_mw, setpoints, held_setpoints) = optimize_with_open(
-        crac,
+        problem,
         &mut mutable,
         resolution,
         perimeter,
@@ -956,7 +956,7 @@ struct Applied<'a> {
 ///
 /// The network's own tap changer is the authority where it has the step —
 /// `linear::apply`'s rule, and powsybl's: a `PstRangeAction` converts a
-/// set-point to a position and lets the equipment decide the angle. The CRAC's
+/// set-point to a position and lets the equipment decide the angle. The problem's
 /// angle is the fallback for a shifter the network does not describe.
 pub(super) fn apply_taps(
     transformers: &mut [crate::network::Transformer],
@@ -989,7 +989,7 @@ pub(super) fn apply_taps(
 /// The open set has to reach both the optimization and the measurement, or the
 /// leaf is optimized for one network and scored on another.
 fn optimize_with_open(
-    crac: &Crac,
+    problem: &Problem,
     network: &mut NetworkMut<'_>,
     resolution: &Resolution,
     perimeter: &[State],
@@ -998,7 +998,7 @@ fn optimize_with_open(
     open: &[usize],
 ) -> (f64, f64, Vec<Setpoint>, Vec<Setpoint>) {
     if open.is_empty() {
-        let result = optimize(crac, network, resolution, perimeter, solver, options);
+        let result = optimize(problem, network, resolution, perimeter, solver, options);
         return (
             result.final_objective,
             result.final_margin_mw,
@@ -1061,7 +1061,7 @@ fn optimize_with_open(
         switches: network.switches,
         base_mva: network.base_mva,
     };
-    let result = optimize(crac, &mut inner, resolution, perimeter, solver, options);
+    let result = optimize(problem, &mut inner, resolution, perimeter, solver, options);
     // Carry any tap movement back to the caller's transformers.
     for (a, b) in network.transformers.iter_mut().zip(transformers.iter()) {
         a.tap = b.tap;
@@ -1076,7 +1076,7 @@ fn optimize_with_open(
 
 /// Evaluate with the given flow model, taking the AC options from the network.
 fn measure_with(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     open: &[usize],
@@ -1084,7 +1084,7 @@ fn measure_with(
     held: Option<&super::evaluate::Held>,
 ) -> super::evaluate::SecurityResult {
     let ac = super::evaluate::ac_options(network);
-    super::evaluate::evaluate_split(crac, network, resolution, open, held, model, &ac)
+    super::evaluate::evaluate_split(problem, network, resolution, open, held, model, &ac)
 }
 
 /// What the search maximizes, read off an assessment already made: the worst
@@ -1092,7 +1092,7 @@ fn measure_with(
 /// cost. Mirrors `linear::objective`, which computes the same thing from a
 /// network rather than from a result.
 pub(super) fn objective_of(
-    crac: &Crac,
+    problem: &Problem,
     result: &super::evaluate::SecurityResult,
     perimeter: &[State],
     activated: &[usize],
@@ -1110,14 +1110,14 @@ pub(super) fn objective_of(
         // defaults, so the compiler makes every call site say which plan it
         // means — passing `&[]` for `moved` prices every shifter at zero, and
         // 3.4.3.3 is decided by exactly one activation plus one tap.
-        Some(costly) => -costly.cost(crac, result, perimeter, unit, activated, moved),
+        Some(costly) => -costly.cost(problem, result, perimeter, unit, activated, moved),
         None => {
             let margin = result
                 .perimeters
                 .iter()
                 .filter(|p| perimeter.contains(&p.state))
                 .flat_map(|p| p.cnecs.iter())
-                .filter(|c| crac.flow_cnecs[c.cnec].optimized)
+                .filter(|c| problem.flow_cnecs[c.cnec].optimized)
                 .map(|c| match unit {
                     super::linear::ObjectiveUnit::Megawatt => c.margin_mw,
                     super::linear::ObjectiveUnit::Ampere => c.margin_a,
@@ -1130,17 +1130,21 @@ pub(super) fn objective_of(
             }
         }
     };
-    score - options.mnec.cost(crac, result, perimeter, unit)
+    score - options.mnec.cost(problem, result, perimeter, unit)
 }
 
 /// The worst optimized margin over `perimeter` in an assessment already made —
 /// the "do nothing" baseline the search improves on.
-fn worst_of(crac: &Crac, result: &super::evaluate::SecurityResult, perimeter: &[State]) -> f64 {
+fn worst_of(
+    problem: &Problem,
+    result: &super::evaluate::SecurityResult,
+    perimeter: &[State],
+) -> f64 {
     result
         .perimeters
         .iter()
         .filter(|p| perimeter.contains(&p.state))
-        .filter_map(|p| p.min_optimized_margin(crac))
+        .filter_map(|p| p.min_optimized_margin(problem))
         .fold(f64::INFINITY, f64::min)
 }
 
@@ -1247,7 +1251,7 @@ fn within_boundaries(
 /// what it could not place would quietly shrink the search on any network
 /// whose importer does not supply countries.
 fn near_most_limiting(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     perimeter: &[State],
@@ -1269,7 +1273,7 @@ fn near_most_limiting(
     // The most limiting element, measured on the network as it stands and with
     // the same flow model the optimizer scores by — the reference locates it
     // from its own optimization result, not from a second opinion.
-    let evaluated = measure_with(crac, network, resolution, open, model, held);
+    let evaluated = measure_with(problem, network, resolution, open, model, held);
     let worst = evaluated
         .perimeters
         .iter()

@@ -22,12 +22,12 @@
 //! (`MaximumNumberOfRemedialActionsFilter` and friends), and what those leave
 //! over becomes an allowance the LP is given for *range* actions
 //! (`Leaf.getRaLimitationParameters` feeding `RaUsageLimitsFiller`). This module
-//! is both halves of that: [`Limits`] is what the CRAC says, and [`Budget`] is
+//! is both halves of that: [`Limits`] is what the problem says, and [`Budget`] is
 //! what one particular leaf has left.
 //!
 //! # `max-tso` is not here, deliberately
 //!
-//! A CRAC may declare it and the reference **ignores it** — "a max-tso limit can
+//! A problem may declare it and the reference **ignores it** — "a max-tso limit can
 //! no longer be defined and will be ignored", `RaUsageLimits.java`. Every
 //! vendored file that has one sets it to `Integer.MAX_VALUE`. Honouring it would
 //! be a constraint the reference does not apply, so the parser keeps the field
@@ -35,9 +35,9 @@
 
 use std::collections::HashMap;
 
-use super::crac::{Crac, RaUsageLimits};
+use super::problem::{Problem, RaUsageLimits};
 
-/// No limit. A CRAC writes `2147483647` for this, which is a bound in name only.
+/// No limit. A problem writes `2147483647` for this, which is a bound in name only.
 const UNLIMITED: usize = usize::MAX;
 
 fn cap(value: Option<usize>) -> usize {
@@ -70,7 +70,7 @@ fn caps(map: &HashMap<String, usize>) -> HashMap<String, usize> {
         .collect()
 }
 
-/// What a CRAC allows in one instant.
+/// What a problem allows in one instant.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Limits {
     pub max_ra: usize,
@@ -89,15 +89,16 @@ impl Limits {
         }
     }
 
-    /// The limits a CRAC declares for `instant`, or none.
-    pub fn of_instant(crac: &Crac, instant: usize) -> Self {
-        crac.usage_limits
+    /// The limits a problem declares for `instant`, or none.
+    pub fn of_instant(problem: &Problem, instant: usize) -> Self {
+        problem
+            .usage_limits
             .iter()
             .find(|l| l.instant == instant)
-            .map_or_else(Self::unlimited, Self::from_crac)
+            .map_or_else(Self::unlimited, Self::from_problem)
     }
 
-    fn from_crac(limits: &RaUsageLimits) -> Self {
+    fn from_problem(limits: &RaUsageLimits) -> Self {
         Self {
             max_ra: cap(limits.max_ra),
             max_topo_per_tso: caps(&limits.max_topo_per_tso),
@@ -119,11 +120,11 @@ impl Limits {
     ///
     /// The topological half of the test, applied as the search tree grows. What
     /// this leaves over for the range actions is [`Limits::remaining`].
-    pub fn admits(&self, crac: &Crac, chosen: &[usize]) -> bool {
+    pub fn admits(&self, problem: &Problem, chosen: &[usize]) -> bool {
         if chosen.len() > self.max_ra {
             return false;
         }
-        let tsos: Vec<&str> = operators(crac, chosen);
+        let tsos: Vec<&str> = operators(problem, chosen);
         for (tso, &limit) in self.max_topo_per_tso.iter().chain(&self.max_ra_per_tso) {
             if tsos.iter().filter(|t| **t == tso).count() > limit {
                 return false;
@@ -132,8 +133,8 @@ impl Limits {
         for (tso, &limit) in &self.max_elementary_per_tso {
             let used: usize = chosen
                 .iter()
-                .filter(|&&i| crac.network_actions[i].operator.as_deref() == Some(tso.as_str()))
-                .map(|&i| crac.network_actions[i].elementary.len())
+                .filter(|&&i| problem.network_actions[i].operator.as_deref() == Some(tso.as_str()))
+                .map(|&i| problem.network_actions[i].elementary.len())
                 .sum();
             if used > limit {
                 return false;
@@ -149,8 +150,8 @@ impl Limits {
     /// `max_ra` and `max_ra_per_tso` count everything, so a network action eats
     /// into them, while `max_pst_per_tso` counts only shifters and is untouched
     /// by topology. That is `Leaf.getRaLimitationParameters` exactly.
-    pub fn remaining(&self, crac: &Crac, chosen: &[usize]) -> Budget {
-        let tsos = operators(crac, chosen);
+    pub fn remaining(&self, problem: &Problem, chosen: &[usize]) -> Budget {
+        let tsos = operators(problem, chosen);
         let spent = |tso: &str| tsos.iter().filter(|t| **t == tso).count();
         Budget {
             max_ra: spend(self.max_ra, chosen.len()),
@@ -164,10 +165,10 @@ impl Limits {
     }
 }
 
-fn operators<'a>(crac: &'a Crac, chosen: &[usize]) -> Vec<&'a str> {
+fn operators<'a>(problem: &'a Problem, chosen: &[usize]) -> Vec<&'a str> {
     chosen
         .iter()
-        .filter_map(|&i| crac.network_actions[i].operator.as_deref())
+        .filter_map(|&i| problem.network_actions[i].operator.as_deref())
         .collect()
 }
 
@@ -202,14 +203,14 @@ impl Budget {
 
     /// Whether this set of *moved* range actions fits.
     ///
-    /// `moved` are indices into [`Crac::range_actions`]. A range action that
+    /// `moved` are indices into [`Problem::range_actions`]. A range action that
     /// stayed where it was is not a remedial action and does not count — which
     /// is why this is asked of the answer rather than of the candidate set.
-    pub fn admits(&self, crac: &Crac, moved: &[usize]) -> bool {
+    pub fn admits(&self, problem: &Problem, moved: &[usize]) -> bool {
         if moved.len() > self.max_ra {
             return false;
         }
-        let is = |i: usize, tso: &str| crac.range_actions[i].operator.as_deref() == Some(tso);
+        let is = |i: usize, tso: &str| problem.range_actions[i].operator.as_deref() == Some(tso);
         for (tso, &limit) in &self.max_ra_per_tso {
             if moved.iter().filter(|&&i| is(i, tso)).count() > limit {
                 return false;
@@ -221,8 +222,8 @@ impl Budget {
                 .filter(|&&i| is(i, tso))
                 .filter(|&&i| {
                     matches!(
-                        crac.range_actions[i].kind,
-                        super::crac::RangeActionKind::Pst { .. }
+                        problem.range_actions[i].kind,
+                        super::problem::RangeActionKind::Pst { .. }
                     )
                 })
                 .count();
@@ -237,7 +238,7 @@ impl Budget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rao::crac::{
+    use crate::rao::problem::{
         ElementaryAction, NetworkAction, Range, RangeAction, RangeActionKind, RangeKind,
     };
 
@@ -281,8 +282,8 @@ mod tests {
         }
     }
 
-    fn crac() -> Crac {
-        Crac {
+    fn problem() -> Problem {
+        Problem {
             network_actions: vec![
                 network_action("be-topo-1", "be", 1),
                 network_action("be-topo-2", "be", 3),
@@ -309,26 +310,26 @@ mod tests {
 
     #[test]
     fn a_per_tso_topology_cap_stops_the_second_action_from_that_tso() {
-        let crac = crac();
+        let problem = problem();
         let limits = limits();
-        assert!(limits.admits(&crac, &[0]));
+        assert!(limits.admits(&problem, &[0]));
         assert!(
-            !limits.admits(&crac, &[0, 1]),
+            !limits.admits(&problem, &[0, 1]),
             "two BE topological actions, cap is one"
         );
         // The cap is per TSO, so another operator's action is unaffected.
-        assert!(limits.admits(&crac, &[0, 2]));
+        assert!(limits.admits(&problem, &[0, 2]));
     }
 
     #[test]
     fn the_total_cap_counts_every_operator_together() {
-        let crac = crac();
+        let problem = problem();
         let limits = Limits {
             max_ra: 1,
             ..Limits::unlimited()
         };
-        assert!(limits.admits(&crac, &[0]));
-        assert!(!limits.admits(&crac, &[0, 2]));
+        assert!(limits.admits(&problem, &[0]));
+        assert!(!limits.admits(&problem, &[0, 2]));
     }
 
     /// A network action eats into the shared allowances and leaves the PST cap
@@ -336,8 +337,8 @@ mod tests {
     /// `Leaf.getRaLimitationParameters`.
     #[test]
     fn a_network_action_spends_the_shared_budget_but_not_the_pst_one() {
-        let crac = crac();
-        let budget = limits().remaining(&crac, &[0]);
+        let problem = problem();
+        let budget = limits().remaining(&problem, &[0]);
         assert_eq!(budget.max_ra, 2, "one of the three is spent");
         assert_eq!(budget.max_ra_per_tso["be"], 1, "BE spent one of its two");
         assert_eq!(
@@ -346,22 +347,25 @@ mod tests {
         );
 
         // So BE may still move one shifter, and only one.
-        assert!(budget.admits(&crac, &[0]));
-        assert!(!budget.admits(&crac, &[0, 1]));
+        assert!(budget.admits(&problem, &[0]));
+        assert!(!budget.admits(&problem, &[0, 1]));
         // FR is unconstrained by any of it.
-        assert!(budget.admits(&crac, &[0, 2]));
+        assert!(budget.admits(&problem, &[0, 2]));
     }
 
     /// An elementary-action cap counts the *parts*, not the actions.
     #[test]
     fn the_elementary_cap_counts_switches_rather_than_actions() {
-        let crac = crac();
+        let problem = problem();
         let limits = Limits {
             max_elementary_per_tso: [("be".into(), 2)].into_iter().collect(),
             ..Limits::unlimited()
         };
-        assert!(limits.admits(&crac, &[0]), "one switch, cap is two");
-        assert!(!limits.admits(&crac, &[1]), "one action but three switches");
+        assert!(limits.admits(&problem, &[0]), "one switch, cap is two");
+        assert!(
+            !limits.admits(&problem, &[1]),
+            "one action but three switches"
+        );
     }
 
     /// Admissibility is monotone — every cap is a count, so dropping an action
@@ -369,41 +373,41 @@ mod tests {
     /// `linear::admissible_subsets` try only the maximal sets.
     #[test]
     fn dropping_an_action_never_makes_a_set_inadmissible() {
-        let crac = crac();
-        let budget = limits().remaining(&crac, &[]);
-        let all: Vec<usize> = (0..crac.range_actions.len()).collect();
+        let problem = problem();
+        let budget = limits().remaining(&problem, &[]);
+        let all: Vec<usize> = (0..problem.range_actions.len()).collect();
         for mask in 0u32..(1 << all.len()) {
             let subset: Vec<usize> = all
                 .iter()
                 .copied()
                 .filter(|&i| mask >> i & 1 == 1)
                 .collect();
-            if !budget.admits(&crac, &subset) {
+            if !budget.admits(&problem, &subset) {
                 continue;
             }
             for drop in &subset {
                 let smaller: Vec<usize> = subset.iter().copied().filter(|i| i != drop).collect();
                 assert!(
-                    budget.admits(&crac, &smaller),
+                    budget.admits(&problem, &smaller),
                     "{subset:?} is admissible but {smaller:?} is not"
                 );
             }
         }
     }
 
-    /// `Integer.MAX_VALUE` in a CRAC means "no limit", and reading it as a
+    /// `Integer.MAX_VALUE` in a problem means "no limit", and reading it as a
     /// number would survive every test until something subtracted from it.
     #[test]
     fn a_two_billion_limit_is_no_limit() {
-        let crac = crac();
-        let limits = Limits::from_crac(&RaUsageLimits {
+        let problem = problem();
+        let limits = Limits::from_problem(&RaUsageLimits {
             instant: 0,
             max_ra: Some(i32::MAX as usize),
             max_tso: Some(i32::MAX as usize),
             ..Default::default()
         });
         assert!(limits.is_unlimited());
-        assert!(limits.admits(&crac, &[0, 1, 2]));
-        assert!(limits.remaining(&crac, &[0, 1, 2]).is_unlimited());
+        assert!(limits.admits(&problem, &[0, 1, 2]));
+        assert!(limits.remaining(&problem, &[0, 1, 2]).is_unlimited());
     }
 }

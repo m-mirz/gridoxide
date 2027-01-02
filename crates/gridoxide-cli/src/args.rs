@@ -35,8 +35,6 @@ pub enum Command {
     #[command(subcommand)]
     Dynamics(DynamicsCommand),
     Opf(OpfArgs),
-    Security(SecurityArgs),
-    Rao(RaoArgs),
     CgmesSecurity(CgmesSecurityArgs),
     Switches(SwitchesArgs),
     Import(ImportArgs),
@@ -556,55 +554,6 @@ pub struct OpfArgs {
     /// Cap the interior-point iterations (not with --dc)
     #[arg(long, value_name = "N", conflicts_with = "dc")]
     pub max_iter: Option<usize>,
-}
-
-/// Assess a network against a CRAC: which critical elements are overloaded,
-/// in which state, and by how much.
-///
-/// The network may be UCTE-DEF (.uct), IIDM (.xiidm), PSS/E (.raw, .rawx),
-/// PowerFactory (.dgs), pandapower (.json) or CGMES; the CRAC
-/// OpenRAO JSON or gridoxide's own <network>.rao.json. Exits 0 when every
-/// margin is non-negative, 1 when any is not, 2 when it could not tell, as with an
-/// element the network does not have.
-#[derive(Args)]
-pub struct SecurityArgs {
-    /// The network
-    pub network: String,
-    /// The CRAC
-    #[arg(long, value_name = "CRAC.JSON")]
-    pub crac: String,
-    /// Print JSON
-    #[arg(long)]
-    pub json: bool,
-}
-
-/// Optimize remedial actions against a CRAC, and report what to do in each
-/// state.
-///
-/// Searches over the network actions the CRAC permits, re-optimizing the range
-/// actions at every candidate. Exits 0 when every perimeter ends secure, 1 when one does not, 2 when it
-/// could not tell.
-#[derive(Args)]
-pub struct RaoArgs {
-    /// The network: .uct, .xiidm, .raw, .rawx, .dgs, pandapower's .json or CGMES
-    pub network: String,
-    /// The CRAC
-    #[arg(long, value_name = "CRAC.JSON")]
-    pub crac: String,
-    /// OpenRAO's RaoParameters document: objective (MIN_COST included), flow
-    /// model, MNECs, second preventive and search thresholds
-    #[arg(long, value_name = "P.JSON")]
-    pub parameters: Option<String>,
-    /// How many network actions may be stacked (default 2); wins over
-    /// --parameters
-    #[arg(long, value_name = "N")]
-    pub depth: Option<usize>,
-    /// Score and give the final verdict on AC flows
-    #[arg(long)]
-    pub validate_ac: bool,
-    /// Print JSON
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Security analysis of a CGMES model over the contingencies of its CO files.

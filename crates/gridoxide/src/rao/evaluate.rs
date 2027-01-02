@@ -1,4 +1,4 @@
-//! Evaluating a CRAC against a network: which CNECs are violated, in which
+//! Evaluating a problem against a network: which CNECs are violated, in which
 //! state, and by how much.
 //!
 //! This is the half of a remedial action optimization that does not optimize.
@@ -9,7 +9,7 @@
 //!
 //! # Two steps, deliberately separated
 //!
-//! **Resolution** ([`Resolution`]) maps the CRAC's network-element ids onto
+//! **Resolution** ([`Resolution`]) maps the problem's network-element ids onto
 //! gridoxide's own branch indices. It needs a network, it is fallible in an
 //! interesting way, and it gets its own report. An element that fails to
 //! resolve is not a small problem: a CNEC that silently disappears is a
@@ -43,9 +43,9 @@ use crate::powerflow::linear::sensitivity::DcSensitivity;
 use crate::powerflow::outerloop::SlackDistribution;
 use crate::powerflow::solver::{IslandReport, IslandStatus, JacobianBackend};
 
-use super::crac::{Crac, FlowCnec, Side, State, Threshold, Unit};
+use super::problem::{FlowCnec, Problem, Side, State, Threshold, Unit};
 
-/// The CRAC's element ids, resolved against a network.
+/// The problem's element ids, resolved against a network.
 #[derive(Clone, Debug, Default)]
 pub struct Resolution {
     /// Element id → flat branch index (lines then transformers).
@@ -59,31 +59,31 @@ pub struct Resolution {
     /// from the optimization while every margin still looks right.
     pub bus_of: HashMap<String, usize>,
     /// Element ids the network does not contain. **Not** an error on its own —
-    /// a CRAC written for a merged model legitimately names elements outside
+    /// a problem written for a merged model legitimately names elements outside
     /// any single file — but every consumer needs to know, because what it
     /// costs is a constraint or an outage silently going missing.
     pub unresolved: Vec<String>,
 }
 
 impl Resolution {
-    /// Resolve every element the CRAC names against a list of branch ids.
+    /// Resolve every element the problem names against a list of branch ids.
     ///
     /// Ids are matched exactly, then with surrounding whitespace trimmed on
     /// both sides. The second pass is not sloppiness: UCTE element ids are
-    /// fixed-width and carry padding (`"BBE1AA1  BBE2AA1  1"`), and a CRAC
+    /// fixed-width and carry padding (`"BBE1AA1  BBE2AA1  1"`), and a problem
     /// written against the same network may or may not preserve it.
-    pub fn new(crac: &Crac, branch_ids: &[String]) -> Self {
-        Self::with_buses(crac, branch_ids, &[])
+    pub fn new(problem: &Problem, branch_ids: &[String]) -> Self {
+        Self::with_buses(problem, branch_ids, &[])
     }
 
     /// Resolve against branches *and* buses.
     ///
     /// Bus ids are matched exactly, then trimmed, then with a trailing
     /// `_generator` or `_load` removed: powsybl names a UCTE node's generator
-    /// `<node>_generator`, and a CRAC written against that network uses the
+    /// `<node>_generator`, and a problem written against that network uses the
     /// name powsybl gave it rather than the node code the file contains.
-    pub fn with_buses(crac: &Crac, branch_ids: &[String], bus_ids: &[String]) -> Self {
-        Self::with_bus_aliases(crac, branch_ids, bus_ids, &[])
+    pub fn with_buses(problem: &Problem, branch_ids: &[String], bus_ids: &[String]) -> Self {
+        Self::with_bus_aliases(problem, branch_ids, bus_ids, &[])
     }
 
     /// Resolve against branches, buses, and **other names those buses answer
@@ -91,7 +91,7 @@ impl Resolution {
     ///
     /// A bus has one index and may have several names: closed switches join
     /// nodes, each with its id, and `bus_ids` has to pick one because the
-    /// network has one node. A CRAC written against the same model is under
+    /// network has one node. A problem written against the same model is under
     /// no obligation to pick the same one — which document named the node is the
     /// author's business — and before this it simply failed to resolve, silently
     /// dropping a redispatch from the optimization while every margin still
@@ -102,7 +102,7 @@ impl Resolution {
     /// having to subtract one from the other. Where two aliases claim one name
     /// the first wins, which is why the importer sorts them.
     pub fn with_bus_aliases(
-        crac: &Crac,
+        problem: &Problem,
         branch_ids: &[String],
         bus_ids: &[String],
         aliases: &[(String, usize)],
@@ -148,7 +148,7 @@ impl Resolution {
         let mut branch_of = HashMap::new();
         let mut bus_of = HashMap::new();
         let mut unresolved = Vec::new();
-        for element in crac.network_elements() {
+        for element in problem.network_elements() {
             if let Some(&i) = exact.get(element).or_else(|| trimmed.get(element.trim())) {
                 branch_of.insert(element.to_string(), i);
                 continue;
@@ -175,7 +175,7 @@ impl Resolution {
         self.bus_of.get(element).copied()
     }
 
-    /// True when every element the CRAC names was found.
+    /// True when every element the problem names was found.
     pub fn is_complete(&self) -> bool {
         self.unresolved.is_empty()
     }
@@ -208,7 +208,7 @@ pub enum FlowModel {
 /// How one CNEC fared.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CnecResult {
-    /// Index into [`Crac::flow_cnecs`].
+    /// Index into [`Problem::flow_cnecs`].
     pub cnec: usize,
     /// Flat branch index.
     pub branch: usize,
@@ -224,7 +224,7 @@ pub struct CnecResult {
     /// Lower bound on the signed flow, MW; `NEG_INFINITY` when the CNEC has
     /// none.
     ///
-    /// Kept separate from [`upper_mw`](Self::upper_mw) because a CRAC's
+    /// Kept separate from [`upper_mw`](Self::upper_mw) because a problem's
     /// thresholds are frequently **not** symmetric, and a margin computed from
     /// `|flow|` against one magnitude is then a constraint nobody wrote.
     pub lower_mw: f64,
@@ -332,10 +332,10 @@ impl PerimeterResult {
     /// the point: a monitored CNEC is held to a soft floor, not maximized, so
     /// letting one set the minimum reports as "the margin the RAO achieved" a
     /// number no remedial action was ever asked to move.
-    pub fn min_optimized_margin(&self, crac: &Crac) -> Option<f64> {
+    pub fn min_optimized_margin(&self, problem: &Problem) -> Option<f64> {
         self.cnecs
             .iter()
-            .filter(|c| crac.flow_cnecs[c.cnec].optimized)
+            .filter(|c| problem.flow_cnecs[c.cnec].optimized)
             .map(|c| c.margin_mw)
             .fold(None, |acc, m| {
                 Some(match acc {
@@ -350,7 +350,7 @@ impl PerimeterResult {
     }
 }
 
-/// A whole security assessment: every perimeter the CRAC defines.
+/// A whole security assessment: every perimeter the problem defines.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SecurityResult {
     pub perimeters: Vec<PerimeterResult>,
@@ -362,7 +362,7 @@ pub struct SecurityResult {
     pub unsimulated: Vec<usize>,
 }
 
-/// Whether a CRAC's limits hold.
+/// Whether a problem's limits hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Security {
     /// Every limit was checked, and holds.
@@ -385,7 +385,7 @@ impl Security {
     }
 }
 
-/// What a CRAC asks about and the evaluation could not answer.
+/// What a problem asks about and the evaluation could not answer.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Unassessed {
     /// As [`SecurityResult::skipped`].
@@ -403,8 +403,8 @@ impl Unassessed {
 }
 
 /// The CNECs whose element the network does not have.
-pub(super) fn skipped_cnecs(crac: &Crac, resolution: &Resolution) -> Vec<usize> {
-    (crac.flow_cnecs.iter().enumerate())
+pub(super) fn skipped_cnecs(problem: &Problem, resolution: &Resolution) -> Vec<usize> {
+    (problem.flow_cnecs.iter().enumerate())
         .filter(|(_, c)| resolution.branch(&c.network_element).is_none())
         .map(|(i, _)| i)
         .collect()
@@ -412,12 +412,13 @@ pub(super) fn skipped_cnecs(crac: &Crac, resolution: &Resolution) -> Vec<usize> 
 
 /// See [`SecurityResult::unsimulated`]. Only branches are taken out, so a
 /// contingency that loses a generator is among them.
-pub(super) fn unsimulated_contingencies(crac: &Crac, resolution: &Resolution) -> Vec<usize> {
-    (crac.contingencies.iter().enumerate())
+pub(super) fn unsimulated_contingencies(problem: &Problem, resolution: &Resolution) -> Vec<usize> {
+    (problem.contingencies.iter().enumerate())
         .filter(|(_, c)| c.elements.iter().any(|e| resolution.branch(e).is_none()))
         .map(|(i, _)| i)
         .filter(|&i| {
-            crac.flow_cnecs
+            problem
+                .flow_cnecs
                 .iter()
                 .any(|c| c.state.contingency == Some(i))
         })
@@ -473,9 +474,9 @@ pub struct Network<'a> {
     pub buses: &'a [Bus],
     pub lines: &'a [Line],
     pub transformers: &'a [Transformer],
-    /// Flat branch index → the element id the CRAC would use.
+    /// Flat branch index → the element id the problem would use.
     pub branch_ids: &'a [String],
-    /// Bus index → the id the CRAC would use, for resolving injections.
+    /// Bus index → the id the problem would use, for resolving injections.
     /// May be empty, in which case no injection resolves.
     pub bus_ids: &'a [String],
     /// Branches the network file itself says are out of service.
@@ -505,14 +506,14 @@ pub struct Network<'a> {
     pub generation: &'a [f64],
     /// Tap changers, parallel to `transformers`.
     ///
-    /// A CRAC's PST range action *may* carry its own tap-to-angle table and
-    /// often does not — the table is a property of the transformer, and a CRAC
+    /// A problem's PST range action *may* carry its own tap-to-angle table and
+    /// often does not — the table is a property of the transformer, and a problem
     /// written against a network that already describes it has no reason to
     /// repeat it. Without this, such an action has no positions to choose
     /// between and is silently skipped.
     pub tap_changers: &'a [Option<crate::network::TapChanger>],
-    /// Flat branch indices that are switches rather than branches. A CRAC names and a remedial action switches them like
-    /// any branch, so they keep their slots, but the evaluations solve them as
+    /// Flat branch indices that are switches rather than branches. Limits and actions name them
+    /// like any branch, so they keep their slots, but the evaluations solve them as
     /// switches: a closed one's two buses merged into one, exactly, through
     /// [`merge_switch_branches`](crate::switch_branches::merge_switch_branches).
     pub switches: &'a [usize],
@@ -588,7 +589,7 @@ impl Bounds {
     /// and by whatever headroom reactive flow has already consumed.
     /// `expressed` is the voltage at which this threshold's bound is stated in
     /// amperes, which is **not** always the voltage it was converted from. An
-    /// ampere threshold converts to megawatts at the voltage the CRAC says it
+    /// ampere threshold converts to megawatts at the voltage the problem says it
     /// was written against, and expressing it back in amperes undoes exactly
     /// that. A megawatt threshold converts from nothing — it is already the
     /// unit the limit is written in — so the voltage that turns it into amperes
@@ -690,14 +691,14 @@ impl Bounds {
 ///
 /// Returns `(lower, upper, voltage)`, with `NEG_INFINITY`/`INFINITY` for a
 /// bound the threshold does not state. **The two are not assumed symmetric.**
-/// A CRAC routinely writes a one-sided threshold — `min: -1500, max: null`
+/// A problem routinely writes a one-sided threshold — `min: -1500, max: null`
 /// means "no more than 1500 A in the reverse direction, and nothing at all in
 /// the forward one" — and collapsing that to `|flow| ≤ 1500` invents a
 /// constraint nobody wrote, in the direction the flow is most likely to go.
 /// The reference's own "opposite CNEC" scenarios are exactly this case.
 ///
 /// Returns `None` when the threshold cannot be expressed at all — a
-/// [`Unit::PercentImax`] threshold on a CNEC whose `iMax` the CRAC never
+/// [`Unit::PercentImax`] threshold on a CNEC whose `iMax` the problem never
 /// stated, or a voltage/angle unit on a flow. `None` rather than a default is
 /// the point: a fabricated limit is a constraint nobody wrote either.
 fn threshold_bounds(
@@ -714,9 +715,9 @@ fn threshold_bounds(
         _ => 0,
     };
     // A current threshold has to be converted at the voltage it was *written*
-    // against, and the CRAC says which: `nominalV`. That is not always the
+    // against, and the problem says which: `nominalV`. That is not always the
     // network's own base — a UCTE 380 kV node is routinely operated at 400 kV,
-    // and the CRAC states 400. Converting at 380 instead makes every ampere
+    // and the problem states 400. Converting at 380 instead makes every ampere
     // threshold 5% tight, which reads as a network slightly more constrained
     // than it is rather than as an error.
     let voltage = cnec
@@ -751,8 +752,8 @@ fn threshold_bounds(
     // was converted *from* — and a megawatt threshold was converted from
     // nothing. There the network's own base is the answer, because that is the
     // nominal voltage the reference's CNEC carries: it reads it off the network
-    // rather than out of the CRAC. On the `epic5` fixture that is 380 kV
-    // against the CRAC's stated 400, which is 150 A on a 2000 MW limit.
+    // rather than out of the problem. On the `epic5` fixture that is 380 kV
+    // against the problem's stated 400, which is 150 A on a 2000 MW limit.
     let expressed = match threshold.unit {
         Unit::Megawatt if u_rated_v > 0.0 => u_rated_v,
         _ => voltage,
@@ -760,13 +761,17 @@ fn threshold_bounds(
     Some((lower, upper, voltage, expressed))
 }
 
-/// Evaluate every perimeter the CRAC defines, in DC.
+/// Evaluate every perimeter the problem defines, in DC.
 ///
 /// Flows are computed once for the base case and then updated per contingency
 /// through [`DcSensitivity::multi_outage_flows`], so the whole sweep costs one
 /// factorization plus a small dense solve per outage.
-pub fn evaluate(crac: &Crac, network: &Network<'_>, resolution: &Resolution) -> SecurityResult {
-    evaluate_with(crac, network, resolution, network.initially_open)
+pub fn evaluate(
+    problem: &Problem,
+    network: &Network<'_>,
+    resolution: &Resolution,
+) -> SecurityResult {
+    evaluate_with(problem, network, resolution, network.initially_open)
 }
 
 /// Evaluate with a chosen flow model.
@@ -791,7 +796,7 @@ pub struct Held {
     /// curative stage's closes.
     pub close: Vec<usize>,
     /// Phase-shifter positions in force in [`states`](Self::states) and not
-    /// elsewhere, as `(branch, tap, angle in the CRAC's degrees)`.
+    /// elsewhere, as `(branch, tap, angle in the problem's degrees)`.
     ///
     /// This is the measurement half of `A(r, s)`. A curative shifter the second
     /// preventive problem carries a column for is *not* in force preventively —
@@ -857,7 +862,7 @@ impl Held {
 /// [`FlowModel::Ac`](FlowModel::Ac), where an evaluation is a Newton-Raphson
 /// solve per state.
 pub fn evaluate_split(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     open: &[usize],
@@ -866,11 +871,11 @@ pub fn evaluate_split(
     ac: &AcOptions<'_>,
 ) -> SecurityResult {
     let Some(held) = held.filter(|h| !h.states.is_empty()) else {
-        return evaluate_model(crac, network, resolution, open, model, ac);
+        return evaluate_model(problem, network, resolution, open, model, ac);
     };
     // The two networks are genuinely different, so both are evaluated and each
     // state's perimeter is taken from the one that describes it.
-    let base = evaluate_model(crac, network, resolution, open, model, ac);
+    let base = evaluate_model(problem, network, resolution, open, model, ac);
     // The held states may also see a shifter somewhere else, so they may need a
     // network of their own rather than only an open set of their own.
     let transformers;
@@ -886,7 +891,7 @@ pub fn evaluate_split(
         &stepped
     };
     let other = evaluate_model(
-        crac,
+        problem,
         other_network,
         resolution,
         &held.applied_to(open),
@@ -911,7 +916,7 @@ pub fn evaluate_split(
 }
 
 pub fn evaluate_model(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     open: &[usize],
@@ -919,8 +924,8 @@ pub fn evaluate_model(
     ac: &AcOptions<'_>,
 ) -> SecurityResult {
     match model {
-        FlowModel::Dc => evaluate_with(crac, network, resolution, open),
-        FlowModel::Ac => evaluate_ac(crac, network, resolution, open, ac),
+        FlowModel::Dc => evaluate_with(problem, network, resolution, open),
+        FlowModel::Ac => evaluate_ac(problem, network, resolution, open, ac),
     }
 }
 
@@ -935,14 +940,14 @@ pub fn evaluate_model(
 ///
 /// Branch indices are flat, and duplicates are harmless.
 pub fn evaluate_with(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     open: &[usize],
 ) -> SecurityResult {
     if !network.switches.is_empty() {
         return with_switches_merged(network, open, |merged| {
-            evaluate_with(crac, merged, resolution, open)
+            evaluate_with(problem, merged, resolution, open)
         });
     }
     let s_base_va = network.base_mva * 1e6;
@@ -975,17 +980,17 @@ pub fn evaluate_with(
         }
     };
 
-    let skipped = skipped_cnecs(crac, resolution);
-    let unsimulated = unsimulated_contingencies(crac, resolution);
+    let skipped = skipped_cnecs(problem, resolution);
+    let unsimulated = unsimulated_contingencies(problem, resolution);
     let mut by_state: HashMap<State, Vec<usize>> = HashMap::new();
-    for (i, cnec) in crac.flow_cnecs.iter().enumerate() {
+    for (i, cnec) in problem.flow_cnecs.iter().enumerate() {
         if resolution.branch(&cnec.network_element).is_some() {
             by_state.entry(cnec.state.clone()).or_default().push(i);
         }
     }
 
     let mut perimeters = Vec::new();
-    for state in crac.states() {
+    for state in problem.states() {
         let Some(indices) = by_state.get(&state) else {
             continue;
         };
@@ -998,7 +1003,7 @@ pub fn evaluate_with(
                 // The contingency's own elements *plus* whatever the applied
                 // actions opened: one rank-k correction against the intact
                 // network rather than a correction on a correction.
-                let mut outages: Vec<usize> = crac.contingencies[c]
+                let mut outages: Vec<usize> = problem.contingencies[c]
                     .elements
                     .iter()
                     .filter_map(|e| resolution.branch(e))
@@ -1026,7 +1031,7 @@ pub fn evaluate_with(
 
         let mut cnecs = Vec::new();
         for &i in indices {
-            let cnec = &crac.flow_cnecs[i];
+            let cnec = &problem.flow_cnecs[i];
             let Some(branch) = resolution.branch(&cnec.network_element) else {
                 continue;
             };
@@ -1099,7 +1104,7 @@ pub fn evaluate_with(
 /// state `open` sets.
 ///
 /// Every result is by flat branch index, which the merge keeps, so it comes
-/// back as it is. A switch itself is reported carrying nothing: no CRAC
+/// back as it is. A switch itself is reported carrying nothing: no problem
 /// monitors a coupler, and a merged one has no flow of its own to report.
 fn with_switches_merged<R>(
     network: &Network<'_>,
@@ -1141,7 +1146,7 @@ fn with_merge<R>(
 /// The AC settings every RAO layer measures with.
 ///
 /// One builder rather than five literals, because the settings are not a
-/// caller's taste — they are what the studies these CRACs come from were run
+/// caller's taste — they are what the studies these problems come from were run
 /// with, and a layer that measured differently from its neighbours would score
 /// candidates against a network the next layer does not agree exists.
 ///
@@ -1212,7 +1217,7 @@ pub struct AcOptions<'a> {
     /// bus.
     ///
     /// The reference's configurations set `distributedSlack: true` with
-    /// `PROPORTIONAL_TO_GENERATION_P`, and every study these CRACs come from
+    /// `PROPORTIONAL_TO_GENERATION_P`, and every study these problems come from
     /// runs that way: a single slack puts the whole loss change at one bus,
     /// which redistributes flows differently from a share taken across the
     /// machines that would actually respond.
@@ -1269,7 +1274,7 @@ impl Default for AcOptions<'_> {
 /// MW thresholds are left alone by both rules: they bind active power, which is
 /// exactly what `flow_mw` reports.
 pub fn evaluate_ac(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     open: &[usize],
@@ -1292,7 +1297,7 @@ pub fn evaluate_ac(
             ..*ac
         };
         return with_merge(network, &m, |merged| {
-            evaluate_ac(crac, merged, resolution, open, &ac)
+            evaluate_ac(problem, merged, resolution, open, &ac)
         });
     }
     let s_base_va = network.base_mva * 1e6;
@@ -1302,18 +1307,18 @@ pub fn evaluate_ac(
     applied.sort_unstable();
     applied.dedup();
 
-    let skipped = skipped_cnecs(crac, resolution);
-    let unsimulated = unsimulated_contingencies(crac, resolution);
+    let skipped = skipped_cnecs(problem, resolution);
+    let unsimulated = unsimulated_contingencies(problem, resolution);
     let mut by_state: HashMap<State, Vec<usize>> = HashMap::new();
-    for (i, cnec) in crac.flow_cnecs.iter().enumerate() {
+    for (i, cnec) in problem.flow_cnecs.iter().enumerate() {
         if resolution.branch(&cnec.network_element).is_some() {
             by_state.entry(cnec.state.clone()).or_default().push(i);
         }
     }
 
-    // One scenario per state that has CNECs, in `crac.states()` order so the
+    // One scenario per state that has CNECs, in `problem.states()` order so the
     // reports come back aligned with the perimeters below.
-    let states: Vec<State> = crac
+    let states: Vec<State> = problem
         .states()
         .into_iter()
         .filter(|s| by_state.contains_key(s))
@@ -1324,7 +1329,7 @@ pub fn evaluate_ac(
             let mut outages = applied.clone();
             if let Some(c) = state.contingency {
                 outages.extend(
-                    crac.contingencies[c]
+                    problem.contingencies[c]
                         .elements
                         .iter()
                         .filter_map(|e| resolution.branch(e)),
@@ -1392,7 +1397,7 @@ pub fn evaluate_ac(
 
         let monitored = |island: &IslandReport| {
             (by_state.get(&state).into_iter().flatten())
-                .filter_map(|&i| resolution.branch(&crac.flow_cnecs[i].network_element))
+                .filter_map(|&i| resolution.branch(&problem.flow_cnecs[i].network_element))
                 .filter(|&b| !out.get(b).copied().unwrap_or(false))
                 .filter_map(|b| params.get(b))
                 .any(|p| island.bus_indices.contains(&p.from) || island.bus_indices.contains(&p.to))
@@ -1412,7 +1417,7 @@ pub fn evaluate_ac(
 
         let mut cnecs = Vec::new();
         for &i in by_state.get(&state).into_iter().flatten() {
-            let cnec = &crac.flow_cnecs[i];
+            let cnec = &problem.flow_cnecs[i];
             let Some(branch) = resolution.branch(&cnec.network_element) else {
                 continue;
             };

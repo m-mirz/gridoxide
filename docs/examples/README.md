@@ -24,12 +24,8 @@ each is sized so that a reader with a calculator can follow every step.
 | `one-node-slg.json` | [A Fault Current, by Hand](../src/short_circuit/worked_example.md) | One 10 kV node, one source with `z01_ratio: 3`, a line-to-ground fault through 0.1 + j0.1 Ω. |
 | `one-node-2ph.json` | same | The same system with a two-phase fault, to show the zero-sequence component vanishing. |
 | `two-bus-lmp.json` + `.opf.json` | [Two Buses, One Congested Line](../src/opf/worked_example.md) | Two buses, a cheap and an expensive generator, one line whose rating decides whether the prices separate. |
-| `pst-worked-example.crac.json` | [the remedial-action chapter](../src/rao/index.md) | A one-CNEC, one-phase-shifter CRAC for `testdata/benchmark-grids/powsybl-open-rao/files/cases/flowbased_computation/3nodes_pst.uct`. |
 
 ### Reproducing
-
-The remedial-action network comes from the `benchmark-grids` submodule
-(`git submodule update --init testdata/benchmark-grids`).
 
 ```bash
 cargo build --release -p gridoxide-cli
@@ -37,14 +33,11 @@ cargo build --release -p gridoxide-cli
 ./target/release/gridox short-circuit docs/examples/one-node-slg.json --method sources
 ./target/release/gridox short-circuit docs/examples/one-node-2ph.json --method sources
 ./target/release/gridox opf docs/examples/two-bus-lmp.json --dc
-./target/release/gridox security testdata/benchmark-grids/powsybl-open-rao/files/cases/flowbased_computation/3nodes_pst.uct \
-    --crac docs/examples/pst-worked-example.crac.json
-./target/release/gridox rao testdata/benchmark-grids/powsybl-open-rao/files/cases/flowbased_computation/3nodes_pst.uct \
-    --crac docs/examples/pst-worked-example.crac.json
 ```
 
-`crates/gridoxide/examples/doc_numbers.rs` prints the quantities no CLI subcommand exposes — per-branch DC
-susceptances and the phase-shift distribution factors the remedial-action pages derive by hand:
+`crates/gridoxide/examples/doc_numbers.rs` prints the DC susceptance of each branch and the
+phase-shift distribution factors that the remedial-action pages derive by hand. Its network comes from
+the `benchmark-grids` submodule (`git submodule update --init testdata/benchmark-grids`):
 
 ```bash
 cargo run --release --features ucte,rao --example doc_numbers testdata/benchmark-grids/powsybl-open-rao/files/cases/flowbased_computation/3nodes_pst.uct

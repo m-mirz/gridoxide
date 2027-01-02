@@ -35,13 +35,13 @@
 use crate::opf::Solver;
 
 use super::automaton::{AutomatonResult, simulate};
-use super::crac::{Crac, InstantKind, RangeActionKind, State};
 use super::evaluate::{
     Network, PerimeterResult, Resolution, Security, SecurityResult, Unassessed, evaluate_model,
     skipped_cnecs, unsimulated_contingencies,
 };
 use super::linear::Setpoint;
 use super::mnec::Baseline;
+use super::problem::{InstantKind, Problem, RangeActionKind, State};
 use super::search::{SearchOptions, SearchResult, objective_of, search, search_with_open};
 
 /// What one perimeter was told to do.
@@ -49,7 +49,7 @@ use super::search::{SearchOptions, SearchResult, objective_of, search, search_wi
 pub struct PerimeterPlan {
     /// The states this perimeter secures.
     pub states: Vec<State>,
-    /// Indices into [`Crac::network_actions`].
+    /// Indices into [`Problem::network_actions`].
     pub network_actions: Vec<usize>,
     pub setpoints: Vec<Setpoint>,
     pub initial_margin_mw: f64,
@@ -81,7 +81,7 @@ impl PerimeterPlan {
 /// One contingency's curative sequence.
 #[derive(Clone, Debug)]
 pub struct ScenarioPlan {
-    /// Index into [`Crac::contingencies`].
+    /// Index into [`Problem::contingencies`].
     pub contingency: usize,
     /// What the automatons did, before any curative perimeter was solved.
     ///
@@ -166,8 +166,12 @@ pub struct Plan {
     pub final_margin_mw: f64,
     /// Which optimization steps ran, and how each turned out.
     pub steps: StepsExecuted,
-    /// What the CRAC asks about and this plan leaves open.
+    /// What the problem asks about and this plan leaves open.
     pub unassessed: Unassessed,
+    /// Every state before any action.
+    pub before: SecurityResult,
+    /// Every state with the actions that are in force in it.
+    pub after: SecurityResult,
 }
 
 impl Plan {
@@ -204,30 +208,31 @@ impl Plan {
     /// implementations of one question should be asserted equal rather than
     /// trusted to stay so. They were changed together once — a fix removed a
     /// `dedup()` from each — which is exactly the situation in which they drift.
-    pub fn spent(&self, crac: &Crac) -> (Vec<usize>, Vec<(usize, f64)>) {
+    pub fn spent(&self, problem: &Problem) -> (Vec<usize>, Vec<(usize, f64)>) {
         (
             activated_by(&self.preventive, &self.scenarios),
-            moved_by(crac, &self.preventive, &self.scenarios),
+            moved_by(problem, &self.preventive, &self.scenarios),
         )
     }
 }
 
 /// Run the whole optimization.
 pub fn run(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     solver: &mut dyn Solver,
     options: &SearchOptions,
 ) -> Plan {
-    let states = crac.states();
+    let states = problem.states();
 
     // Which curative states can actually be acted on.
     let actionable = |state: &State| -> bool {
-        crac.network_actions
+        problem
+            .network_actions
             .iter()
             .any(|a| a.usage_rules.iter().any(|r| r.covers(state)))
-            || crac
+            || problem
                 .range_actions
                 .iter()
                 .any(|a| a.usage_rules.iter().any(|r| r.covers(state)))
@@ -238,7 +243,7 @@ pub fn run(
     let mut preventive_states: Vec<State> = Vec::new();
     let mut pulled_forward: Vec<usize> = Vec::new();
     for state in &states {
-        let kind = crac.instants[state.instant].kind;
+        let kind = problem.instants[state.instant].kind;
         let include = match kind {
             InstantKind::Preventive | InstantKind::Outage => true,
             // An auto state is never pulled forward: its actions are forced
@@ -251,7 +256,8 @@ pub fn run(
             preventive_states.push(state.clone());
             if matches!(kind, InstantKind::Curative) {
                 pulled_forward.extend(
-                    crac.flow_cnecs
+                    problem
+                        .flow_cnecs
                         .iter()
                         .enumerate()
                         .filter(|(_, c)| c.state == *state)
@@ -269,8 +275,14 @@ pub fn run(
     // end — whether the finished plan is worth keeping at all. Measured with
     // the run's own flow model, as its margin is what the plan reports if it
     // is not kept.
-    let untouched = assess(crac, network, resolution, network.initially_open, options);
-    let initial = worst_margin(crac, &untouched);
+    let untouched = assess(
+        problem,
+        network,
+        resolution,
+        network.initially_open,
+        options,
+    );
+    let initial = worst_margin(problem, &untouched);
 
     // Monitored CNECs are judged against the margins they had before *any*
     // remedial action, preventive ones included, so the baseline is measured
@@ -278,10 +290,10 @@ pub fn run(
     // Measuring it per perimeter would judge a curative MNEC against whatever
     // the preventive stage left it at, which is precisely the degradation the
     // constraint exists to forbid.
-    let options = &with_mnec_baseline(crac, network, resolution, options);
+    let options = &with_mnec_baseline(problem, network, resolution, options);
 
     let preventive = search(
-        crac,
+        problem,
         network,
         resolution,
         &preventive_states,
@@ -306,8 +318,15 @@ pub fn run(
     //
     // Under `SECURE_FLOW` the target is 0 for every perimeter, so whatever the
     // caller set stands.
-    let mut scenarios =
-        scenarios_after(crac, network, resolution, solver, options, &preventive, &[]);
+    let mut scenarios = scenarios_after(
+        problem,
+        network,
+        resolution,
+        solver,
+        options,
+        &preventive,
+        &[],
+    );
 
     // Second preventive: optimize the preventive perimeter again, this time
     // able to see what the curative stage could and could not do about the
@@ -315,9 +334,9 @@ pub fn run(
     // Which steps ran, narrowed as each one decides.
     let mut steps = StepsExecuted::FirstPreventiveOnly;
 
-    let all_states = crac.states();
+    let all_states = problem.states();
     // Doing nothing costs nothing.
-    let before = objective_of(crac, &untouched, &all_states, &[], &[], &options.linear);
+    let before = objective_of(problem, &untouched, &all_states, &[], &[], &options.linear);
     // The **whole plan's** actions, not none of them. Under a cost objective
     // this is the difference between weighing a plan and weighing it as though
     // it were free — and this judgement decides whether a second preventive
@@ -327,18 +346,18 @@ pub fn run(
     // is invisible if the ten is not counted.
     let judge = |p: &PerimeterPlan, s: &[ScenarioPlan]| {
         objective_of(
-            crac,
-            &final_assessment(crac, network, resolution, p, s, options),
+            problem,
+            &final_assessment(problem, network, resolution, p, s, options),
             &all_states,
             &activated_by(p, s),
-            &moved_by(crac, p, s),
+            &moved_by(problem, p, s),
             &options.linear,
         )
     };
     let first_objective = judge(&plan_preventive, &scenarios);
 
     if let Some(second) = second_preventive(
-        crac,
+        problem,
         network,
         resolution,
         solver,
@@ -351,7 +370,7 @@ pub fn run(
         // pass has just decided them on the whole plan's objective, and that is
         // the judgement the reference keeps.
         let after = scenarios_after(
-            crac,
+            problem,
             network,
             resolution,
             solver,
@@ -404,14 +423,14 @@ pub fn run(
     // `coBeFr3`, and it is the difference between the −66.67 the reference
     // reports and a −100 that describes no network this plan produces.
     let assessed = final_assessment(
-        crac,
+        problem,
         network,
         resolution,
         &plan_preventive,
         &scenarios,
         options,
     );
-    let final_margin = worst_margin(crac, &assessed);
+    let final_margin = worst_margin(problem, &assessed);
     plan_preventive.states = preventive_states;
     pulled_forward.sort_unstable();
     pulled_forward.dedup();
@@ -424,6 +443,8 @@ pub fn run(
         final_margin_mw: final_margin,
         steps,
         unassessed: assessed.unassessed(),
+        before: untouched,
+        after: assessed,
     };
 
     // Having done all that, check it was worth doing.
@@ -454,13 +475,7 @@ pub fn run(
     // second preventive pass was worth attempting.
     let after = judge(&plan.preventive, &plan.scenarios);
     if after < before - 1e-6 {
-        return unoptimized(
-            network,
-            &plan,
-            initial,
-            steps.fell_back(),
-            untouched.unassessed(),
-        );
+        return unoptimized(network, &plan, initial, steps.fell_back());
     }
     plan
 }
@@ -475,13 +490,7 @@ pub fn run(
 /// plan is being told what the RAO decided, not what the equipment will do. No
 /// vendored scenario reaches this path with an automaton present, so the
 /// question has never been put.
-fn unoptimized(
-    network: &Network<'_>,
-    plan: &Plan,
-    initial: f64,
-    steps: StepsExecuted,
-    unassessed: Unassessed,
-) -> Plan {
+fn unoptimized(network: &Network<'_>, plan: &Plan, initial: f64, steps: StepsExecuted) -> Plan {
     // `leaves` survives, alone among the fields. It is not a claim about the
     // plan — it is the count of what the search evaluated on the way to
     // deciding, and the search did evaluate them. Zeroing it would report that
@@ -517,7 +526,9 @@ fn unoptimized(
         initial_margin_mw: initial,
         final_margin_mw: initial,
         steps,
-        unassessed,
+        unassessed: plan.before.unassessed(),
+        before: plan.before.clone(),
+        after: plan.before.clone(),
     }
 }
 
@@ -533,7 +544,7 @@ fn unoptimized(
 /// that does nothing, which is why the perimeter then reports that no remedial
 /// action was worth taking. See [`search_with_open`] for what that cost.
 fn curative_search(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     perimeter: &[State],
@@ -542,7 +553,7 @@ fn curative_search(
     already_open: &[usize],
 ) -> SearchResult {
     search_with_open(
-        crac,
+        problem,
         network,
         resolution,
         perimeter,
@@ -558,7 +569,7 @@ fn curative_search(
 /// make, and for the same reason: what "the truth" means when an answer is
 /// judged has to be the model the answer will be reported in.
 fn assess(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     open: &[usize],
@@ -566,7 +577,7 @@ fn assess(
 ) -> SecurityResult {
     let ac = super::evaluate::ac_options(network);
     evaluate_model(
-        crac,
+        problem,
         network,
         resolution,
         open,
@@ -583,7 +594,7 @@ fn assess(
 /// perimeter. Three different networks, and reading a curative CNEC in the
 /// preventive one reports the overload the curative actions exist to remove.
 fn final_assessment(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     preventive: &PerimeterPlan,
@@ -609,7 +620,7 @@ fn final_assessment(
                 ..*network
             };
             take(
-                assess(crac, &net, resolution, &stage.open_branches, options),
+                assess(problem, &net, resolution, &stage.open_branches, options),
                 &stage.states,
             );
         }
@@ -635,19 +646,25 @@ fn final_assessment(
             // case by construction — `coBeFr3` is "forced ARA and no CRA" in its
             // own description — and it is the difference between a worst margin
             // of −66.67 and one of −100.
-            let auto_states: Vec<State> = crac
+            let auto_states: Vec<State> = problem
                 .states()
                 .into_iter()
                 .filter(|s| s.contingency == Some(scenario.contingency))
                 .filter(|s| {
                     matches!(
-                        crac.instants[s.instant].kind,
+                        problem.instants[s.instant].kind,
                         InstantKind::Auto | InstantKind::Curative
                     )
                 })
                 .collect();
             take(
-                assess(crac, &net, resolution, &automatons.open_branches, options),
+                assess(
+                    problem,
+                    &net,
+                    resolution,
+                    &automatons.open_branches,
+                    options,
+                ),
                 &auto_states,
             );
         }
@@ -657,46 +674,52 @@ fn final_assessment(
         transformers: &preventive.transformers,
         ..*network
     };
-    let rest = crac.states();
+    let rest = problem.states();
     take(
-        assess(crac, &net, resolution, &preventive.open_branches, options),
+        assess(
+            problem,
+            &net,
+            resolution,
+            &preventive.open_branches,
+            options,
+        ),
         &rest,
     );
     SecurityResult {
         perimeters,
-        skipped: skipped_cnecs(crac, resolution),
-        unsimulated: unsimulated_contingencies(crac, resolution),
+        skipped: skipped_cnecs(problem, resolution),
+        unsimulated: unsimulated_contingencies(problem, resolution),
     }
 }
 
 /// The worst optimized margin over the states whose power flow was solved.
-fn worst_margin(crac: &Crac, result: &SecurityResult) -> f64 {
+fn worst_margin(problem: &Problem, result: &SecurityResult) -> f64 {
     (result.perimeters.iter())
         .filter(|p| !p.diverged)
-        .filter_map(|p| p.min_optimized_margin(crac))
+        .filter_map(|p| p.min_optimized_margin(problem))
         .fold(f64::INFINITY, f64::min)
 }
 
 /// `options` with the MNEC baseline filled in from the untouched network.
 ///
-/// A no-op when the CRAC declares no monitored CNEC or the configuration
+/// A no-op when the problem declares no monitored CNEC or the configuration
 /// disabled the rule — measuring a baseline nothing reads would cost an AC
 /// solve per state for nothing.
 fn with_mnec_baseline(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     options: &SearchOptions,
 ) -> SearchOptions {
     let mut options = options.clone();
     if !options.linear.mnec.options.enabled
-        || !crac.flow_cnecs.iter().any(|c| c.monitored)
+        || !problem.flow_cnecs.iter().any(|c| c.monitored)
         || !options.linear.mnec.baseline.is_empty()
     {
         return options;
     }
     options.linear.mnec.baseline =
-        Baseline::measure(crac, network, resolution, options.linear.flow_model);
+        Baseline::measure(problem, network, resolution, options.linear.flow_model);
     options
 }
 
@@ -709,7 +732,7 @@ fn with_mnec_baseline(
 /// not just the preventive perimeter in isolation.
 #[allow(clippy::too_many_arguments)]
 fn scenarios_after(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     solver: &mut dyn Solver,
@@ -717,12 +740,13 @@ fn scenarios_after(
     preventive: &SearchResult,
     decided: &[Setpoint],
 ) -> Vec<ScenarioPlan> {
-    let states = crac.states();
+    let states = problem.states();
     let actionable = |state: &State| -> bool {
-        crac.network_actions
+        problem
+            .network_actions
             .iter()
             .any(|a| a.usage_rules.iter().any(|r| r.covers(state)))
-            || crac
+            || problem
                 .range_actions
                 .iter()
                 .any(|a| a.usage_rules.iter().any(|r| r.covers(state)))
@@ -732,14 +756,14 @@ fn scenarios_after(
     // The branch each decided action sits on, and the tap the perimeter it
     // governs should start from.
     let branch_of = |action: usize| -> Option<usize> {
-        let RangeActionKind::Pst { element, .. } = &crac.range_actions[action].kind else {
+        let RangeActionKind::Pst { element, .. } = &problem.range_actions[action].kind else {
             return None;
         };
         resolution.branch(element)
     };
     // Only what the second pass actually **moved**. `getActivatedRangeActions`
     // is the reference's own word for it, and the distinction is load-bearing: a
-    // held column that did not move is sitting at the CRAC's `initialTap`, not at
+    // held column that did not move is sitting at the problem's `initialTap`, not at
     // where the preventive stage left the machine. Applying its absolute value as
     // a curative decision invents a move — on 1.4.1.5 a twelve-tap one, against a
     // preventive answer of −7 — and that spurious move was the whole of the
@@ -784,9 +808,9 @@ fn scenarios_after(
         .iter()
         .filter_map(|s| Some((branch_of(s.action)?, s.tap?, s.value)))
         .collect();
-    // Where each shifter stood before the decision, as the **CRAC's** angle for
+    // Where each shifter stood before the decision, as the **problem's** angle for
     // the tap the preventive stage left it on — not the transformer's own angle,
-    // which is in the opposite convention (`CRAC_ANGLE_SIGN`) and would make
+    // which is in the opposite convention (`ANGLE_SIGN`) and would make
     // every comparison read "moved".
     //
     // Taken from the preventive perimeter's report for the same *machine*,
@@ -800,7 +824,7 @@ fn scenarios_after(
                 tap_to_angle,
                 initial_tap,
                 ..
-            } = &crac.range_actions[s.action].kind
+            } = &problem.range_actions[s.action].kind
             else {
                 return None;
             };
@@ -844,7 +868,7 @@ fn scenarios_after(
     // So a costly curative perimeter minimizes its own cost and stops when it
     // cannot do better. That is not the weaker rule it looks like — security is
     // enforced there by the violation penalty, and 1000 a megawatt dominates
-    // every activation these CRACs price.
+    // every activation these problems price.
     let curative_target = if costly_objective {
         options.stop_at_target
     } else {
@@ -877,11 +901,11 @@ fn scenarios_after(
     // perimeter it is about to search.
 
     let mut scenarios = Vec::new();
-    for (contingency, _) in crac.contingencies.iter().enumerate() {
+    for (contingency, _) in problem.contingencies.iter().enumerate() {
         let mut curative_instants: Vec<usize> = states
             .iter()
             .filter(|s| s.contingency == Some(contingency))
-            .filter(|s| crac.instants[s.instant].kind == InstantKind::Curative)
+            .filter(|s| problem.instants[s.instant].kind == InstantKind::Curative)
             .filter(|s| actionable(s))
             .map(|s| s.instant)
             .collect();
@@ -908,7 +932,7 @@ fn scenarios_after(
                 base_mva: network.base_mva,
             };
             simulate(
-                crac,
+                problem,
                 &view,
                 resolution,
                 contingency,
@@ -957,7 +981,7 @@ fn scenarios_after(
                 base_mva: network.base_mva,
             };
             let mut result = curative_search(
-                crac,
+                problem,
                 &view,
                 resolution,
                 &[state.clone()],
@@ -1054,7 +1078,7 @@ fn activated_by(preventive: &PerimeterPlan, scenarios: &[ScenarioPlan]) -> Vec<u
 /// and again curatively is two activations and two distances. 3.4.3.2 prices
 /// that at 20 + 5 x 15 preventively and 20 + 1 x 15 curatively, and says so.
 fn moved_by(
-    crac: &Crac,
+    problem: &Problem,
     preventive: &PerimeterPlan,
     scenarios: &[ScenarioPlan],
 ) -> Vec<(usize, f64)> {
@@ -1062,7 +1086,7 @@ fn moved_by(
     // set-point is not a tap at all — a redispatch travels in MW and its
     // distance is the set-point difference.
     let tap_at = |action: usize, angle: f64| -> Option<i32> {
-        let RangeActionKind::Pst { tap_to_angle, .. } = &crac.range_actions.get(action)?.kind
+        let RangeActionKind::Pst { tap_to_angle, .. } = &problem.range_actions.get(action)?.kind
         else {
             return None;
         };
@@ -1085,10 +1109,10 @@ fn moved_by(
     for scenario in scenarios {
         if let Some(automatons) = &scenario.automatons {
             // An `AutomatonResult` reports where a range action ended, not where
-            // it began, so the distance is measured from the CRAC's own
+            // it began, so the distance is measured from the problem's own
             // `initialTap` — the only starting point it states.
             for &(action, value, tap) in &automatons.range_actions {
-                let distance = match (tap, crac.range_actions.get(action).map(|r| &r.kind)) {
+                let distance = match (tap, problem.range_actions.get(action).map(|r| &r.kind)) {
                     (Some(now), Some(RangeActionKind::Pst { initial_tap, .. })) => {
                         f64::from(now - initial_tap)
                     }
@@ -1146,14 +1170,14 @@ fn perimeter_plan(result: &SearchResult, states: Vec<State>) -> PerimeterPlan {
 /// The reference also **re-optimizes curative range actions** inside that same
 /// problem, which needs a set-point per range action *per state* — `A(r, s)`,
 /// which is not built here: this LP
-/// carries one set-point per action. So a shifter the CRAC allows in both
+/// carries one set-point per action. So a shifter the problem allows in both
 /// instants is held at whatever the curative stage chose rather than re-tuned
 /// against the preventive answer, and four of the reference's fifteen
 /// second-preventive scenarios turn on exactly that. They are the ones that ask
 /// for one PST at two different taps.
 #[allow(clippy::too_many_arguments)]
 fn second_preventive(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     solver: &mut dyn Solver,
@@ -1229,12 +1253,12 @@ fn second_preventive(
         // is where a curative decision has been taken. An **outage** state is
         // not one of them — it is over before an automaton fires — and neither
         // is the preventive state.
-        states: crac
+        states: problem
             .states()
             .into_iter()
             .filter(|s| {
                 matches!(
-                    crac.instants[s.instant].kind,
+                    problem.instants[s.instant].kind,
                     InstantKind::Auto | InstantKind::Curative
                 )
             })
@@ -1265,10 +1289,10 @@ fn second_preventive(
     // is handed the network itself.
 
     // Every CNEC, but still only the preventive perimeter's actions.
-    let all = crac.states();
+    let all = problem.states();
     let preventive_states: Vec<State> = all
         .iter()
-        .filter(|s| crac.instants[s.instant].kind == InstantKind::Preventive)
+        .filter(|s| problem.instants[s.instant].kind == InstantKind::Preventive)
         .cloned()
         .collect();
     let mut linear = options.linear.clone();
@@ -1290,7 +1314,7 @@ fn second_preventive(
             let hint: Vec<String> = preventive
                 .network_actions
                 .iter()
-                .map(|&a| crac.network_actions[a].id.clone())
+                .map(|&a| problem.network_actions[a].id.clone())
                 .collect();
             let mut combos = options.predefined_combinations.clone();
             if hint.len() > 1 {
@@ -1310,7 +1334,7 @@ fn second_preventive(
     // through `LinearOptions::held`, which is where it belongs, so there is
     // nothing to strip back out afterwards.
     let result = search_with_open(
-        crac,
+        problem,
         network,
         resolution,
         &all,
@@ -1328,15 +1352,15 @@ mod tests {
 
     /// A shifter whose taps are 0.5 degrees apart, priced at 15 a tap with 20 to
     /// activate — the reference's 3.4.3.2 numbers.
-    fn pst_crac() -> Crac {
-        Crac {
-            range_actions: vec![crate::rao::crac::RangeAction {
+    fn pst_problem() -> Problem {
+        Problem {
+            range_actions: vec![crate::rao::problem::RangeAction {
                 id: "pstBeFr4".into(),
                 name: None,
                 operator: None,
                 speed: None,
                 activation_cost: Some(20.0),
-                variation_cost: Some(crate::rao::crac::VariationCost {
+                variation_cost: Some(crate::rao::problem::VariationCost {
                     up: 15.0,
                     down: 15.0,
                 }),
@@ -1349,7 +1373,7 @@ mod tests {
                 ranges: Vec::new(),
                 usage_rules: Vec::new(),
             }],
-            ..Crac::default()
+            ..Problem::default()
         }
     }
 
@@ -1370,18 +1394,18 @@ mod tests {
     /// A movement is measured in **taps**, not degrees.
     ///
     /// The distinction is not cosmetic: five taps of 0.5 degrees is a distance
-    /// of 5 to a CRAC that prices `variationCosts` per tap and 2.5 to one that
+    /// of 5 to a problem that prices `variationCosts` per tap and 2.5 to one that
     /// reads degrees, and the reference's 3.4.2.1 is built to tell them apart.
     #[test]
     fn a_shifter_movement_is_measured_in_taps() {
-        let crac = pst_crac();
+        let problem = pst_problem();
         let preventive = plan(vec![Setpoint {
             action: 0,
             value: -2.5,
             initial: 0.0,
             tap: Some(-5),
         }]);
-        assert_eq!(moved_by(&crac, &preventive, &[]), vec![(0, -5.0)]);
+        assert_eq!(moved_by(&problem, &preventive, &[]), vec![(0, -5.0)]);
     }
 
     /// A shifter moved preventively and again curatively is **two** activations
@@ -1394,7 +1418,7 @@ mod tests {
     /// built to find.
     #[test]
     fn moving_one_shifter_in_two_states_is_billed_twice() {
-        let crac = pst_crac();
+        let problem = pst_problem();
         let preventive = plan(vec![Setpoint {
             action: 0,
             value: -2.5,
@@ -1411,14 +1435,14 @@ mod tests {
                 tap: Some(-6),
             }])],
         };
-        let moved = moved_by(&crac, &preventive, std::slice::from_ref(&scenario));
+        let moved = moved_by(&problem, &preventive, std::slice::from_ref(&scenario));
         assert_eq!(moved, vec![(0, -5.0), (0, -1.0)]);
 
         // Priced, which is the thing the whole-plan judgement was getting wrong:
         // two activations at 20 plus six taps at 15.
         let costly = Costly::default();
         assert_eq!(
-            costly.activation(&crac, &[], &moved),
+            costly.activation(&problem, &[], &moved),
             2.0 * 20.0 + 6.0 * 15.0
         );
 
@@ -1430,30 +1454,30 @@ mod tests {
             initial: 0.0,
             tap: Some(-6),
         }]);
-        let once = moved_by(&crac, &straight, &[]);
-        assert_eq!(costly.activation(&crac, &[], &once), 20.0 + 6.0 * 15.0);
+        let once = moved_by(&problem, &straight, &[]);
+        assert_eq!(costly.activation(&problem, &[], &once), 20.0 + 6.0 * 15.0);
     }
 
     /// A shifter that never moved is not billed. "Used" means *moved*, and a
     /// tap assertion has an answer even when the answer is "where it was".
     #[test]
     fn a_shifter_left_where_it_stood_costs_nothing() {
-        let crac = pst_crac();
+        let problem = pst_problem();
         let still = plan(vec![Setpoint {
             action: 0,
             value: 0.0,
             initial: 0.0,
             tap: Some(0),
         }]);
-        assert!(moved_by(&crac, &still, &[]).is_empty());
+        assert!(moved_by(&problem, &still, &[]).is_empty());
     }
 
     /// An `AutomatonResult` reports where a range action **ended**, not where it
-    /// began, so its distance is measured from the CRAC's own `initialTap` —
+    /// began, so its distance is measured from the problem's own `initialTap` —
     /// the only starting point it states.
     #[test]
-    fn an_automaton_movement_is_measured_from_the_crac_s_initial_tap() {
-        let crac = pst_crac();
+    fn an_automaton_movement_is_measured_from_the_problem_s_initial_tap() {
+        let problem = pst_problem();
         let scenario = ScenarioPlan {
             contingency: 0,
             automatons: Some(AutomatonResult {
@@ -1463,7 +1487,7 @@ mod tests {
             }),
             perimeters: Vec::new(),
         };
-        let moved = moved_by(&crac, &plan(Vec::new()), std::slice::from_ref(&scenario));
+        let moved = moved_by(&problem, &plan(Vec::new()), std::slice::from_ref(&scenario));
         assert_eq!(moved, vec![(0, -3.0)]);
     }
 }

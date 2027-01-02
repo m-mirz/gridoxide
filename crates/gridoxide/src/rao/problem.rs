@@ -1,48 +1,24 @@
-//! The CRAC domain model — Contingency List, Remedial Actions and Additional
-//! Constraints.
+//! What the optimizer solves: contingencies, the branches whose limits matter, and the actions an
+//! operator may take.
 //!
-//! A CRAC is the answer to "what am I allowed to do?". It is not derived from
-//! the network and it cannot be: it records what a TSO has *agreed* is
-//! permissible, with owners, costs, and rules about when each action may be
-//! used. That is the difference between an OPF, which optimizes over whatever
-//! the physics admits, and a remedial action optimization, which optimizes over
-//! a curated list.
+//! None of it follows from the network. The actions are what operators have agreed on, with owners,
+//! costs and rules about when each may be used. That is the difference from an optimal power flow,
+//! which may move whatever the physics admits.
 //!
-//! # Three things this model gets from the reference rather than inventing
+//! An [`Instant`] is data, not one of four fixed moments: there may be several curative ones, each
+//! optimized after the one before it, and what an action may do can depend on where the previous
+//! instant left it. Whether an action is offered or forced follows from the [`InstantKind`]: those at
+//! [`InstantKind::Auto`] happen by themselves and are simulated, all others are for the optimizer to
+//! choose.
 //!
-//! **[`Instant`] is data, not an enum.** The obvious Rust instinct — a
-//! four-variant enum — is wrong, and expensively so. A CRAC may declare
-//! *several* curative instants (`curative1`, `curative2`, …) optimized in
-//! sequence, and the "latest state at or before this instant at which this
-//! device is controllable" chain is load-bearing throughout the optimizer. The
-//! reference implementation's own porting notes flag retrofitting this as
-//! painful, so it is built in from the start. [`InstantKind`] is the enum; the
-//! instant itself is a named, ordered record.
-//!
-//! **There is no `UsageMethod`.** Older descriptions of this model have an
-//! available/forced/unavailable enum on each usage rule. The current reference
-//! has removed it: availability is a predicate evaluated against the network
-//! state at optimization time, and the available-versus-forced distinction is
-//! implicit in the instant kind — everything at [`InstantKind::Auto`] is forced
-//! and simulated, everything else is offered to the optimizer. Reading the
-//! older spelling is a compatibility concern for the importer
-//! ([`crate::rao::crac_json`]), not a modelling one.
-//!
-//! **Network elements are strings here.** A CRAC names branches, switches and
-//! generators by the id its source network uses, and this model keeps them that
-//! way. Resolving them to gridoxide's own indices needs a network, is fallible
-//! in an interesting way, and therefore gets
-//! [its own step](super::evaluate::Resolution)
-//! with its own report — a silently mis-resolved element produces a plausible
-//! wrong answer, which is the worst kind.
+//! Elements are named by the ids of the network. [`Resolution`](super::evaluate::Resolution) finds
+//! them, and reports those it does not: a limit or an outage that goes missing in silence makes a
+//! wrong answer look right.
 
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
-
 /// The kind of moment an [`Instant`] represents.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "UPPERCASE")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstantKind {
     /// Before any contingency — the base case.
     Preventive,
@@ -52,26 +28,25 @@ pub enum InstantKind {
     /// simulated**, never optimized: a protection scheme fires whether or not
     /// it helps.
     Auto,
-    /// Late enough for a human to act. A CRAC may declare several, optimized in
+    /// Late enough for a human to act. A problem may declare several, optimized in
     /// chronological order.
     Curative,
 }
 
 /// A named moment in the chronology following a contingency.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Instant {
     pub id: String,
     pub kind: InstantKind,
 }
 
 /// A contingency: the simultaneous loss of one or more network elements.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Contingency {
     pub id: String,
-    #[serde(default)]
     pub name: Option<String>,
     /// Ids of the elements that trip together. More than one is an N-k
-    /// contingency, which the model allows because CRACs contain them.
+    /// contingency, which the model allows because problems contain them.
     pub elements: Vec<String>,
 }
 
@@ -79,11 +54,11 @@ pub struct Contingency {
 /// that led to it.
 ///
 /// `contingency: None` at a preventive instant is the base case.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct State {
-    /// Index into [`Crac::instants`].
+    /// Index into [`Problem::instants`].
     pub instant: usize,
-    /// Index into [`Crac::contingencies`].
+    /// Index into [`Problem::contingencies`].
     pub contingency: Option<usize>,
 }
 
@@ -101,8 +76,7 @@ impl State {
 }
 
 /// Which end of a branch a threshold applies to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     One,
     Two,
@@ -111,8 +85,7 @@ pub enum Side {
 }
 
 /// The unit a threshold is expressed in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {
     Ampere,
     Megawatt,
@@ -130,12 +103,10 @@ pub enum Unit {
 /// `min` and `max` are both optional and at least one is present: a CNEC may be
 /// limited in one direction only, which is common for a flow whose reverse
 /// direction is unconstrained.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Threshold {
     pub unit: Unit,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<f64>,
     pub side: Side,
 }
@@ -151,7 +122,7 @@ pub struct Threshold {
 ///   soft constraint rather than as something to maximize. An MNEC.
 ///
 /// A CNEC can be both, either, or neither.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FlowCnec {
     pub id: String,
     /// The branch, by the id its network uses.
@@ -160,32 +131,21 @@ pub struct FlowCnec {
     pub thresholds: Vec<Threshold>,
     /// Subtracted from every threshold before use — the operator's own safety
     /// margin against model error.
-    #[serde(default)]
     pub reliability_margin: f64,
-    #[serde(default = "yes")]
     pub optimized: bool,
-    #[serde(default)]
     pub monitored: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator: Option<String>,
     /// Rated current per side, where the source gave it. Needed to interpret a
     /// [`Unit::PercentImax`] threshold at all.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub i_max: Option<[Option<f64>; 2]>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nominal_v: Option<[Option<f64>; 2]>,
-}
-
-fn yes() -> bool {
-    true
 }
 
 /// One indivisible change to the network.
 ///
-/// The vocabulary is powsybl-core's `action-api`, reduced to what a CRAC
+/// The vocabulary is powsybl-core's `action-api`, reduced to what a problem
 /// actually contains across the vendored corpus.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ElementaryAction {
     /// Open or close a switch.
     Switch { element: String, open: bool },
@@ -247,8 +207,7 @@ impl ElementaryAction {
 }
 
 /// When a remedial action may be used.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq)]
 pub enum UsageRule {
     /// Available in every state of this instant.
     OnInstant { instant: usize },
@@ -262,7 +221,6 @@ pub enum UsageRule {
     OnFlowConstraintInCountry {
         instant: usize,
         country: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         contingency: Option<usize>,
     },
 }
@@ -305,27 +263,22 @@ impl UsageRule {
 ///
 /// A network action is a *set* of elementary actions applied together. That is
 /// what makes "split this busbar" one decision rather than six.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NetworkAction {
     pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator: Option<String>,
     /// Seconds until this action takes effect. Only meaningful at an auto
     /// instant, where it orders the simulation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<i64>,
     /// Cost of using it at all, for a cost-minimizing objective.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activation_cost: Option<f64>,
     pub elementary: Vec<ElementaryAction>,
     pub usage_rules: Vec<UsageRule>,
 }
 
 /// How a range action's bounds are interpreted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RangeKind {
     /// Bounds are absolute set-points.
     Absolute,
@@ -340,18 +293,15 @@ pub enum RangeKind {
 
 /// One bound pair on a range action. A range action carries several, which are
 /// intersected.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Range {
     pub kind: RangeKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<f64>,
 }
 
 /// What a range action actually moves.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq)]
 pub enum RangeActionKind {
     /// A phase shifter. Its set-point is an **angle** and its decision variable
     /// is a **tap**; the map between them is nonlinear and is carried here
@@ -361,11 +311,8 @@ pub enum RangeActionKind {
         initial_tap: i32,
         /// Tap position and its angle in degrees, ascending by tap.
         ///
-        /// A sorted vector rather than a map for two reasons. JSON object keys
-        /// are strings, so an `i32`-keyed map serializes but will not
-        /// deserialize — the native companion document has to round-trip.
-        /// And a map's iteration order is unspecified, which would make two
-        /// runs over one CRAC disagree on tie-breaks.
+        /// Not a map, whose order is unspecified: two runs over one problem
+        /// would disagree on tie-breaks.
         tap_to_angle: Vec<(i32, f64)>,
     },
     /// A redispatch: one scalar in MW, distributed over generators and loads by
@@ -373,7 +320,7 @@ pub enum RangeActionKind {
     Injection { distribution: Vec<(String, f64)> },
     /// An HVDC set-point in MW.
     Hvdc { element: String },
-    /// A cross-border exchange adjustment. Carried so a CRAC round-trips, but
+    /// A cross-border exchange adjustment. Carried so a problem round-trips, but
     /// the optimizer does not model it — it has no network sensitivity, which
     /// is why the reference implementation leaves it out of the LP too.
     CounterTrade {
@@ -383,16 +330,12 @@ pub enum RangeActionKind {
 }
 
 /// A remedial action with a continuous degree of freedom.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RangeAction {
     pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activation_cost: Option<f64>,
     /// What *moving* it costs, per unit of set-point, up and down separately.
     ///
@@ -403,13 +346,11 @@ pub struct RangeAction {
     /// the network rather than the tap that maximizes the margin — the
     /// reference's own scenario 3.4.2.1.
     ///
-    /// Up and down are separate because a CRAC may price them so; every
+    /// Up and down are separate because a problem may price them so; every
     /// vendored one states them equal.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variation_cost: Option<VariationCost>,
     /// Actions sharing a group id must move together — aligned phase shifters
     /// on parallel circuits, typically.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     pub kind: RangeActionKind,
     pub ranges: Vec<Range>,
@@ -418,14 +359,14 @@ pub struct RangeAction {
 
 /// What a range action charges per unit of movement, by direction.
 ///
-/// **Per tap** for a phase shifter, and MW for a redispatch — the unit the CRAC
+/// **Per tap** for a phase shifter, and MW for a redispatch — the unit the problem
 /// states, carried through unconverted, with [`Costly::activation`] measuring
 /// movement in taps to match. The reference's 3.4.2.1 is what fixes it: an
 /// activation cost of 5 and a variation cost of 10 make five taps cost 55, where
 /// reading the number per degree would give 24.5.
 ///
 /// [`Costly::activation`]: super::costly::Costly::activation
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VariationCost {
     pub up: f64,
     pub down: f64,
@@ -435,28 +376,21 @@ pub struct VariationCost {
 ///
 /// These are what stop an optimizer returning a mathematically optimal answer
 /// no control room would carry out.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RaUsageLimits {
     pub instant: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_ra: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tso: Option<usize>,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub max_topo_per_tso: HashMap<String, usize>,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub max_pst_per_tso: HashMap<String, usize>,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub max_ra_per_tso: HashMap<String, usize>,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub max_elementary_actions_per_tso: HashMap<String, usize>,
 }
 
 /// A complete contingency and remedial-action definition.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Crac {
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Problem {
     pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// In chronological order. An [`Instant`]'s index *is* its order.
     pub instants: Vec<Instant>,
@@ -464,19 +398,16 @@ pub struct Crac {
     pub flow_cnecs: Vec<FlowCnec>,
     pub network_actions: Vec<NetworkAction>,
     pub range_actions: Vec<RangeAction>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub usage_limits: Vec<RaUsageLimits>,
     /// Angle and voltage CNECs are **counted, not modelled**. The reference
     /// optimizer does not put them in its LP either — it checks them in a
     /// separate monitoring pass after the fact — so carrying them as a count
     /// keeps the boundary honest without pretending to optimize them.
-    #[serde(default)]
     pub angle_cnecs: usize,
-    #[serde(default)]
     pub voltage_cnecs: usize,
 }
 
-impl Crac {
+impl Problem {
     pub fn instant(&self, id: &str) -> Option<usize> {
         self.instants.iter().position(|i| i.id == id)
     }
@@ -485,7 +416,7 @@ impl Crac {
         self.contingencies.iter().position(|c| c.id == id)
     }
 
-    /// The one preventive instant, if the CRAC declares one.
+    /// The one preventive instant, if the problem declares one.
     pub fn preventive_instant(&self) -> Option<usize> {
         self.instants
             .iter()
@@ -518,7 +449,7 @@ impl Crac {
         states
     }
 
-    /// Every network element id the CRAC refers to, deduplicated.
+    /// Every network element id the problem refers to, deduplicated.
     ///
     /// The input to resolution against a real network, and the thing to report
     /// on when resolution fails.
@@ -563,65 +494,5 @@ impl Crac {
             .iter()
             .filter(|a| a.usage_rules.iter().any(|r| r.covers(state)))
             .collect()
-    }
-}
-
-/// gridoxide's own on-disk CRAC: a companion document beside the network file.
-///
-/// The pattern [`opf::model::OpfData`](crate::opf::model::OpfData) established,
-/// for the reason its module docs give — inventing fields inside someone else's
-/// format is how a converter becomes a liability. A `<network>.rao.json` sits
-/// next to `<network>.uct` or `<network>.xiidm` and names elements by the ids
-/// that network uses.
-///
-/// Unlike [`crate::rao::crac_json`], which reads 24 versions of somebody else's
-/// format and is deliberately forgiving, this one is strict: it is gridoxide's
-/// own format, so an unreadable field is a bug rather than a compatibility
-/// question.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct RaoDocument {
-    pub version: String,
-    #[serde(rename = "type")]
-    pub kind: String,
-    #[serde(flatten)]
-    pub crac: Crac,
-}
-
-/// The `type` field a `<network>.rao.json` must carry, mirroring
-/// `"opf_input"`.
-pub const DOCUMENT_TYPE: &str = "rao_input";
-pub const DOCUMENT_VERSION: &str = "1.0";
-
-impl RaoDocument {
-    pub fn new(crac: Crac) -> Self {
-        Self {
-            version: DOCUMENT_VERSION.to_string(),
-            kind: DOCUMENT_TYPE.to_string(),
-            crac,
-        }
-    }
-}
-
-impl Crac {
-    /// Serialize as a companion document.
-    pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(&RaoDocument::new(self.clone()))
-    }
-
-    /// Read a companion document.
-    ///
-    /// The `type` field is checked rather than assumed: pointing this at an
-    /// `<network>.opf.json` by mistake would otherwise deserialize into an
-    /// empty CRAC and report success, which is a security analysis that finds
-    /// nothing wrong because it was asked nothing.
-    pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
-        let doc: RaoDocument = serde_json::from_str(text)?;
-        if doc.kind != DOCUMENT_TYPE {
-            return Err(serde::de::Error::custom(format!(
-                "expected a `{DOCUMENT_TYPE}` document, found `{}`",
-                doc.kind
-            )));
-        }
-        Ok(doc.crac)
     }
 }

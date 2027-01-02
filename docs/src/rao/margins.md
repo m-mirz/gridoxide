@@ -43,20 +43,20 @@ f^{-} \;=\; \max_t\ \bigl(\text{min}_t\bigr) + \text{FRM} + \text{charge}
 Each side remembers the voltage its own binding threshold named, so an ampere margin can be converted
 back at the right voltage even when a CNEC's thresholds disagree about which that is.
 
-**FRM** is the CRAC's reliability margin (`frm`), a fixed MW cushion held back from every limit to
+**FRM** is the reliability margin, a fixed MW cushion held back from every limit to
 cover the difference between the model and the network. **charge** is the headroom already consumed
 by reactive flow, and is zero under DC — see [the AC case](#the-ac-case) below.
 
 ### The bounds are not assumed symmetric
 
-A CRAC routinely writes a one-sided threshold. `min: -1500, max: null` means *no more than 1500 A in
+A problem routinely writes a one-sided threshold. `min: -1500, max: null` means *no more than 1500 A in
 the reverse direction, and nothing at all in the forward one*. Collapsing that to
 \\(\vert F \vert \le 1500\\) invents a constraint nobody wrote, in the direction the flow is most
 likely to go.
 
 So `Bounds` starts at \\((-\infty, +\infty)\\) and only ever narrows, and a side that no threshold
 mentions stays infinite and contributes no row to the LP. A CNEC whose thresholds are all
-inexpressible — a `percentImax` threshold on a CNEC whose \\(i_{max}\\) the CRAC never stated, say —
+inexpressible — a `percentImax` threshold on a CNEC whose \\(i_{max}\\) the problem never stated, say —
 constrains nothing at all, which is better than constraining it with a number nobody wrote.
 
 ## The margin
@@ -120,10 +120,10 @@ the charge above has taken reactive flow and the voltage deviation off the megaw
 converting back undoes exactly that. For a threshold written in **megawatts** they are not:
 \\(\text{limit} - \vert P \vert\) carries neither effect and \\(I\\) carries both.
 
-The voltage that turns a megawatt limit into amperes is the **network's** nominal, not the CRAC's
-`nominalV`. A CRAC states `nominalV` to say what an *ampere* threshold was written against; a
+The voltage that turns a megawatt limit into amperes is the **network's** nominal, not the problem's
+`nominalV`. A problem states `nominalV` to say what an *ampere* threshold was written against; a
 megawatt threshold was written against nothing, and the reference reads the CNEC's nominal voltage
-off the network. On a UCTE 380 kV line whose CRAC says 400 that is 150 A on a 2000 MW limit — enough
+off the network. On a UCTE 380 kV line whose problem says 400 that is 150 A on a 2000 MW limit — enough
 to change which remedial action the search takes when the objective is in amperes.
 
 ## A worked margin
@@ -174,9 +174,9 @@ F_{BD} = 144.4 \times (0 - (-0.034626)) = 5.000\ \text{p.u.} = 500\ \text{MW}
 ### What the shifter adds
 
 The file leaves the PST at tap −8, which the UCTE `##R` record turns into a shift of
-\\(\alpha = 0.054387\\) rad \\(= 3.116°\\) in gridoxide's internal convention. (A CRAC states the
+\\(\alpha = 0.054387\\) rad \\(= 3.116°\\) in gridoxide's internal convention. (A problem states the
 same angle as −3.116°, since IIDM's sign is the opposite; the conversion happens once, on the way in,
-and [the next page](./linear.md#the-program-written-out) works in the CRAC's frame.) A shift drives a
+and [the next page](./linear.md#the-program-written-out) works in the problem's frame.) A shift drives a
 circulating flow around the loop
 BE1–BE2–DE1–FR1–BE1, whose series reactance is
 
@@ -205,17 +205,7 @@ F_{BD} = 500 + 100.79 \times 3.116 = 814.0\ \text{MW}
 m = \min(700 - 814.0,\ \ 814.0 + 700) = \min(-114.0,\ 1514.0) = -114.0\ \text{MW}
 \\]
 
-which is what the evaluator reports:
-
-```console
-$ gridox security testdata/benchmark-grids/powsybl-open-rao/files/cases/flowbased_computation/3nodes_pst.uct \
-      --crac docs/examples/pst-worked-example.crac.json
-
-preventive / base case: 1 monitored, worst margin -114.0 MW
-  OVERLOAD BE2-DE1 - preventive         flow     814.0  limit     700.0  by    114.0 MW
-
-INSECURE: 1 overload(s) across 1 perimeter(s)
-```
+which is what `RemedialPlan::without` says of [the example](./index.md#running-it).
 
 Note which bound binds: the upper one. Had the threshold been one-sided in the other direction, the
 margin would have been +1514 MW and this network perfectly secure — the same flow, the same element,
@@ -249,7 +239,7 @@ two runs of the same study report margins that are not comparable depending on t
 
 ## Resolution: the failure that produces no error
 
-Before any of this, the CRAC's network-element ids have to be matched to gridoxide's branch and bus
+Before any of this, the problem's network-element ids have to be matched to gridoxide's branch and bus
 indices, and that step is fallible in an interesting way. An element that fails to resolve is not a
 small problem:
 
@@ -260,7 +250,7 @@ small problem:
 
 All three produce a confident answer to a different question, so `Resolution` reports every
 unresolved id rather than treating a miss as an error or as nothing. Unresolved ids are legitimate —
-a CRAC written for a merged model names elements outside any single file — which is exactly why they
+a problem written for a merged model names elements outside any single file — which is exactly why they
 have to be *reported* instead of either failing or being ignored.
 
 ### Secure, insecure, undetermined
@@ -273,15 +263,14 @@ checked is violated. It is **undetermined** if no violation was found but someth
   of a smaller outage, or of none. Only branches are taken out, so this includes the loss of a generator;
 - in AC, a state whose power flow did not converge. Its margins count for nothing.
 
-`gridox security` and `gridox rao` name what was left out. They exit with 0 for secure, 1 for insecure and
-2 for undetermined, and with `--json` the field `secure` is `true`, `false` or `null`.
+`Unassessed` names what was left out.
 
 Two matching subtleties, both of which look like sloppiness and are not:
 
 - Ids are matched exactly, then with surrounding whitespace trimmed. UCTE element ids are fixed-width
-  and carry padding (`"BBE1AA1  BBE2AA1  1"`), and a CRAC written against the same network may or may
+  and carry padding (`"BBE1AA1  BBE2AA1  1"`), and a problem written against the same network may or may
   not preserve it.
 - Bus ids additionally match with a trailing `_generator` or `_load` removed, because powsybl names a
-  UCTE node's generator `<node>_generator` and a CRAC uses the name powsybl gave it. CNECs name
+  UCTE node's generator `<node>_generator` and a problem uses the name powsybl gave it. CNECs name
   branches and redispatches name buses; those are different id spaces, and resolving one against the
   other silently yields nothing.

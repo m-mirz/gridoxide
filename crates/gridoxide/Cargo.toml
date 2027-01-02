@@ -165,8 +165,8 @@ matpower = []
 # Costs one dependency (`quick-xml`) and no system library, so like `ucte` and
 # `opf` it is built and tested in CI.
 iidm = ["dep:quick-xml"]
-# The remedial-action layer (src/rao/). At present the
-# CRAC data model and its readers; the optimizer follows.
+# The remedial-action layer (src/rao/): which actions keep a network within its
+# limits, now and after each contingency.
 #
 # Depends on `opf` for the `LinearProgram`/`Solver` boundary the range-action
 # optimization is written against — not on any *backend*, so the default

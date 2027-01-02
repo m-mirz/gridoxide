@@ -88,7 +88,7 @@ optimum at most one of the pair is nonzero, because both carry a positive cost.
 An action whose keys sum to zero moves power between buses and is unaffected by this row. One whose
 keys do not sum to zero creates or destroys power, and this row is what stops it being used alone —
 while still allowing it *alongside* another that cancels it, which is a case a per-action check would
-forbid and a real CRAC contains. Without this row the optimizer happily invents generation and
+forbid and a real problem contains. Without this row the optimizer happily invents generation and
 reports a margin no network could achieve.
 
 **Two margin rows per optimized CNEC**, one per finite bound:
@@ -116,7 +116,7 @@ rounding error's worth for no gain, and the plan becomes unreadable.
 ### The bounds are separate, not one magnitude used twice
 
 A CNEC with only a lower threshold gets only the second row. Adding the first — which is what a
-symmetric \\(\vert F \vert \le \text{limit}\\) does — constrains the flow in a direction the CRAC left
+symmetric \\(\vert F \vert \le \text{limit}\\) does — constrains the flow in a direction the problem left
 free, so the optimizer refuses set-points that are perfectly legal. An infinite bound contributes no
 row at all.
 
@@ -134,8 +134,8 @@ and **amperes for an AC one**, so the objective follows the flow model, and ever
 ### One definition of the margin, not two
 
 The limits this program optimizes against come from
-[`evaluate`](./margins.md), not from re-reading the CRAC's thresholds here. That is not tidiness. A
-CRAC states thresholds in MW, in amperes, or as a fraction of a rated current, and each needs a
+[`evaluate`](./margins.md), not from re-reading the problem's thresholds here. That is not tidiness. A
+problem states thresholds in MW, in amperes, or as a fraction of a rated current, and each needs a
 different conversion; doing that conversion twice invites the optimizer to maximize a quantity nobody
 measures. It did, briefly — the LP read an ampere threshold as MW and so optimized against a limit
 some 40% adrift of the real one, while the evaluator scored it correctly. Every margin stayed
@@ -143,7 +143,7 @@ self-consistent and the answer was simply wrong.
 
 ## Monitored elements, the other kind of constraint
 
-A CRAC labels each CNEC with two independent flags. `optimized` puts it in the objective: make this
+A problem labels each CNEC with two independent flags. `optimized` puts it in the objective: make this
 better. `monitored` says something else entirely: whatever you do elsewhere, **do not ruin this**. A
 CNEC can carry either, both, or neither, and the second is an *MNEC*.
 
@@ -178,7 +178,7 @@ scenario per row — 5.2.1.2, 5.2.1.4 and 5.2.1.3 — and all three are in the v
 
 ### In the program
 
-Each monitored CNEC earns a column \\(V(c) \ge 0\\) and, for each bound the CRAC states, one row:
+Each monitored CNEC earns a column \\(V(c) \ge 0\\) and, for each bound the problem states, one row:
 
 \\[
 F(c) - V(c) \;\le\; \max\bigl(f^{+}(c),\; f_0(c) + d\bigr) - a
@@ -236,9 +236,9 @@ One action, one CNEC, two finite bounds: 4 columns and 4 rows.
 \end{align*}
 \\]
 
-The set-point is written in the CRAC's sign convention, in which the file's tap −8 reads as −3.116°
+The set-point is written in the problem's sign convention, in which the file's tap −8 reads as −3.116°
 and increasing \\(A\\) *reduces* the BE2–DE1 flow. (gridoxide's internal transformer angle is the
-negation of IIDM's, which is what a CRAC is written in; `tap_table` does the negation once, on the
+negation of IIDM's, which is what a problem is written in; `tap_table` does the negation once, on the
 way in.)
 
 ### Solving it on paper
@@ -292,7 +292,7 @@ symmetric; on a one-sided CNEC it would not.
 ### An action that cannot be where it is
 
 Before any of that, a range action whose **starting** set-point is already outside its own range is
-dropped from the perimeter. A CRAC saying "this device may only be at positions it is not at" is not
+dropped from the perimeter. A problem saying "this device may only be at positions it is not at" is not
 describing a tightly-constrained lever; it is describing no lever, and no movement the optimizer
 chooses can make the statement true.
 
@@ -306,7 +306,7 @@ reports that nothing helped.
 
 ### Three ways to say how far it may move
 
-A range is a pair of bounds and an **anchor**, and the CRAC names the anchor per range:
+A range is a pair of bounds and an **anchor**, and the problem names the anchor per range:
 
 | kind | anchored on | means |
 |---|---|---|
@@ -316,7 +316,7 @@ A range is a pair of bounds and an **anchor**, and the CRAC names the anchor per
 
 An action carries several ranges and they are **intersected**, so the binding one wins. The two
 relative kinds coincide for a preventive perimeter, whose previous instant *is* the network as
-imported, and part company for a curative one — which is the whole reason a CRAC bothers to write
+imported, and part company for a curative one — which is the whole reason a problem bothers to write
 both. `SL_ep13us5case3` in the reference's own suite declares all three on one shifter: absolute
 \([-16, 16]\), ten taps of the imported network's 5, and ten taps of the preventive answer \(-5\).
 The intersection is \([-5, 5]\), narrower than any of them alone.
@@ -324,7 +324,7 @@ The intersection is \([-5, 5]\), narrower than any of them alone.
 The anchor for the last kind is measured **once, on the network the perimeter was handed** — before
 any leaf has applied a set-point and before the outer iteration has moved anything. It is not the
 live tap. Anchoring on the live tap lets the box walk one width per iteration, until the answer bears
-no relation to what the CRAC allowed; and reading the kind as absolute, which is what an unhandled
+no relation to what the problem allowed; and reading the kind as absolute, which is what an unhandled
 range kind degenerates to, silently shrinks the permission instead. On scenario 1.3.4.3 that second
 reading stops the optimizer at tap 10 where 15 was allowed, with five taps of travel it never knew it
 had — and nothing about it is visible in a margin, because the answer stays feasible,
@@ -332,24 +332,15 @@ self-consistent and worse.
 
 ### What the code does
 
-```console
-$ gridox rao testdata/benchmark-grids/powsybl-open-rao/files/cases/flowbased_computation/3nodes_pst.uct \
-      --crac docs/examples/pst-worked-example.crac.json
-
-preventive perimeter (1 state(s)): -114.0 -> 689.7 MW (+803.7), 0 leaf/leaves
-  SET    PST-BE to tap 13 (5.062 deg, was -3.116)
-
-SECURE: worst margin 689.7 MW (was -114.0)
-```
-
-Tap 13, 5.062°, margin 689.7 MW. `0 leaf/leaves` because this CRAC declares no network actions, so
-the [search tree](./search.md) has nothing discrete to try and the answer is the LP's alone.
+[The example](./index.md#running-it) moves the shifter from tap −8 to tap 13, which is 5.062°, and leaves
+a margin of 689.7 MW. No action switches anything, so the [search tree](./search.md) has nothing discrete
+to try and the answer is the LP's alone.
 
 Two things this small case shows that a larger one hides:
 
 - **The optimizer does not stop at secure.** A margin of 0 was reachable at \\(\delta = 1.131°\\),
   roughly tap −5. The default objective is to *maximize* the worst margin, so it goes to 689.7
-  instead. Whether that is the right behaviour is a policy question the CRAC answers — see
+  instead. Whether that is the right behaviour is a policy question the problem answers — see
   [secure is enough](./search.md#stopping-when-secure-is-enough).
 - **The penalty is invisible here and would not be with two shifters.** \\(0.01 \times 8.178 = 0.08\\)
   against an objective of 689.7. It exists to break ties, and among equally good answers the one that

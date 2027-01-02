@@ -1,6 +1,6 @@
 //! Monitored network elements — CNECs whose margin must not *get worse*.
 //!
-//! An MNEC is the other half of what a CRAC asks for. An optimized CNEC says
+//! An MNEC is the other half of what a problem asks for. An optimized CNEC says
 //! "make this better"; a monitored one says "whatever you do elsewhere, do not
 //! ruin this". The two cannot both be maximized, because improving one branch
 //! generally loads another, so the reference makes the second a **penalized
@@ -64,9 +64,9 @@
 
 use std::collections::HashMap;
 
-use super::crac::{Crac, State};
 use super::evaluate::{FlowModel, Network, Resolution, SecurityResult, evaluate_model};
 use super::linear::ObjectiveUnit;
+use super::problem::{Problem, State};
 
 /// The reference's own stand-in for "no margin at all to speak of".
 ///
@@ -96,7 +96,7 @@ pub struct MnecOptions {
     ///
     /// The reference gates this on `mnec-parameters` being present in the
     /// configuration, so a file that never mentions MNECs leaves them
-    /// unconstrained even when the CRAC declares them.
+    /// unconstrained even when the problem declares them.
     pub enabled: bool,
     /// How far an MNEC that started *overloaded* may be pushed further.
     pub acceptable_margin_decrease: f64,
@@ -165,14 +165,14 @@ impl Baseline {
 
     /// Measure the untouched network and read a baseline out of it.
     pub fn measure(
-        crac: &Crac,
+        problem: &Problem,
         network: &Network<'_>,
         resolution: &Resolution,
         model: FlowModel,
     ) -> Self {
         let ac = super::evaluate::ac_options(network);
         let result = evaluate_model(
-            crac,
+            problem,
             network,
             resolution,
             network.initially_open,
@@ -237,7 +237,7 @@ impl Mnec {
     /// than costing an unknown amount.
     pub fn cost(
         &self,
-        crac: &Crac,
+        problem: &Problem,
         result: &SecurityResult,
         perimeter: &[State],
         unit: ObjectiveUnit,
@@ -252,7 +252,7 @@ impl Mnec {
             .filter(|p| perimeter.contains(&p.state))
         {
             for cnec in &p.cnecs {
-                if !crac.flow_cnecs[cnec.cnec].monitored {
+                if !problem.flow_cnecs[cnec.cnec].monitored {
                     continue;
                 }
                 let Some(initial) = self.baseline.get(cnec.cnec) else {

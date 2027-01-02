@@ -75,7 +75,7 @@ objective by at least
 \Delta \;\ge\; \max\bigl(\, \varepsilon_{abs},\;\; \varepsilon_{rel} \times \vert \text{objective} \vert \,\bigr)
 \\]
 
-with \\(\varepsilon_{abs}\\) the CRAC's `absolute_min_impact` and \\(\varepsilon_{rel}\\) its
+with \\(\varepsilon_{abs}\\) `absolute_min_impact` and \\(\varepsilon_{rel}\\) its
 `relative_min_impact`.
 
 Both default to zero, which takes any improvement at all. They exist because a real study does not
@@ -120,7 +120,7 @@ today's.
 
 ## Which actions are on the table
 
-Not every action a CRAC contains is available in every state. Its **usage rules** say when, and they
+Not every action a problem contains is available in every state. Its **usage rules** say when, and they
 come in two kinds.
 
 `onInstant` and `onContingencyState` are topological — a state alone answers them. `onFlowConstraint`
@@ -152,7 +152,7 @@ only margins would call it an improvement.
 
 ## Usage limits
 
-A CRAC may cap how much may be done at all, per instant: a total `max_ra`, a number of TSOs allowed to
+A problem may cap how much may be done at all, per instant: a total `max_ra`, a number of TSOs allowed to
 act at all (`max_tso`), and per-TSO caps on topological actions, PSTs, remedial actions and elementary
 actions. These are constraints on the *plan*, not on any one CNEC, and they are what keeps an
 optimizer from proposing a coordinated fourteen-action manoeuvre across five countries because it
@@ -164,22 +164,22 @@ The limits count *remedial actions*, and a phase shifter that moves is one exact
 opened line is. So the two halves of the search spend a single allowance between them and neither can
 be limited on its own. On scenario 2.6.1.3 the whole curative allowance is one action and the
 reference spends it on the shifter. Opening a line *and* moving the shifter would report a margin for
-a plan the CRAC forbids.
+a plan the problem forbids.
 
 Enforcement is split to match. Growing the tree, a candidate is rejected before it is ever evaluated
 if the set it would make exceeds `max_ra`, `max_topo_per_tso`, `max_ra_per_tso` or
-`max_elementary_per_tso` — a plan the CRAC forbids is not a worse answer, it is not an answer. What
+`max_elementary_per_tso` — a plan the problem forbids is not a worse answer, it is not an answer. What
 those network actions leave over becomes the leaf's **budget** for range actions, and the subtraction
 is asymmetric on purpose: `max_ra` and `max_ra_per_tso` count everything, so topology eats into them,
 while `max_pst_per_tso` counts only shifters and is untouched by topology.
 
 The budget is a cardinality constraint on which range actions may move, which the reference expresses
-with a binary per range action and a MIP. gridoxide does not need one: the largest vendored CRAC has
+with a binary per range action and a MIP. gridoxide does not need one: the largest vendored problem has
 four range actions in a perimeter and every one that declares a limit has two, so **enumerating the
 admissible subsets answers the same question exactly** on the LP solver already in hand. It runs only
 when the unconstrained answer turns out inadmissible, so the ordinary case pays one comparison.
 
-`max-tso` is deliberately absent. A CRAC may declare it and the reference ignores it outright — "a
+`max-tso` is deliberately absent. A problem may declare it and the reference ignores it outright — "a
 max-tso limit can no longer be defined and will be ignored" — so honouring it would apply a
 constraint the reference does not.
 
@@ -211,7 +211,7 @@ remedial actions and none.
 
 A network action is a set of elementary actions taken **together** — "split this busbar" is one
 decision, not six. An action containing an elementary action gridoxide cannot express is therefore
-rejected outright rather than applied partially. Applying half of one produces a network the CRAC
+rejected outright rather than applied partially. Applying half of one produces a network the problem
 never described, and an answer that references an action whose effect was not what the optimizer
 measured.
 
@@ -256,7 +256,7 @@ open = base_open ∪ action.open ∖ action.close
 ```
 
 With the set already spent on the impedances, `base_open` is empty, the removal removes nothing, and
-the branch stays at 10⁹ Ω whatever the CRAC says. The action is not refused — it evaluates as a
+the branch stays at 10⁹ Ω whatever the problem says. The action is not refused — it evaluates as a
 change that does nothing, loses to every candidate that does something, and the perimeter reports
 that no remedial action was worth taking. Every margin downstream stays perfectly self-consistent
 while describing a network in which the standby circuit was never reconnected.
@@ -419,35 +419,16 @@ better than any curative column its second preventive problem can produce.
 
 ## Reading the plan
 
-```console
-$ gridox rao testdata/benchmark-grids/powsybl-open-rao/modules/commons/src/test/resources/TestCase12Nodes.uct \
-      --crac testdata/benchmark-grids/powsybl-open-rao/files/crac/epic15/jsonCrac_ep15us11-4case1.json --depth 2
-
-preventive perimeter (2 state(s)): -182.3 -> -82.9 MW (+99.4), 3 leaf/leaves
-  APPLY  Open line NL1-NL2
-  SET    PRA_PST_BE to tap -16 (-6.228 deg, was -0.000)
-
-curative after Contingency_FR1_FR3: -89.2 -> -89.2 MW (+0.0), 1 leaf/leaves
-  (nothing available helps)
-
-INSECURE: worst margin -89.2 MW (was -182.3)
-```
-
-Each perimeter reports the states it secures, the worst margin before and after, and the leaves it
-cost. The exit code is 0 when every perimeter ends secure, 1 when any does not and 2 when that
-[could not be determined](./margins.md#secure-insecure-undetermined), so the command can gate a pipeline
-the same way `gridox security` does. With `--validate-ac` the AC check has the last word: a plan it finds
-insecure is insecure, and one whose AC power flow does not converge is undetermined.
-
-This run shows both halves of an honest answer. The preventive perimeter improves by 99.4 MW using a
-topological action and a phase shifter together — the PST went to its limit at tap −16 — and is still
-short of secure. The curative perimeter then reports that nothing available helps: it evaluated its
-one candidate, took nothing, and left the margin where it found it. `(nothing available helps)` is a
-result, not a failure; it is the answer when the actions on offer cannot reach the problem.
+A `Plan` has a `PerimeterPlan` for the preventive perimeter and for each curative one: the states it
+secures, the actions it takes, the worst margin before and after, and the leaves it cost. A perimeter that
+takes nothing though its margin is negative has a result, not a failure: none of the actions on offer
+helps.
 
 `PerimeterPlan` additionally carries the buses and transformers **as the perimeter leaves them**,
 which together with `open_branches` is the network its figures describe. That is what lets a caller
-re-derive any quantity the plan does not itself report — a per-CNEC margin, say — instead of
-reconstructing a network that drifts from the one the searcher measured. A redispatch lives *only* in
-the buses, so a consumer that carries the transformers and forgets the buses reproduces a network in
-which no injection ever moved.
+re-derive any quantity the plan does not itself report instead of reconstructing a network that drifts
+from the one the searcher measured. A redispatch lives *only* in the buses, so a consumer that carries
+the transformers and forgets the buses reproduces a network in which no injection ever moved.
+
+`Plan::before` and `Plan::after` have every limit in every state, without any action and with those in
+force there. [`RemedialPlan`](./index.md#running-it) says all of it by the ids of the model.

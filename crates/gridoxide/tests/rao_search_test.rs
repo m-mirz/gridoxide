@@ -8,9 +8,10 @@
 
 use std::path::PathBuf;
 
+use crate::crac_json;
 use gridoxide::opf::ipm::IpmSolver;
-use gridoxide::rao::crac::*;
-use gridoxide::rao::{Network, Resolution, SearchOptions, crac_json, evaluate_with, search};
+use gridoxide::rao::problem::*;
+use gridoxide::rao::{Network, Resolution, SearchOptions, evaluate_with, search};
 
 mod openrao;
 
@@ -20,7 +21,7 @@ fn rao_fixture(name: &str) -> PathBuf {
 
 struct Case {
     net: gridoxide::rao::Case,
-    crac: Crac,
+    crac: Problem,
 }
 
 /// Range actions help here and **topology does not**: opening either available

@@ -11,14 +11,13 @@
 
 use std::path::PathBuf;
 
+use crate::crac_json;
 use gridoxide::opf::ipm::IpmSolver;
 use gridoxide::powerflow::linear::btheta::{dc_branches, dc_power_flow};
 use gridoxide::powerflow::linear::sensitivity::DcSensitivity;
-use gridoxide::rao::crac::*;
 use gridoxide::rao::linear::{LinearOptions, LinearStatus, phase_shift_sensitivity};
-use gridoxide::rao::{
-    Network, NetworkMut, Resolution, SearchOptions, crac_json, evaluate, optimize, run,
-};
+use gridoxide::rao::problem::*;
+use gridoxide::rao::{Network, NetworkMut, Resolution, SearchOptions, evaluate, optimize, run};
 use gridoxide::ucte;
 
 mod openrao;
@@ -117,7 +116,7 @@ fn a_shift_does_not_move_a_radial_branch() {
 
 struct Case {
     net: gridoxide::rao::Case,
-    crac: Crac,
+    crac: Problem,
 }
 
 fn case() -> Case {

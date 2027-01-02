@@ -35,14 +35,13 @@ cimimport = { package = "cimoxide-import", version = "0.10.0", optional = true }
 # subcommands on them. The default is every one that needs no system library,
 # which is what release.yml builds and what `cargo install gridoxide-cli` gives.
 [features]
-default = ["parallel", "cgmes", "ucte", "iidm", "matpower", "opf", "rao", "dynamics", "import"]
+default = ["parallel", "cgmes", "ucte", "iidm", "matpower", "opf", "dynamics", "import"]
 parallel = ["gridoxide/parallel"]
 cgmes = ["gridoxide/cgmes"]
 ucte = ["gridoxide/ucte"]
 iidm = ["gridoxide/iidm"]
 matpower = ["gridoxide/matpower"]
 opf = ["gridoxide/opf"]
-rao = ["opf", "gridoxide/rao"]
 dynamics = ["gridoxide/dynamics"]
 import = ["cgmes", "matpower", "opf", "gridoxide/import", "dep:cimimport"]
 # Link a system library each; see crates/gridoxide/Cargo.toml.

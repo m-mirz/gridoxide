@@ -52,14 +52,14 @@ use crate::powerflow::linear::DcOptions;
 use crate::powerflow::linear::btheta::dc_branches;
 use crate::powerflow::linear::sensitivity::DcSensitivity;
 
-use super::crac::{Crac, ElementaryAction, InstantKind, RangeActionKind, State, UsageRule};
 use super::evaluate::{CnecResult, FlowModel, Network, Resolution, evaluate_model};
 use super::linear::{phase_shift_sensitivity, tap_table};
+use super::problem::{ElementaryAction, InstantKind, Problem, RangeActionKind, State, UsageRule};
 
 /// What fired, and what it left behind.
 #[derive(Clone, Debug, Default)]
 pub struct AutomatonResult {
-    /// Indices into [`Crac::network_actions`] that operated.
+    /// Indices into [`Problem::network_actions`] that operated.
     pub network_actions: Vec<usize>,
     /// `(range action index, set-point, tap)` for each that moved.
     pub range_actions: Vec<(usize, f64, Option<i32>)>,
@@ -137,7 +137,7 @@ fn speed_of(speed: Option<i64>) -> i64 {
 /// go out as the automatons leave them, which is what the curative perimeters
 /// then start from.
 pub fn simulate(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     contingency: usize,
@@ -145,7 +145,7 @@ pub fn simulate(
     transformers: &[Transformer],
     model: FlowModel,
 ) -> Option<AutomatonResult> {
-    let instant = crac
+    let instant = problem
         .instants
         .iter()
         .position(|i| i.kind == InstantKind::Auto)?;
@@ -153,7 +153,7 @@ pub fn simulate(
         instant,
         contingency: Some(contingency),
     };
-    if !crac.flow_cnecs.iter().any(|c| c.state == state) {
+    if !problem.flow_cnecs.iter().any(|c| c.state == state) {
         return None;
     }
 
@@ -163,7 +163,7 @@ pub fn simulate(
         ..Default::default()
     };
     result.initial_margin_mw = margin(
-        crac,
+        problem,
         network,
         resolution,
         &state,
@@ -179,7 +179,7 @@ pub fn simulate(
     // preventive perimeter left it — so this is measured before any automaton
     // fires and never re-measured, exactly as [`search`](super::search) does it.
     let anchors = super::linear::taps_now(
-        crac,
+        problem,
         &Network {
             transformers,
             ..*network
@@ -190,14 +190,14 @@ pub fn simulate(
     // Speeds, ascending — see [`DEFAULT_SPEED`] for where an action that states
     // none belongs, which is not where it looks like it belongs.
     let mut speeds: Vec<i64> = Vec::new();
-    for action in crac
+    for action in problem
         .network_actions
         .iter()
         .filter(|a| covers(&a.usage_rules, &state))
     {
         speeds.push(speed_of(action.speed));
     }
-    for action in crac
+    for action in problem
         .range_actions
         .iter()
         .filter(|a| covers(&a.usage_rules, &state))
@@ -215,7 +215,7 @@ pub fn simulate(
         // turn what its sibling just did is a different — and, on the vendored
         // evidence, wrong — model.
         let snapshot = violated(
-            crac,
+            problem,
             network,
             resolution,
             &state,
@@ -223,7 +223,7 @@ pub fn simulate(
             &result.transformers,
             model,
         );
-        for (index, action) in crac.network_actions.iter().enumerate() {
+        for (index, action) in problem.network_actions.iter().enumerate() {
             if result.network_actions.contains(&index) {
                 continue;
             }
@@ -248,7 +248,7 @@ pub fn simulate(
                 break;
             }
             let violations = violated(
-                crac,
+                problem,
                 network,
                 resolution,
                 &state,
@@ -257,7 +257,7 @@ pub fn simulate(
                 model,
             );
             let mut moved = false;
-            for (index, action) in crac.range_actions.iter().enumerate() {
+            for (index, action) in problem.range_actions.iter().enumerate() {
                 if result.range_actions.iter().any(|(i, _, _)| *i == index) {
                     continue;
                 }
@@ -284,12 +284,12 @@ pub fn simulate(
                     branch,
                     network.lines.len(),
                 );
-                // Restricted to what the CRAC actually permits, *before* the
+                // Restricted to what the problem actually permits, *before* the
                 // shift is sized. An automaton is not exempt from its own
                 // range: the reference clamps the computed set-point to
                 // `[minAdmissible, maxAdmissible]` and so must this, or a
                 // shifter allowed five taps of travel runs to the end of the
-                // tap changer instead — 16 where the CRAC said 10, and every
+                // tap changer instead — 16 where the problem said 10, and every
                 // margin downstream too good to be true.
                 let previous = anchors
                     .iter()
@@ -310,7 +310,7 @@ pub fn simulate(
                     continue;
                 }
                 let Some((tap, angle)) = shift_until_secure(
-                    crac, network, resolution, &state, &result, branch, &table, &watched, model,
+                    problem, network, resolution, &state, &result, branch, &table, &watched, model,
                 ) else {
                     continue;
                 };
@@ -328,7 +328,7 @@ pub fn simulate(
     }
 
     result.final_margin_mw = margin(
-        crac,
+        problem,
         network,
         resolution,
         &state,
@@ -421,7 +421,7 @@ fn watched_cnecs(rules: &[UsageRule], state: &State, violations: &[Violated]) ->
 }
 
 fn apply_network_action(
-    action: &super::crac::NetworkAction,
+    action: &super::problem::NetworkAction,
     resolution: &Resolution,
     result: &mut AutomatonResult,
 ) -> bool {
@@ -498,7 +498,7 @@ fn apply_network_action(
 /// constants.
 #[allow(clippy::too_many_arguments)]
 fn shift_until_secure(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     state: &State,
@@ -542,7 +542,7 @@ fn shift_until_secure(
             switches: network.switches,
             base_mva: network.base_mva,
         };
-        let assessment = measure(crac, &view, resolution, &result.open_branches, model);
+        let assessment = measure(problem, &view, resolution, &result.open_branches, model);
         let perimeter = assessment.perimeters.iter().find(|p| p.state == *state)?;
 
         // The worst violated CNEC this automaton watches, ranked in the unit
@@ -552,7 +552,7 @@ fn shift_until_secure(
         let Some(worst) = perimeter
             .cnecs
             .iter()
-            .filter(|c| watched.iter().any(|v| *v == crac.flow_cnecs[c.cnec].id))
+            .filter(|c| watched.iter().any(|v| *v == problem.flow_cnecs[c.cnec].id))
             .filter(|c| !hopeless.contains(&c.cnec))
             .filter(|c| c.is_violated())
             .min_by(|a, b| overload(a, model).total_cmp(&overload(b, model)))
@@ -579,7 +579,7 @@ fn shift_until_secure(
         let Some(column) = phase_shift_sensitivity(&sensitivity, &branches, branch) else {
             break;
         };
-        // MW per degree of the CRAC's angle — the same sign convention the
+        // MW per degree of the problem's angle — the same sign convention the
         // linear optimizer uses, and for the same reason.
         let sigma = -column.get(worst.branch).copied().unwrap_or(0.0)
             * network.base_mva
@@ -620,7 +620,7 @@ fn shift_until_secure(
     }
     // The estimate got it into the neighbourhood; this settles which tap.
     Some(smallest_securing(
-        crac,
+        problem,
         network,
         resolution,
         state,
@@ -664,7 +664,7 @@ fn shift_until_secure(
 /// answer to "this scheme cannot save the circuit".
 #[allow(clippy::too_many_arguments)]
 fn smallest_securing(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     state: &State,
@@ -722,14 +722,14 @@ fn smallest_securing(
             switches: network.switches,
             base_mva: network.base_mva,
         };
-        let secure = measure(crac, &view, resolution, &result.open_branches, model)
+        let secure = measure(problem, &view, resolution, &result.open_branches, model)
             .perimeters
             .iter()
             .find(|p| p.state == *state)
             .is_some_and(|p| {
                 p.cnecs
                     .iter()
-                    .filter(|c| watched.iter().any(|v| *v == crac.flow_cnecs[c.cnec].id))
+                    .filter(|c| watched.iter().any(|v| *v == problem.flow_cnecs[c.cnec].id))
                     // The same exclusions the shift itself made. A CNEC this
                     // shifter has no influence over cannot decide how far it
                     // travels, or one overload nothing can fix would drive the
@@ -780,7 +780,7 @@ fn round_away(tap_to_angle: &[(i32, f64)], from: f64, target: f64) -> Option<(i3
 /// Put one transformer on a tap, preferring the network's own step.
 ///
 /// See the note in [`linear::apply`](super::linear): a tap changer is
-/// equipment, a CRAC's table describes it, and the equipment wins when they
+/// equipment, a problem's table describes it, and the equipment wins when they
 /// disagree.
 fn apply_tap(
     network: &Network<'_>,
@@ -806,19 +806,19 @@ fn apply_tap(
 /// Evaluate with the flow model the run is using, as
 /// [`search`](super::search) does.
 fn measure(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     open: &[usize],
     model: FlowModel,
 ) -> super::evaluate::SecurityResult {
     let ac = super::evaluate::ac_options(network);
-    evaluate_model(crac, network, resolution, open, model, &ac)
+    evaluate_model(problem, network, resolution, open, model, &ac)
 }
 
 /// The tap the transformer is actually at, read from its live angle.
 ///
-/// Converted out of gridoxide's convention into the CRAC's, which is the one
+/// Converted out of gridoxide's convention into the problem's, which is the one
 /// the tap table is written in — the same negation the linear optimizer applies
 /// and for the same reason.
 fn current_tap(
@@ -840,7 +840,7 @@ fn current_tap(
 
 /// Ids of the CNECs currently over their threshold in this state.
 fn violated(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     state: &State,
@@ -863,7 +863,7 @@ fn violated(
         base_mva: network.base_mva,
     };
     // The countries each violated branch touches, so a rule scoped to one can
-    // be honoured rather than ignored. Derived from the network, because a CRAC
+    // be honoured rather than ignored. Derived from the network, because a problem
     // does not say where its elements are — the same source
     // `usage::branch_countries` reads for the search.
     let branches = crate::powerflow::linear::btheta::dc_branches(
@@ -871,14 +871,14 @@ fn violated(
         view.transformers,
         crate::powerflow::linear::DcOptions::default(),
     );
-    let countries = super::usage::branch_countries(crac, &view, resolution, &branches);
-    measure(crac, &view, resolution, open, model)
+    let countries = super::usage::branch_countries(problem, &view, resolution, &branches);
+    measure(problem, &view, resolution, open, model)
         .perimeters
         .iter()
         .filter(|p| p.state == *state)
         .flat_map(|p| p.violations())
         .map(|c| Violated {
-            cnec: crac.flow_cnecs[c.cnec].id.clone(),
+            cnec: problem.flow_cnecs[c.cnec].id.clone(),
             countries: countries.get(&c.branch).cloned().unwrap_or_default(),
         })
         .collect()
@@ -899,7 +899,7 @@ struct Violated {
 }
 
 fn margin(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     state: &State,
@@ -921,7 +921,7 @@ fn margin(
         switches: network.switches,
         base_mva: network.base_mva,
     };
-    measure(crac, &view, resolution, open, model)
+    measure(problem, &view, resolution, open, model)
         .perimeters
         .iter()
         .find(|p| p.state == *state)
@@ -932,7 +932,7 @@ fn margin(
 #[cfg(test)]
 mod country_tests {
     use super::*;
-    use crate::rao::crac::UsageRule;
+    use crate::rao::problem::UsageRule;
 
     fn violated(cnec: &str, countries: &[&str]) -> Violated {
         Violated {
@@ -963,7 +963,7 @@ mod country_tests {
     /// condition — and the reference runs both paths through a single
     /// `RaoUtil.canRemedialActionBeUsed`.
     ///
-    /// No vendored CRAC has a country-scoped rule on an automaton, so the gate
+    /// No vendored problem has a country-scoped rule on an automaton, so the gate
     /// cannot see this. It is asserted here instead rather than left to be
     /// discovered by whoever first writes one.
     #[test]

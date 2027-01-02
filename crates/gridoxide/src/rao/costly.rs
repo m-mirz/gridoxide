@@ -36,9 +36,9 @@
 //! honest, positive costs; the sign flip belongs to the caller, and is written
 //! once in each of the two places that compute an objective.
 
-use super::crac::{Crac, InstantKind, State};
 use super::evaluate::SecurityResult;
 use super::linear::ObjectiveUnit;
+use super::problem::{InstantKind, Problem, State};
 
 /// `costly-min-margin-parameters`, the reference's own block.
 ///
@@ -108,7 +108,7 @@ impl Costly {
     /// definitions of one cost would be worse than one imperfectly pinned.
     pub fn violation(
         &self,
-        crac: &Crac,
+        problem: &Problem,
         result: &SecurityResult,
         perimeter: &[State],
         unit: ObjectiveUnit,
@@ -127,7 +127,7 @@ impl Costly {
             let total: f64 = p
                 .cnecs
                 .iter()
-                .filter(|c| crac.flow_cnecs[c.cnec].optimized)
+                .filter(|c| problem.flow_cnecs[c.cnec].optimized)
                 .map(|c| {
                     let margin = match unit {
                         ObjectiveUnit::Megawatt => c.margin_mw,
@@ -136,7 +136,7 @@ impl Costly {
                     (self.options.violation_threshold - margin).max(0.0)
                 })
                 .sum();
-            match crac.instants[p.state.instant].kind {
+            match problem.instants[p.state.instant].kind {
                 InstantKind::Preventive | InstantKind::Outage => {
                     preventive = Some(preventive.unwrap_or(0.0) + total);
                 }
@@ -156,7 +156,7 @@ impl Costly {
     /// What the actions in force cost: activation once, plus movement by the
     /// distance travelled.
     ///
-    /// `activated` indexes [`Crac::network_actions`]. `moved` is
+    /// `activated` indexes [`Problem::network_actions`]. `moved` is
     /// `(range action, distance)` — **in the unit that action's variation cost
     /// is stated in**, which for a phase shifter is *taps*, not degrees. The
     /// reference's 3.4.2.1 pins that: an activation cost of 5 and a variation
@@ -164,21 +164,26 @@ impl Costly {
     ///
     /// A distance of zero still pays the activation: an action chosen and then
     /// left where it stood is a decision someone has to carry out. An action the
-    /// CRAC prices at nothing is **free**, not unknown — the field is optional
+    /// problem prices at nothing is **free**, not unknown — the field is optional
     /// in the format, and the reference reads its absence as zero rather than
     /// refusing to price the plan.
-    pub fn activation(&self, crac: &Crac, activated: &[usize], moved: &[(usize, f64)]) -> f64 {
+    pub fn activation(
+        &self,
+        problem: &Problem,
+        activated: &[usize],
+        moved: &[(usize, f64)],
+    ) -> f64 {
         let network: f64 = activated
             .iter()
-            .filter_map(|&i| crac.network_actions.get(i))
+            .filter_map(|&i| problem.network_actions.get(i))
             .filter_map(|a| a.activation_cost)
             .sum();
         let range: f64 = moved
             .iter()
-            .filter_map(|&(i, distance)| Some((crac.range_actions.get(i)?, distance)))
+            .filter_map(|&(i, distance)| Some((problem.range_actions.get(i)?, distance)))
             .map(|(a, distance)| {
                 // Direction is the sign of the movement; the two prices are
-                // separate because a CRAC may state them so.
+                // separate because a problem may state them so.
                 let variation = a.variation_cost.map_or(0.0, |c| {
                     if distance >= 0.0 {
                         c.up * distance
@@ -195,13 +200,14 @@ impl Costly {
     /// The whole cost. Positive; the caller negates it.
     pub fn cost(
         &self,
-        crac: &Crac,
+        problem: &Problem,
         result: &SecurityResult,
         perimeter: &[State],
         unit: ObjectiveUnit,
         activated: &[usize],
         moved: &[(usize, f64)],
     ) -> f64 {
-        self.violation(crac, result, perimeter, unit) + self.activation(crac, activated, moved)
+        self.violation(problem, result, perimeter, unit)
+            + self.activation(problem, activated, moved)
     }
 }

@@ -24,7 +24,6 @@ module follows.
 
 | Term | What it is |
 |---|---|
-| **CRAC** | Contingencies, Remedial Actions and Additional Constraints — the document defining the problem. Everything below comes out of it. |
 | **Contingency** | The simultaneous loss of one or more elements. More than one element makes it N-k. |
 | **Instant** | A moment in the chronology after a contingency: `preventive`, `outage`, `auto`, `curative`. |
 | **State** | A (contingency, instant) pair. The preventive state has no contingency. |
@@ -63,8 +62,8 @@ and the objective is to make the worst one as large as possible:
 \max_{x,\,a}\ \ \min_{s}\ \min_{c \in s}\ m_s(c)
 \\]
 
-subject to the range actions' own bounds, the power flow, and whatever usage rules the CRAC places on
-each action.
+subject to the range actions' own bounds, the power flow, and the rules on when each action may be
+used.
 
 Three properties of that statement drive everything in this module:
 
@@ -75,7 +74,7 @@ while being optimal.
 
 **Negative margins are the normal case.** A margin is negative exactly when a limit is exceeded, so
 the objective is meaningful on an insecure network and the sign of the answer is the security
-verdict. `gridox security` exits 1 when any margin is negative, so it can gate a pipeline.
+verdict.
 
 **\\(x\\) is discrete and \\(a\\) is continuous.** There is no gradient between an open switch and a
 closed one, so the two halves need different machinery: a search tree over \\(x\\), and a linear
@@ -103,7 +102,7 @@ rather than a re-solve. On `case9241pegase` that is 0.40 ms against 13.4 ms.
 
 A search tree evaluates thousands of candidates, so that ratio is the difference between a tool that
 runs in a control room and one that does not. An AC gate is available
-(`FlowModel::Ac`, `gridox rao --validate-ac`) for scoring and for the final verdict, at the cost of
+(`FlowModel::Ac`) for scoring and for the final verdict, at the cost of
 a Newton-Raphson solve per outer iteration.
 
 ## The worked example used throughout
@@ -142,47 +141,42 @@ within 0.02%.
 
 ## Running it
 
-Assess first, optimize second. The two are separate commands because the first answers a question
-worth asking on its own:
+`remedial_actions` takes a model and a `RemedialProblem`, which names everything by the model's ids:
 
-```bash
-# Where does it hurt?
-gridox security testdata/benchmark-grids/powsybl-open-rao/files/cases/flowbased_computation/3nodes_pst.uct \
-    --crac docs/examples/pst-worked-example.crac.json
+- the **contingencies**, as the [security analysis](../cgmes/security_analysis.md) has them;
+- the branches **monitored**, each with when it is checked, its limit (what the model says, or a value
+  of its own), a share of that limit to keep free, and whether actions are to bring it within its limit
+  or only must not overload it;
+- the **actions**, each with when it may be taken, what it changes and what it costs: switches, lines
+  and transformers, tap changers and the active power of generators and loads;
+- how many actions may be taken, in all and of each operator.
 
-# What should we do about it?
-gridox rao testdata/benchmark-grids/powsybl-open-rao/files/cases/flowbased_computation/3nodes_pst.uct \
-    --crac docs/examples/pst-worked-example.crac.json --depth 2
+The worked example has one branch and one action:
 
-# ... under the reference's own settings, rather than gridoxide's defaults.
-gridox rao testdata/ucte/3nodes_pst.uct \
-    --crac docs/examples/pst-worked-example.crac.json \
-    --parameters RaoParameters.json
+```rust,ignore
+{{#include ../../examples/remedial_actions.rs:problem}}
 ```
 
-`--parameters` reads OpenRAO's own `RaoParameters` document: the objective (including `MIN_COST`),
-the flow model, MNEC handling, the second-preventive execution condition, the curative stop
-criterion and the search thresholds. Without it a run is max-min-margin on DC with no MNECs and no
-second pass, which is a fraction of what the optimizer does. Settings the file states and gridoxide does not read are
-ignored rather than refused. Among them:
+What an action leaves open, its equipment decides: a switch goes to its other position, a tap changer to
+any of its positions, and a generator anywhere between the limits of its active power.
 
-- `pst-model`: taps are optimized as continuous and then rounded;
-- `linear-optimization-solver`: the solver follows from the objective;
-- `distributedSlack` and `balanceType`: the slack is always shared in proportion to generation;
-- `ra-range-shrinking`, `available-cpus`, `sensitivity-failure-overcost` and
-  `do-not-optimize-curative-cnecs-for-tsos-without-cras`: there is no counterpart.
+After a contingency, a branch with the model's own limits is checked twice. Right after it, before anyone
+has acted, it may carry the highest temporary limit that it may carry for `action_time`, 15 minutes
+unless said otherwise. Once the actions have worked, it has to be within its permanent limit.
 
-Both take any [format](../getting_started/model.md#what-it-reads) a model is read from. For CGMES that is
-the directory holding the profiles, or any one of them:
+The result says what to do now and after each contingency, and how each monitored branch fares without and
+with that. `Taken::apply` makes the changes in a model, for any other analysis of it:
 
-```bash
-gridox security path/to/SmallGrid-Merged --crac smallgrid.crac.json
+```rust,ignore
+{{#include ../../examples/remedial_actions.rs:read}}
 ```
 
-A CRAC names a CGMES element by the mRID of its `ConductingEquipment`, which is what powsybl gives an
-IIDM element converted from CGMES. Both need `--features rao` plus the importer. The CRAC may be OpenRAO JSON — the
-format has 24 versions across the reference checkout's 428 files and the reader spans them — or
-gridoxide's own `<network>.rao.json` companion.
+What the method cannot take is left out and named in `notes`: a contingency of anything but lines,
+transformers and switches, an action that has a range beside something else to change, a range on a tap
+changer that does not change the angle, and two actions on the power of different equipment at one bus.
+
+Under it, `rao::run` takes the method's own `Problem`, in the terms above. It can say more, and has to for
+the scenarios below: several curative instants, automatic actions, limits on one direction of a flow.
 
 ## What is validated
 
@@ -220,11 +214,11 @@ let a scenario disagree without one.
 - **Loop flows and relative margins.**
 - **HVDC and counter-trade range actions**, recognised and skipped. gridoxide models a DC network
   but nothing connects it to a range action yet; a counter trade has no network sensitivity at all,
-  which is why the reference leaves it out of its own LP too. Neither appears in any CRAC the
-  vendored corpus loads, so building either would be building blind.
+  which is why the reference leaves it out of its own LP too. Neither appears in any scenario of the
+  vendored corpus, so building either would be building blind.
 - **Angle and voltage CNECs**, counted rather than modelled — the same boundary the reference draws,
   which checks them in a separate monitoring pass after the fact. gridoxide has copied the exclusion
-  from the LP and **not** that monitoring pass, so a CRAC leaning on them is not fully answered. One
+  from the LP and **not** that monitoring pass, so a problem leaning on them is not fully answered. One
   consequence is worth stating because nothing else does: a usage rule conditioned on an angle or
   voltage constraint names a CNEC that is never evaluated, so it can never fire. That is
   conservative — the action is not offered rather than offered freely — but it is a silence, not a

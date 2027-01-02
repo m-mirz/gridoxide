@@ -8,11 +8,12 @@
 
 use std::path::PathBuf;
 
+use crate::crac_json;
 use gridoxide::opf::ipm::IpmSolver;
-use gridoxide::rao::crac::*;
 use gridoxide::rao::evaluate::AcOptions;
+use gridoxide::rao::problem::*;
 use gridoxide::rao::validate::{ValidationOptions, Verdict, validate};
-use gridoxide::rao::{Network, Resolution, SearchOptions, crac_json, run};
+use gridoxide::rao::{Network, Resolution, SearchOptions, run};
 
 mod openrao;
 
@@ -22,7 +23,7 @@ fn rao_fixture(name: &str) -> PathBuf {
 
 struct Case {
     net: gridoxide::rao::Case,
-    crac: Crac,
+    crac: Problem,
 }
 
 fn case(crac_name: &str) -> Case {
