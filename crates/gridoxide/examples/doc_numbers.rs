@@ -1,10 +1,8 @@
 //! Prints the DC quantities the book's remedial-action pages derive by hand.
 //!
-//! `gridox security` and `gridox rao` already print flows and margins.
-//! What they do not print is the *intermediate* arithmetic those pages check —
-//! each branch's per-unit susceptance and the phase-shift distribution factors
-//! a shifter produces — so this exists to keep those numbers reproducible
-//! rather than asserted.
+//! `docs/examples/remedial_actions.rs` checks their flows and margins. This
+//! prints the *intermediate* arithmetic: each branch's per-unit susceptance and
+//! the phase-shift distribution factors a shifter produces.
 //!
 //! ```bash
 //! cargo run --release --features ucte,rao --example doc_numbers \

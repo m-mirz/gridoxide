@@ -21,6 +21,15 @@ const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 #[path = "pglib/mod.rs"]
 mod pglib;
 
+/// OpenRAO's files, which say what its scenarios expect of an optimization, read into gridoxide's
+/// [`Problem`](gridoxide::rao::Problem) and options.
+#[cfg(feature = "rao")]
+#[path = "openrao/crac_json.rs"]
+mod crac_json;
+#[cfg(all(feature = "rao", feature = "ucte"))]
+#[path = "openrao/parameters.rs"]
+mod openrao_parameters;
+
 #[path = "ac_contingency_test.rs"]
 mod ac_contingency_test;
 #[path = "ac_sensitivity_test.rs"]
@@ -167,6 +176,9 @@ mod model_short_circuit_test;
 mod model_test;
 #[path = "multi_island_test.rs"]
 mod multi_island_test;
+#[cfg(feature = "rao")]
+#[path = "openrao_reader_test.rs"]
+mod openrao_reader_test;
 #[cfg(feature = "opf")]
 #[path = "opf_ac_test.rs"]
 mod opf_ac_test;
@@ -240,9 +252,6 @@ mod rao_castor_test;
 #[cfg(all(feature = "rao", feature = "cgmes"))]
 #[path = "rao_cgmes_test.rs"]
 mod rao_cgmes_test;
-#[cfg(feature = "rao")]
-#[path = "rao_crac_test.rs"]
-mod rao_crac_test;
 #[cfg(all(feature = "rao", feature = "ucte"))]
 #[path = "rao_cucumber_test.rs"]
 mod rao_cucumber_test;
@@ -252,6 +261,9 @@ mod rao_evaluate_test;
 #[cfg(all(feature = "rao", feature = "ucte"))]
 #[path = "rao_linear_test.rs"]
 mod rao_linear_test;
+#[cfg(feature = "rao")]
+#[path = "rao_remedial_test.rs"]
+mod rao_remedial_test;
 #[cfg(all(feature = "rao", feature = "ucte"))]
 #[path = "rao_search_test.rs"]
 mod rao_search_test;

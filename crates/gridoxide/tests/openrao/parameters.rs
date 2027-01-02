@@ -4,17 +4,6 @@
 //! the vendored Cucumber corpus names one. This maps the knobs that change an
 //! answer onto [`SearchOptions`].
 //!
-//! # Why this is in the library
-//!
-//! It was in the gate's own harness, and only there, which meant the optimizer
-//! could be *told* to minimize cost, hold MNECs, run a second preventive pass or
-//! measure in amperes — and `gridox rao` could ask for none of it. The gate
-//! validated behaviour the binary had no way to reach.
-//!
-//! It stays validated: the harness calls this module rather than its own copy,
-//! so the same 1862 assertions that check the optimizer check this reading of
-//! its settings.
-//!
 //! # What it does not read, and why that is not an oversight
 //!
 //! A parameter this does not understand is ignored **silently on purpose**: the
@@ -44,10 +33,10 @@
 
 use serde_json::Value;
 
-use super::costly::{Costly, CostlyOptions};
-use super::evaluate::FlowModel;
-use super::linear::{ObjectiveKind, ObjectiveUnit};
-use super::search::{SearchOptions, SecondPreventiveCondition};
+use gridoxide::rao::costly::{Costly, CostlyOptions};
+use gridoxide::rao::evaluate::FlowModel;
+use gridoxide::rao::linear::{ObjectiveKind, ObjectiveUnit};
+use gridoxide::rao::search::{SearchOptions, SecondPreventiveCondition};
 
 /// Read a `RaoParameters` document from JSON text.
 ///

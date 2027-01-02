@@ -29,8 +29,8 @@
 //! # One definition of the margin
 //!
 //! The limits this optimizes against come from
-//! [`evaluate`](super::evaluate::evaluate), not from re-reading the CRAC's
-//! thresholds here. That is not tidiness. A CRAC states thresholds in MW, in
+//! [`evaluate`](super::evaluate::evaluate), not from re-reading the problem's
+//! thresholds here. That is not tidiness. A problem states thresholds in MW, in
 //! amperes, or as a fraction of a rated current, and each needs a different
 //! conversion; doing that conversion twice invites the optimizer to maximize a
 //! quantity nobody measures. It did, briefly — the LP read an ampere threshold
@@ -79,10 +79,10 @@ use crate::powerflow::linear::DcOptions;
 use crate::powerflow::linear::btheta::{DcBranch, dc_branches, dc_power_flow};
 use crate::powerflow::linear::sensitivity::DcSensitivity;
 
-use super::crac::{Crac, RangeActionKind, State};
 use super::evaluate::{FlowModel, Network, Resolution};
 use super::limits::Budget;
 use super::mnec::{Mnec, NO_CNEC_MARGIN};
+use super::problem::{Problem, RangeActionKind, State};
 use super::usage::Constrained;
 
 /// The unit the objective — the minimum margin being maximized — is measured
@@ -239,7 +239,7 @@ pub struct LinearOptions {
     /// everywhere else, which is one network, one open set, and one evaluation.
     pub held: Option<super::evaluate::Held>,
     /// Range actions an upstream stage has already decided, which this perimeter
-    /// must leave alone. Indices into [`Crac::range_actions`].
+    /// must leave alone. Indices into [`Problem::range_actions`].
     ///
     /// The one caller is the curative stage after a kept second preventive pass:
     /// that pass decided these on the whole plan's objective, and searching them
@@ -249,7 +249,7 @@ pub struct LinearOptions {
     /// offered again.
     pub decided: Vec<usize>,
     /// The network actions in force at this leaf, indexing
-    /// [`Crac::network_actions`].
+    /// [`Problem::network_actions`].
     ///
     /// Only a cost objective reads it, and only because a cost depends on what
     /// was *done* where a margin depends only on what the network *is*. It is
@@ -279,7 +279,7 @@ pub struct LinearOptions {
     /// that information exists: by the time the LP runs, the live tap has moved
     /// — a leaf may have applied a set-point action, and the outer iteration
     /// moves it again every round. Anchoring the box on the live tap would let
-    /// it walk, one box-width per iteration, out of the range the CRAC wrote.
+    /// it walk, one box-width per iteration, out of the range the problem wrote.
     ///
     /// Empty means "the network as imported", which is what a preventive
     /// perimeter starts from and therefore the right answer for a caller
@@ -314,7 +314,7 @@ impl Default for LinearOptions {
 /// What one range action was moved to.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Setpoint {
-    /// Index into [`Crac::range_actions`].
+    /// Index into [`Problem::range_actions`].
     pub action: usize,
     /// Degrees for a phase shifter, MW for a redispatch.
     pub value: f64,
@@ -386,7 +386,7 @@ impl LinearResult {
 /// [`LinearOptions`], where every DC caller would have had to state a value
 /// nothing reads.
 fn evaluate_in(
-    crac: &Crac,
+    problem: &Problem,
     view: &Network<'_>,
     resolution: &Resolution,
     model: FlowModel,
@@ -394,7 +394,7 @@ fn evaluate_in(
 ) -> super::evaluate::SecurityResult {
     let ac = super::evaluate::ac_options(view);
     super::evaluate::evaluate_split(
-        crac,
+        problem,
         view,
         resolution,
         view.initially_open,
@@ -404,22 +404,22 @@ fn evaluate_in(
     )
 }
 
-/// A phase shifter's tap-to-angle table, in the **CRAC's** sign convention.
+/// A phase shifter's tap-to-angle table, in the **problem's** sign convention.
 ///
-/// Prefers the **network's** table, falling back to the one the CRAC declares.
+/// Prefers the **network's** table, falling back to the one the problem declares.
 ///
 /// Angles are negated on the way: gridoxide's transformer angle is the negation
-/// of IIDM's, which is what a CRAC is written in.
+/// of IIDM's, which is what a problem is written in.
 ///
-/// The order matters and is the opposite of the obvious one. A CRAC's table is a
+/// The order matters and is the opposite of the obvious one. A problem's table is a
 /// *description* of a tap changer; the tap changer is equipment. When they
 /// disagree the equipment wins, because the equipment is what the flows will
 /// actually see — and they do disagree on the vendored material, where one
-/// CRAC makes tap 16 6.23 degrees against the network's 9.06 because it was
-/// written for an earlier revision. Optimizing against the CRAC's number and
+/// problem makes tap 16 6.23 degrees against the network's 9.06 because it was
+/// written for an earlier revision. Optimizing against the problem's number and
 /// applying the network's leaves the two halves modelling different machines.
 ///
-/// The fallback still matters: a CRAC's PST range action frequently omits the
+/// The fallback still matters: a problem's PST range action frequently omits the
 /// table altogether, and without it such an action has no positions to choose
 /// between and is skipped without a word.
 ///
@@ -435,7 +435,7 @@ pub fn tap_table(
         .and_then(|i| tap_changers.get(i)?.as_ref())
     {
         let table: Vec<(i32, f64)> = (changer.low..=changer.high())
-            .filter_map(|tap| changer.angle_deg(tap).map(|a| (tap, CRAC_ANGLE_SIGN * a)))
+            .filter_map(|tap| changer.angle_deg(tap).map(|a| (tap, ANGLE_SIGN * a)))
             .collect();
         if !table.is_empty() {
             return table;
@@ -475,7 +475,7 @@ pub fn phase_shift_sensitivity(
 
 /// Everything the optimizer needs to know about one range action it can move.
 struct Control {
-    /// Index into [`Crac::range_actions`].
+    /// Index into [`Problem::range_actions`].
     action: usize,
     /// Whether this column is one the perimeter *reports*.
     ///
@@ -509,14 +509,14 @@ struct Control {
     /// What moving this control one unit of its **set-point** costs, up and
     /// down.
     ///
-    /// Not the CRAC's number as written: a shifter's variation cost is stated
+    /// Not the problem's number as written: a shifter's variation cost is stated
     /// per *tap* and the LP's movement columns are in degrees, so the price is
     /// divided by the degrees a tap is worth. That ratio is a linearization —
     /// a tap table is not exactly uniform — and it does not have to be exact,
     /// because the iterate-and-relinearize loop scores every proposal with
     /// [`objective`], which prices the real taps.
     ///
-    /// `(0.0, 0.0)` where the CRAC states no variation cost, which is every
+    /// `(0.0, 0.0)` where the problem states no variation cost, which is every
     /// action outside the costly corpus.
     variation: (f64, f64),
     /// A `relativeToPreviousInstant` window this column states as a **row**
@@ -535,7 +535,7 @@ struct Control {
     /// a step, not a slope. It becomes a binary and a big-M row in
     /// [`build_program`], and only when a MIP backend is in hand.
     ///
-    /// `None` where the CRAC prices no activation — and the field is optional in
+    /// `None` where the problem prices no activation — and the field is optional in
     /// the format, so absent means **free**, not unknown.
     activation: Option<f64>,
     lower: f64,
@@ -563,10 +563,10 @@ struct InjectionControl {
     key_sum: f64,
 }
 
-/// Sign conversion between a CRAC's phase-shifter angles and
+/// Sign conversion between a problem's phase-shifter angles and
 /// [`Transformer::tap`]'s.
 ///
-/// A CRAC states tap angles in **IIDM's** convention, and gridoxide's complex
+/// A problem states tap angles in **IIDM's** convention, and gridoxide's complex
 /// tap is the MATPOWER one, whose argument is its negation. Both importers
 /// already encode that — `iidm` negates `alpha` when building the tap, and
 /// `ucte` reverses the transformer for the same reason — so the two are
@@ -578,7 +578,7 @@ struct InjectionControl {
 /// comes out mirrored. On a symmetric phase shifter that means a plan saying
 /// "tap +16" for the position an operator knows as −16 — which is worse than a
 /// wrong margin, because the margin would have been questioned.
-const CRAC_ANGLE_SIGN: f64 = -1.0;
+const ANGLE_SIGN: f64 = -1.0;
 
 struct PstControl {
     branch: usize,
@@ -642,7 +642,7 @@ impl PstControl {
 /// evaluates the next candidate against the network this left behind, and
 /// returning set-points without applying them invites the two to drift apart.
 pub fn optimize(
-    crac: &Crac,
+    problem: &Problem,
     network: &mut NetworkMut<'_>,
     resolution: &Resolution,
     perimeter: &[State],
@@ -653,30 +653,31 @@ pub fn optimize(
     // network wherever its answer says — and the whole point of the retry below
     // is to start each subset from the same place.
     let before = (network.buses.clone(), network.transformers.clone());
-    let unconstrained =
-        optimize_within(crac, network, resolution, perimeter, solver, options, None);
+    let unconstrained = optimize_within(
+        problem, network, resolution, perimeter, solver, options, None,
+    );
     let moved = moved_actions(&unconstrained);
-    if options.limits.is_unlimited() || options.limits.admits(crac, &moved) {
+    if options.limits.is_unlimited() || options.limits.admits(problem, &moved) {
         return unconstrained;
     }
-    // The answer spends more of the plan's allowance than the CRAC permits, so
+    // The answer spends more of the plan's allowance than the problem permits, so
     // the question becomes *which* range actions to spend it on. That is a
     // cardinality constraint, which the reference expresses with a binary per
     // range action and a MIP; here the candidate sets are small enough —
-    // **four** range actions in the largest vendored CRAC, two in every one
+    // **four** range actions in the largest vendored problem, two in every one
     // that declares a limit — that enumerating the admissible subsets answers
     // the same question exactly, on the LP solver already in hand.
     //
     // Reached only when the free answer is inadmissible, so the ordinary case
-    // pays one comparison. A CRAC large enough for this to matter would need
+    // pays one comparison. A problem large enough for this to matter would need
     // the MIP, and `TapModel::Discrete` is where that belongs.
-    let usable = usable_range_actions(crac, perimeter, options);
+    let usable = usable_range_actions(problem, perimeter, options);
     let mut best: Option<(LinearResult, Vec<crate::network::Bus>, Vec<Transformer>)> = None;
-    for subset in admissible_subsets(crac, &usable, &options.limits) {
+    for subset in admissible_subsets(problem, &usable, &options.limits) {
         network.buses.clone_from(&before.0);
         network.transformers.clone_from(&before.1);
         let result = optimize_within(
-            crac,
+            problem,
             network,
             resolution,
             perimeter,
@@ -702,7 +703,7 @@ pub fn optimize(
 }
 
 /// Which range actions a result actually moved, by index into
-/// [`Crac::range_actions`].
+/// [`Problem::range_actions`].
 fn moved_actions(result: &LinearResult) -> Vec<usize> {
     result
         .setpoints
@@ -725,8 +726,8 @@ fn moved_actions(result: &LinearResult) -> Vec<usize> {
 /// Ordered smallest first so that among equally good answers the one that moves
 /// least wins, which is the same tie-break the movement penalty applies inside
 /// a single solve.
-fn admissible_subsets(crac: &Crac, usable: &[usize], budget: &Budget) -> Vec<Vec<usize>> {
-    // Enumeration is exponential and only ever runs on a handful. A CRAC with
+fn admissible_subsets(problem: &Problem, usable: &[usize], budget: &Budget) -> Vec<Vec<usize>> {
+    // Enumeration is exponential and only ever runs on a handful. A problem with
     // more range actions than this in one perimeter *and* a usage limit needs
     // the reference's MIP; doing nothing is the conservative answer until
     // `TapModel::Discrete` can give a better one.
@@ -743,7 +744,7 @@ fn admissible_subsets(crac: &Crac, usable: &[usize], budget: &Budget) -> Vec<Vec
                 .map(|(_, &i)| i)
                 .collect::<Vec<usize>>()
         })
-        .filter(|subset| budget.admits(crac, subset))
+        .filter(|subset| budget.admits(problem, subset))
         .collect();
     let mut out: Vec<Vec<usize>> = admissible
         .iter()
@@ -754,7 +755,7 @@ fn admissible_subsets(crac: &Crac, usable: &[usize], budget: &Budget) -> Vec<Vec
                 }
                 let mut bigger = (*subset).clone();
                 bigger.push(*extra);
-                budget.admits(crac, &bigger)
+                budget.admits(problem, &bigger)
             })
         })
         .cloned()
@@ -764,13 +765,18 @@ fn admissible_subsets(crac: &Crac, usable: &[usize], budget: &Budget) -> Vec<Vec
 }
 
 /// The range actions this perimeter could move, before any budget is applied.
-fn usable_range_actions(crac: &Crac, perimeter: &[State], options: &LinearOptions) -> Vec<usize> {
-    crac.range_actions
+fn usable_range_actions(
+    problem: &Problem,
+    perimeter: &[State],
+    options: &LinearOptions,
+) -> Vec<usize> {
+    problem
+        .range_actions
         .iter()
         .enumerate()
         .filter(|(_, a)| {
             let at = options.available_at.as_deref().unwrap_or(perimeter);
-            options.available.allows(&a.usage_rules, at, crac)
+            options.available.allows(&a.usage_rules, at, problem)
         })
         .map(|(i, _)| i)
         .collect()
@@ -779,7 +785,7 @@ fn usable_range_actions(crac: &Crac, perimeter: &[State], options: &LinearOption
 /// The optimization proper, optionally restricted to a subset of the range
 /// actions.
 fn optimize_within(
-    crac: &Crac,
+    problem: &Problem,
     network: &mut NetworkMut<'_>,
     resolution: &Resolution,
     perimeter: &[State],
@@ -795,9 +801,9 @@ fn optimize_within(
     // constrains the minimum margin, a monitored one gets a penalized violation
     // column. A CNEC that is both appears in both lists and gets both, which is
     // what the reference's two fillers between them produce.
-    let cnec_indices = perimeter_cnecs(crac, resolution, perimeter, |c| c.optimized);
+    let cnec_indices = perimeter_cnecs(problem, resolution, perimeter, |c| c.optimized);
     let mnec_indices = if options.mnec.active() {
-        perimeter_cnecs(crac, resolution, perimeter, |c| c.monitored)
+        perimeter_cnecs(problem, resolution, perimeter, |c| c.monitored)
     } else {
         Vec::new()
     };
@@ -811,11 +817,11 @@ fn optimize_within(
         .collect();
 
     // Before any control exists, so there is nothing state-dependent to see.
-    let mut best = objective(crac, network, resolution, perimeter, &[], options);
+    let mut best = objective(problem, network, resolution, perimeter, &[], options);
     let initial_objective = best;
     // Before any control exists, like `best` above.
     let initial_margin = margin(
-        crac,
+        problem,
         network,
         resolution,
         perimeter,
@@ -847,7 +853,7 @@ fn optimize_within(
     // Where every control started, so `Setpoint::initial` is the pre-optimization
     // value rather than the previous iteration's.
     let mut controls = match build_controls(
-        crac,
+        problem,
         network,
         resolution,
         perimeter,
@@ -892,7 +898,7 @@ fn optimize_within(
     for _ in 0..options.max_iterations {
         iterations += 1;
         let (flows, limits) = perimeter_flows(
-            crac,
+            problem,
             network,
             resolution,
             perimeter,
@@ -954,8 +960,8 @@ fn optimize_within(
         // it when the true margin improves. This is the step that stops the
         // iteration settling on the wrong side of a kink — see
         // `PstControl::bracketing_taps`.
-        apply(crac, network, &mut controls, &proposed);
-        let mut best_here = objective(crac, network, resolution, perimeter, &controls, options);
+        apply(problem, network, &mut controls, &proposed);
+        let mut best_here = objective(problem, network, resolution, perimeter, &controls, options);
         // Only a cost objective couples the columns; under a margin the held
         // column is anchored on the network and moves on its own.
         let coupled = options.objective_kind.costly().is_some();
@@ -996,17 +1002,17 @@ fn optimize_within(
                     }
                 }
                 // A trial that breaks a chained window is not a worse answer,
-                // it is not an answer: the CRAC does not permit it.
+                // it is not an answer: the problem does not permit it.
                 if !chained_taps_hold(&controls, &trial) {
                     continue;
                 }
-                apply(crac, network, &mut controls, &trial);
-                let score = objective(crac, network, resolution, perimeter, &controls, options);
+                apply(problem, network, &mut controls, &trial);
+                let score = objective(problem, network, resolution, perimeter, &controls, options);
                 if score > best_here + 1e-9 {
                     best_here = score;
                     proposed = trial;
                 } else {
-                    apply(crac, network, &mut controls, &proposed);
+                    apply(problem, network, &mut controls, &proposed);
                 }
             }
         }
@@ -1035,7 +1041,7 @@ fn optimize_within(
             // For most columns it is where the perimeter found the shifter. For
             // a **chained** one it is wherever its anchor ended up: its window is
             // stated about the previous instant, so once preventive has moved,
-            // the starting tap may be outside what the CRAC allows — on 1.4.1.6
+            // the starting tap may be outside what the problem allows — on 1.4.1.6
             // preventive goes to −7 and the ±8 window is [−15, 1], which the
             // starting tap of 5 is not in. Offering that as the do-nothing
             // candidate offers an illegal plan, `chained_taps_hold` rejects it,
@@ -1068,13 +1074,13 @@ fn optimize_within(
             if !chained_taps_hold(&controls, &trial) {
                 continue;
             }
-            apply(crac, network, &mut controls, &trial);
-            let score = objective(crac, network, resolution, perimeter, &controls, options);
+            apply(problem, network, &mut controls, &trial);
+            let score = objective(problem, network, resolution, perimeter, &controls, options);
             if score >= best_here - 1e-9 {
                 best_here = best_here.max(score);
                 proposed = trial;
             } else {
-                apply(crac, network, &mut controls, &proposed);
+                apply(problem, network, &mut controls, &proposed);
             }
         }
 
@@ -1083,12 +1089,12 @@ fn optimize_within(
             .zip(&previous)
             .any(|((value, _), (was, _))| (value - was).abs() > 1e-9);
         if !moved {
-            apply(crac, network, &mut controls, &previous);
+            apply(problem, network, &mut controls, &previous);
             break;
         }
-        apply(crac, network, &mut controls, &proposed);
+        apply(problem, network, &mut controls, &proposed);
 
-        let score = objective(crac, network, resolution, perimeter, &controls, options);
+        let score = objective(problem, network, resolution, perimeter, &controls, options);
         if score > best + 1e-9 {
             best = score;
             setpoints = controls
@@ -1127,7 +1133,7 @@ fn optimize_within(
             // indistinguishable from one that took three, and each round is free
             // to buy a fraction of a degree with a fresh activation.
             if let Some(mut rebuilt) = build_controls(
-                crac,
+                problem,
                 network,
                 resolution,
                 perimeter,
@@ -1148,7 +1154,7 @@ fn optimize_within(
             // Worse or equal: put the network back and stop. Keeping a move
             // that did not help would leave the caller's network somewhere the
             // result does not describe.
-            apply(crac, network, &mut controls, &previous);
+            apply(problem, network, &mut controls, &previous);
             break;
         }
     }
@@ -1162,7 +1168,7 @@ fn optimize_within(
             .copied()
             .zip(starting_taps.iter().copied())
             .collect();
-        apply(crac, network, &mut controls, &restore);
+        apply(problem, network, &mut controls, &restore);
     }
 
     LinearResult {
@@ -1180,7 +1186,7 @@ fn optimize_within(
         // are minima over the *same* CNECs but not necessarily over the same
         // one, so converting the ampere answer would name a margin no CNEC has.
         final_margin_mw: margin(
-            crac,
+            problem,
             network,
             resolution,
             perimeter,
@@ -1274,7 +1280,7 @@ fn build_program(
     let costly = options.objective_kind.costly();
     // Which controls get an activation binary: the ones a cost objective prices
     // for being used at all. `None` for the rest, so the layout stays dense —
-    // an action the CRAC prices at nothing needs no column and no big-M row.
+    // an action the problem prices at nothing needs no column and no big-M row.
     let activation: Vec<Option<f64>> = controls
         .iter()
         .map(|c| {
@@ -1372,7 +1378,7 @@ fn build_program(
         // rounding error's worth for no gain — it is not a price and does not
         // claim to be one. Re-anchoring it costs three assertions on
         // `second_preventive.txt`, which `A(r, s)` was tuned against on 1.4.1.6. Under
-        // a cost objective the same columns carry the CRAC's real money, and
+        // a cost objective the same columns carry the problem's real money, and
         // then the relative reading is the only defensible one.
         let previous = costly.is_some().then(|| anchor_of(controls, k)).flatten();
         let mut row = vec![
@@ -1401,7 +1407,7 @@ fn build_program(
             // preventively where the activation was already paid for.
             //
             // Anchored on `start`, Δ is the total movement over the perimeter and
-            // `y` asks "was this action used here at all", which is what the CRAC
+            // `y` asks "was this action used here at all", which is what the problem
             // prices and what [`moved_range_actions`] bills. The flow rows are
             // untouched either way: they use the set-point column directly, with
             // their constant built from `current`, so the linearization still
@@ -1424,9 +1430,9 @@ fn build_program(
         //
         // **Not** gated on the objective kind, unlike the movement row above.
         // That gate is about pricing, where two readings of a penalty are each
-        // defensible. This is a permission the CRAC states, and the alternatives
+        // defensible. This is a permission the problem states, and the alternatives
         // are declining the column or ignoring a limit the file wrote down. It
-        // would also be dead code: no `min_cost.txt` CRAC carries a chained
+        // would also be dead code: no `min_cost.txt` problem carries a chained
         // range, and the corpus that does has no second preventive pass.
         if let (Some(window), Some(p)) = (control.chained, previous_instant_of(controls, k))
             && let Some(pst) = controls[p].pst.as_ref()
@@ -1482,7 +1488,7 @@ fn build_program(
     // unaffected. One whose keys do not sum to zero creates or destroys power,
     // and this row is what stops it being used alone — it may still be used
     // *alongside* another that cancels it, which is exactly the case a
-    // single-action check would forbid and a real CRAC contains.
+    // single-action check would forbid and a real problem contains.
     //
     // Without this the optimizer happily invents generation and reports a
     // margin no network could achieve.
@@ -1574,7 +1580,7 @@ fn build_program(
         // The two bounds are separate rather than one magnitude used twice. A
         // CNEC with only a lower threshold has no upper row at all, and adding
         // one — which is what a symmetric `|F| ≤ limit` does — constrains the
-        // flow in a direction the CRAC left free, so the optimizer refuses
+        // flow in a direction the problem left free, so the optimizer refuses
         // set-points that are perfectly legal. An infinite bound simply
         // contributes no row.
         for is_upper in [true, false] {
@@ -1698,15 +1704,16 @@ fn build_program(
     lp
 }
 
-/// The CNECs of `perimeter` that `wanted` selects, in CRAC order, skipping any
+/// The CNECs of `perimeter` that `wanted` selects, in problem order, skipping any
 /// whose network element does not resolve.
 fn perimeter_cnecs(
-    crac: &Crac,
+    problem: &Problem,
     resolution: &Resolution,
     perimeter: &[State],
-    wanted: impl Fn(&super::crac::FlowCnec) -> bool,
+    wanted: impl Fn(&super::problem::FlowCnec) -> bool,
 ) -> Vec<usize> {
-    crac.flow_cnecs
+    problem
+        .flow_cnecs
         .iter()
         .enumerate()
         .filter(|(_, c)| perimeter.contains(&c.state) && wanted(c))
@@ -1750,17 +1757,18 @@ fn injection_origin(
 
 /// The set-point a redispatch range action currently sits on in `network`, MW.
 ///
-/// The quantity the reference reports and the one a CRAC's range is stated in:
+/// The quantity the reference reports and the one a problem's range is stated in:
 /// each element's target is `setpoint × key`, so an action nobody has moved is
 /// already at a non-zero set-point. `None` when `action` is not a redispatch, or
 /// when the network cannot say — see [`injection_origin`].
 pub fn injection_setpoint(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     action: usize,
 ) -> Option<f64> {
-    let RangeActionKind::Injection { distribution } = &crac.range_actions.get(action)?.kind else {
+    let RangeActionKind::Injection { distribution } = &problem.range_actions.get(action)?.kind
+    else {
         return None;
     };
     let keys: Vec<(usize, f64)> = distribution
@@ -1775,7 +1783,7 @@ pub fn injection_setpoint(
 /// order the rows will be written.
 #[allow(clippy::too_many_arguments)]
 fn build_controls(
-    crac: &Crac,
+    problem: &Problem,
     network: &NetworkMut<'_>,
     resolution: &Resolution,
     perimeter: &[State],
@@ -1796,7 +1804,7 @@ fn build_controls(
     // against curative CNECs whose response to them is the wrong number.
     let points = SensitivityPoints::build(
         network,
-        crac,
+        problem,
         resolution,
         cnecs,
         dc_options,
@@ -1815,7 +1823,7 @@ fn build_controls(
             .into_iter()
             .enumerate()
             .map(|(position, value)| {
-                let state = cnecs.get(position).map(|&i| &crac.flow_cnecs[i].state);
+                let state = cnecs.get(position).map(|&i| &problem.flow_cnecs[i].state);
                 if state.is_some_and(|s| governs.contains(s)) {
                     value
                 } else {
@@ -1833,7 +1841,7 @@ fn build_controls(
     // An action gets an unscoped column wherever this perimeter may itself use
     // it — the ordinary case, and the only one when the perimeter is not split.
     // When it *is* split, an action available in the held states gets a second
-    // column scoped to them. **A second, not an alternative**: an action a CRAC
+    // column scoped to them. **A second, not an alternative**: an action a problem
     // allows in both instants is two decisions taken at different times against
     // different information, which is what `A(r, s)` means, and collapsing them
     // to one column forces the preventive answer to be the one that is best on
@@ -1842,7 +1850,7 @@ fn build_controls(
     // curatively, and spends the preventive move on `pst_be` instead.
     let at = options.available_at.as_deref().unwrap_or(perimeter);
     let mut wanted: Vec<(usize, Option<&[State]>)> = Vec::new();
-    for (index, action) in crac.range_actions.iter().enumerate() {
+    for (index, action) in problem.range_actions.iter().enumerate() {
         // A usage limit already spent on network actions leaves room for only
         // some of these; `allowed` is the subset being tried.
         if allowed.is_some_and(|a| !a.contains(&index)) {
@@ -1851,14 +1859,14 @@ fn build_controls(
         if options.decided.contains(&index) {
             continue;
         }
-        if options.available.allows(&action.usage_rules, at, crac) {
+        if options.available.allows(&action.usage_rules, at, problem) {
             wanted.push((index, None));
         }
         if let Some(held) = split
             && options.a_r_s
             && options
                 .available
-                .allows(&action.usage_rules, &held.states, crac)
+                .allows(&action.usage_rules, &held.states, problem)
         // A range written `relativeToPreviousInstant` used to be declined
         // here. Its window is relative to another *column* — the preventive
         // set-point this same problem is deciding — and an earlier version read that as
@@ -1876,7 +1884,7 @@ fn build_controls(
     let preventive_branches: Vec<usize> = wanted
         .iter()
         .filter(|(_, governs)| governs.is_none())
-        .filter_map(|(index, _)| match &crac.range_actions[*index].kind {
+        .filter_map(|(index, _)| match &problem.range_actions[*index].kind {
             RangeActionKind::Pst { element, .. } => resolution.branch(element),
             _ => None,
         })
@@ -1884,7 +1892,7 @@ fn build_controls(
 
     let mut controls = Vec::new();
     for (index, governs) in wanted {
-        let action = &crac.range_actions[index];
+        let action = &problem.range_actions[index];
         match &action.kind {
             RangeActionKind::Pst {
                 element,
@@ -1906,15 +1914,15 @@ fn build_controls(
                 let Some(column) = points.phase_shift(branch) else {
                     continue;
                 };
-                // MW per degree *of the CRAC's angle*: the column is per-unit
+                // MW per degree *of the problem's angle*: the column is per-unit
                 // per radian of gridoxide's, so the sign flips with it.
-                let scale = CRAC_ANGLE_SIGN * network.base_mva * std::f64::consts::PI / 180.0;
+                let scale = ANGLE_SIGN * network.base_mva * std::f64::consts::PI / 180.0;
                 let sensitivity_mw: Vec<f64> = column.iter().map(|s| s * scale).collect();
 
                 // The live tap is whatever the transformer's angle is closest
-                // to, not the CRAC's `initialTap` — a search tree may have
+                // to, not the problem's `initialTap` — a search tree may have
                 // moved it since.
-                let live_angle = live_crac_angle(network, branch).unwrap_or_else(|| {
+                let live_angle = live_angle_deg(network, branch).unwrap_or_else(|| {
                     table
                         .iter()
                         .find(|(t, _)| t == initial_tap)
@@ -1943,7 +1951,7 @@ fn build_controls(
                 // problem actually contains one for the same **machine**. It is
                 // a property of the shifter, not of the range action: 1.4.1.6
                 // states the two permissions as `pst_fr_pra` and `pst_fr_cra`,
-                // two CRAC actions with no index in common, and the supersession
+                // two problem actions with no index in common, and the supersession
                 // block below already treats them as one.
                 let chain = governs.is_some() && preventive_branches.contains(&branch);
                 let ((lower, upper), chained) =
@@ -1951,7 +1959,7 @@ fn build_controls(
                 if !starts_inside_its_range(current, lower, upper) {
                     continue;
                 }
-                // Per degree, from the per-tap price the CRAC states. The
+                // Per degree, from the per-tap price the problem states. The
                 // table's own span gives the ratio; a table with one position
                 // has no span and no movement to price.
                 let per_tap = |cost: f64| -> f64 {
@@ -2041,10 +2049,10 @@ fn build_controls(
                 // shift: the reference's own scenario 2.3.1.1.a spells the
                 // model out — "on FFR1AA1 -> setpoint * 1 = 0, on FFR2 ->
                 // setpoint * -1 = 0" — so each element's target **is**
-                // `setpoint × key`, and the range the CRAC declares is stated
+                // `setpoint × key`, and the range the problem declares is stated
                 // in that quantity. Anchoring the control at zero instead
                 // therefore shifts the whole feasible set by the starting
-                // value: on that scenario the CRAC's [−1000, 1000] became
+                // value: on that scenario the problem's [−1000, 1000] became
                 // [0, 2000] in the reference's terms, overlapping the truth
                 // only on half its length.
                 //
@@ -2093,7 +2101,7 @@ fn build_controls(
     // A curative column **supersedes** the preventive one on the same machine;
     // it does not add to it.
     //
-    // A shifter a CRAC allows in both instants is one machine with one angle,
+    // A shifter a problem allows in both instants is one machine with one angle,
     // and the curative decision is the later one: after the contingency the
     // shifter is wherever the curative stage put it, whatever preventive chose.
     // Left additive, the LP sees twice the authority it has and splits the
@@ -2119,7 +2127,7 @@ fn build_controls(
             for (position, value) in control.sensitivity.iter_mut().enumerate() {
                 let governed = cnecs
                     .get(position)
-                    .is_some_and(|&i| held.states.contains(&crac.flow_cnecs[i].state));
+                    .is_some_and(|&i| held.states.contains(&problem.flow_cnecs[i].state));
                 if governed {
                     *value = 0.0;
                 }
@@ -2129,11 +2137,11 @@ fn build_controls(
     Some(controls)
 }
 
-/// The live phase shift of a branch in the **CRAC's** convention, so it can be
-/// looked up in the CRAC's own tap table.
-fn live_crac_angle(network: &NetworkMut<'_>, branch: usize) -> Option<f64> {
+/// The live phase shift of a branch in the **problem's** convention, so it can be
+/// looked up in the problem's own tap table.
+fn live_angle_deg(network: &NetworkMut<'_>, branch: usize) -> Option<f64> {
     let i = branch.checked_sub(network.lines.len())?;
-    Some(CRAC_ANGLE_SIGN * network.transformers.get(i)?.tap.arg().to_degrees())
+    Some(ANGLE_SIGN * network.transformers.get(i)?.tap.arg().to_degrees())
 }
 
 /// The position in `table` whose angle is nearest `angle`.
@@ -2155,8 +2163,13 @@ fn tap_nearest(table: &[(i32, f64)], angle: f64) -> Option<i32> {
 /// imported, and for a curative one it is what the preventive stage and the
 /// automatons left, which is precisely the instant a
 /// `relativeToPreviousInstant` range is written against.
-pub fn taps_now(crac: &Crac, network: &Network<'_>, resolution: &Resolution) -> Vec<(usize, i32)> {
-    crac.range_actions
+pub fn taps_now(
+    problem: &Problem,
+    network: &Network<'_>,
+    resolution: &Resolution,
+) -> Vec<(usize, i32)> {
+    problem
+        .range_actions
         .iter()
         .enumerate()
         .filter_map(|(index, action)| {
@@ -2179,7 +2192,7 @@ pub fn taps_now(crac: &Crac, network: &Network<'_>, resolution: &Resolution) -> 
                 return None;
             }
             let i = branch.checked_sub(network.lines.len())?;
-            let angle = CRAC_ANGLE_SIGN * network.transformers.get(i)?.tap.arg().to_degrees();
+            let angle = ANGLE_SIGN * network.transformers.get(i)?.tap.arg().to_degrees();
             Some((index, tap_nearest(&table, angle).unwrap_or(*initial_tap)))
         })
         .collect()
@@ -2188,7 +2201,7 @@ pub fn taps_now(crac: &Crac, network: &Network<'_>, resolution: &Resolution) -> 
 /// Angle bounds from a PST range action's tap ranges.
 ///
 /// The three kinds are three different anchors and the ranges are
-/// **intersected**, so a CRAC declaring all three — and the reference's own
+/// **intersected**, so a problem declaring all three — and the reference's own
 /// `SL_ep13us5case3` does — is constrained by whichever binds:
 ///
 /// | kind | anchored on |
@@ -2205,9 +2218,9 @@ pub fn taps_now(crac: &Crac, network: &Network<'_>, resolution: &Resolution) -> 
 /// `previous_tap` is **not** the live tap. By the time this is called the
 /// shifter may have been moved by this leaf's own set-point action and will be
 /// moved again by every outer iteration; anchoring on that lets the box walk a
-/// width per round until the answer bears no relation to what the CRAC allowed.
+/// width per round until the answer bears no relation to what the problem allowed.
 pub(super) fn tap_bounds(
-    action: &super::crac::RangeAction,
+    action: &super::problem::RangeAction,
     table: &[(i32, f64)],
     initial_tap: i32,
     previous_tap: i32,
@@ -2236,11 +2249,11 @@ pub(super) fn tap_bounds(
 /// checkable by reading the call sites: `chain` is only ever `true` on the new
 /// path.
 /// A `relativeToPreviousInstant` window in **taps**, `(min, max)`, either side
-/// open where the CRAC states only one.
+/// open where the problem states only one.
 pub(super) type ChainedWindow = (Option<i32>, Option<i32>);
 
 pub(super) fn tap_bounds_split(
-    action: &super::crac::RangeAction,
+    action: &super::problem::RangeAction,
     table: &[(i32, f64)],
     initial_tap: i32,
     previous_tap: i32,
@@ -2252,7 +2265,7 @@ pub(super) fn tap_bounds_split(
     let (mut chained_min, mut chained_max) = (None::<i32>, None::<i32>);
     let mut chained_any = false;
     for range in &action.ranges {
-        if chain && range.kind == super::crac::RangeKind::RelativeToPreviousInstant {
+        if chain && range.kind == super::problem::RangeKind::RelativeToPreviousInstant {
             chained_any = true;
             if let Some(m) = range.min {
                 let m = m as i32;
@@ -2265,14 +2278,14 @@ pub(super) fn tap_bounds_split(
             continue;
         }
         let anchor = match range.kind {
-            super::crac::RangeKind::RelativeToInitialNetwork => initial_tap,
-            super::crac::RangeKind::RelativeToPreviousInstant => previous_tap,
+            super::problem::RangeKind::RelativeToInitialNetwork => initial_tap,
+            super::problem::RangeKind::RelativeToPreviousInstant => previous_tap,
             // Absolute bounds anchor on nothing. `relativeToPreviousTimeStep`
             // belongs to the multi-timestamp RAO this does not model, and is
             // read as absolute rather than silently anchored on the wrong
             // instant — there is no previous time step to be relative to.
-            super::crac::RangeKind::Absolute
-            | super::crac::RangeKind::RelativeToPreviousTimeStep => 0,
+            super::problem::RangeKind::Absolute
+            | super::problem::RangeKind::RelativeToPreviousTimeStep => 0,
         };
         let (min, max) = (
             range.min.map(|m| anchor + m as i32),
@@ -2340,7 +2353,7 @@ type SensitivityPoint = ((Option<usize>, bool), Vec<DcBranch>, DcSensitivity);
 impl SensitivityPoints {
     fn build(
         network: &NetworkMut<'_>,
-        crac: &Crac,
+        problem: &Problem,
         resolution: &Resolution,
         cnecs: &[usize],
         dc_options: DcOptions,
@@ -2349,7 +2362,7 @@ impl SensitivityPoints {
         let n_branches = network.lines.len() + network.transformers.len();
         let held = held.filter(|h| !h.states.is_empty());
         let is_held = |cnec: usize| -> bool {
-            held.is_some_and(|h| h.states.contains(&crac.flow_cnecs[cnec].state))
+            held.is_some_and(|h| h.states.contains(&problem.flow_cnecs[cnec].state))
         };
         // The contingencies this perimeter's CNECs actually live under, so a
         // perimeter spanning one state pays for one factorization exactly as it
@@ -2358,7 +2371,7 @@ impl SensitivityPoints {
         // spans both — the second preventive one, and nothing else.
         let mut wanted: Vec<(Option<usize>, bool)> = cnecs
             .iter()
-            .map(|&i| (crac.flow_cnecs[i].state.contingency, is_held(i)))
+            .map(|&i| (problem.flow_cnecs[i].state.contingency, is_held(i)))
             .collect();
         wanted.sort_unstable();
         wanted.dedup();
@@ -2395,7 +2408,7 @@ impl SensitivityPoints {
                 }
             }
             if let Some(c) = contingency {
-                for element in &crac.contingencies[c].elements {
+                for element in &problem.contingencies[c].elements {
                     let Some(branch) = resolution.branch(element) else {
                         continue;
                     };
@@ -2418,7 +2431,7 @@ impl SensitivityPoints {
         let per_cnec = cnecs
             .iter()
             .map(|&i| {
-                let want = (crac.flow_cnecs[i].state.contingency, is_held(i));
+                let want = (problem.flow_cnecs[i].state.contingency, is_held(i));
                 points
                     .iter()
                     .position(|(key, _, _)| *key == want)
@@ -2433,7 +2446,7 @@ impl SensitivityPoints {
             .iter()
             .map(|&i| {
                 resolution
-                    .branch(&crac.flow_cnecs[i].network_element)
+                    .branch(&problem.flow_cnecs[i].network_element)
                     .unwrap()
             })
             .collect();
@@ -2491,7 +2504,7 @@ impl SensitivityPoints {
 /// found it.
 ///
 /// A range action whose **starting** set-point is already outside its own range
-/// is not a tightly-constrained lever, it is not a lever: the CRAC is saying
+/// is not a tightly-constrained lever, it is not a lever: the problem is saying
 /// this device may only be at positions it is not at, and no movement the
 /// optimizer chooses can make that true. The reference drops such an action
 /// from the perimeter outright — `doesPrePerimeterSetpointRespectRange` — and
@@ -2511,7 +2524,7 @@ fn starts_inside_its_range(current: f64, lower: f64, upper: f64) -> bool {
 
 /// The window a **standard** range action may move in, MW.
 ///
-/// Unlike [`tap_bounds`] this ignores [`RangeKind`](super::crac::RangeKind)
+/// Unlike [`tap_bounds`] this ignores [`RangeKind`](super::problem::RangeKind)
 /// entirely: every range is read as absolute, so a `relativeToInitialNetwork` or
 /// `relativeToPreviousInstant` window on a redispatch is anchored on nothing
 /// rather than on the set-point it names.
@@ -2523,7 +2536,7 @@ fn starts_inside_its_range(current: f64, lower: f64, upper: f64) -> bool {
 /// machines (`injection_origin`), not a tap, and building that blind is the
 /// thing that was declined for `TapModel::Discrete`. Naming it here is the
 /// alternative to leaving the next reader to find it.
-fn standard_bounds(action: &super::crac::RangeAction) -> (f64, f64) {
+fn standard_bounds(action: &super::problem::RangeAction) -> (f64, f64) {
     let mut low = f64::NEG_INFINITY;
     let mut high = f64::INFINITY;
     for range in &action.ranges {
@@ -2542,7 +2555,7 @@ fn standard_bounds(action: &super::crac::RangeAction) -> (f64, f64) {
 
 /// Apply proposed set-points to the network and to the controls.
 fn apply(
-    _crac: &Crac,
+    _problem: &Problem,
     network: &mut NetworkMut<'_>,
     controls: &mut [Control],
     proposed: &[(f64, Option<i32>)],
@@ -2578,14 +2591,14 @@ fn apply(
             }
             if let Some(i) = pst.branch.checked_sub(network.lines.len()) {
                 // The **network's** own step is what gets applied, at the tap
-                // the optimizer chose — not the angle the CRAC's table gives for
+                // the optimizer chose — not the angle the problem's table gives for
                 // that tap.
                 //
                 // The two can disagree, and on the vendored material they do:
-                // one CRAC's table makes tap 16 6.23 degrees where the network's
-                // `##R` record makes it 9.06, because the CRAC was written
+                // one problem's table makes tap 16 6.23 degrees where the network's
+                // `##R` record makes it 9.06, because the problem was written
                 // against a different revision of the network. A tap changer is
-                // physical equipment and a table in a CRAC is a description of
+                // physical equipment and a table in a problem is a description of
                 // it; when they conflict the equipment wins. It is also what
                 // powsybl's own `PstRangeAction` does — it converts the
                 // set-point to a tap and sets the *position*, letting the
@@ -2601,7 +2614,7 @@ fn apply(
                         Some(step) => num_complex::Complex::from_polar(ratio, step.arg()),
                         None => num_complex::Complex::from_polar(
                             ratio,
-                            (CRAC_ANGLE_SIGN * value).to_radians(),
+                            (ANGLE_SIGN * value).to_radians(),
                         ),
                     };
                 }
@@ -2623,7 +2636,7 @@ fn apply(
 /// `INFINITY` when the perimeter optimizes nothing at all — see
 /// [`objective`] for what that turns into when it has to be a number.
 fn margin(
-    crac: &Crac,
+    problem: &Problem,
     network: &NetworkMut<'_>,
     resolution: &Resolution,
     perimeter: &[State],
@@ -2637,8 +2650,14 @@ fn margin(
     // plan report a negative margin for a network its own optimizer called
     // secure — which is what `is_secure` then reads.
     let held = held_now(options, controls);
-    let result = evaluate_in(crac, &view, resolution, options.flow_model, held.as_ref());
-    margin_of(crac, &result, perimeter, unit)
+    let result = evaluate_in(
+        problem,
+        &view,
+        resolution,
+        options.flow_model,
+        held.as_ref(),
+    );
+    margin_of(problem, &result, perimeter, unit)
 }
 
 /// What control `k`'s movement is measured **from**, when that is another
@@ -2663,17 +2682,17 @@ fn anchor_of(controls: &[Control], k: usize) -> Option<usize> {
         .position(|c| c.action == control.action && c.reported)
 }
 
-/// Whether a proposal keeps every chained column inside the window its CRAC
+/// Whether a proposal keeps every chained column inside the window its problem
 /// states, counted in **taps**.
 ///
 /// Exact where the LP's row is a linearization: the row is what the optimizer
 /// chooses against, and this is what its answer is checked against, in the unit
-/// the CRAC wrote the window in.
+/// the problem wrote the window in.
 ///
 /// It is needed because rounding is per column. The LP may leave the anchor
 /// between taps 1 and 2 and the chained column between −3 and −2, and rounding
 /// each to its own nearest tap can separate them by more than the window allows
-/// — handing `objective` a pair the CRAC forbids, and letting the pass judge a
+/// — handing `objective` a pair the problem forbids, and letting the pass judge a
 /// preventive tap against a curative capability that does not exist.
 ///
 /// Deliberately separate from the `coupled` rule in the rounding loop, which is
@@ -2714,7 +2733,7 @@ fn chained_taps_hold(controls: &[Control], proposed: &[(f64, Option<i32>)]) -> b
 /// which is a regression already measured once, arrived at silently.
 ///
 /// Searches **all** of `controls`, not `controls[..k]`. `build_controls` walks
-/// `crac.range_actions` in declaration order, and 1.4.1.6 declares the curative
+/// `problem.range_actions` in declaration order, and 1.4.1.6 declares the curative
 /// action before the preventive one.
 fn previous_instant_of(controls: &[Control], k: usize) -> Option<usize> {
     let control = &controls[k];
@@ -2732,7 +2751,7 @@ fn previous_instant_of(controls: &[Control], k: usize) -> Option<usize> {
 ///
 /// Min and max over the admissible taps rather than `steps × step_size`, for the
 /// same reason [`tap_bounds`] does it: a tap table is neither uniform nor
-/// necessarily monotone in angle, and `CRAC_ANGLE_SIGN` means these tables run
+/// necessarily monotone in angle, and `ANGLE_SIGN` means these tables run
 /// *downward* on the vendored fixtures. Multiplying a step size would get the
 /// sign right by luck and the width wrong by construction.
 ///
@@ -2752,14 +2771,14 @@ fn chained_window(anchor: &PstControl, window: ChainedWindow) -> (f64, f64) {
             hi = hi.max(a - base);
         }
     }
-    // No admissible tap: the window and the table do not overlap, which a CRAC
+    // No admissible tap: the window and the table do not overlap, which a problem
     // can state. Pinning the column to the anchor is the honest reading — it may
     // not move relative to the previous instant at all.
     if lo > hi { (0.0, 0.0) } else { (lo, hi) }
 }
 
 /// The range actions a set of controls has actually moved, indexing
-/// [`Crac::range_actions`].
+/// [`Problem::range_actions`].
 ///
 /// What a cost objective bills for. A control that sits where it started cost
 /// nothing to *not* activate, so the comparison is against
@@ -2785,7 +2804,7 @@ fn moved_range_actions(controls: &[Control]) -> Vec<(usize, f64)> {
                 return None;
             }
             // Taps for a shifter, set-point units for anything else — the unit
-            // the CRAC states the price in. See [`Costly::activation`].
+            // the problem states the price in. See [`Costly::activation`].
             let distance = match (&c.pst, from_tap) {
                 (Some(pst), Some(start)) => f64::from(pst.tap - start),
                 _ => c.current - from,
@@ -2818,7 +2837,7 @@ fn held_now(options: &LinearOptions, controls: &[Control]) -> Option<super::eval
 /// The minimum margin over the perimeter's optimized CNECs of an assessment
 /// already made.
 fn margin_of(
-    crac: &Crac,
+    problem: &Problem,
     result: &super::evaluate::SecurityResult,
     perimeter: &[State],
     unit: ObjectiveUnit,
@@ -2828,7 +2847,7 @@ fn margin_of(
         .iter()
         .filter(|p| perimeter.contains(&p.state))
         .flat_map(|p| p.cnecs.iter())
-        .filter(|c| crac.flow_cnecs[c.cnec].optimized)
+        .filter(|c| problem.flow_cnecs[c.cnec].optimized)
         .map(|c| match unit {
             ObjectiveUnit::Megawatt => c.margin_mw,
             ObjectiveUnit::Ampere => c.margin_a,
@@ -2847,7 +2866,7 @@ fn margin_of(
 /// penalty and leave a pure-MNEC perimeter unable to tell its candidates apart.
 /// [`NO_CNEC_MARGIN`] is the reference's own finite stand-in.
 fn objective(
-    crac: &Crac,
+    problem: &Problem,
     network: &NetworkMut<'_>,
     resolution: &Resolution,
     perimeter: &[State],
@@ -2856,7 +2875,13 @@ fn objective(
 ) -> f64 {
     let view = network.view();
     let held = held_now(options, controls);
-    let result = evaluate_in(crac, &view, resolution, options.flow_model, held.as_ref());
+    let result = evaluate_in(
+        problem,
+        &view,
+        resolution,
+        options.flow_model,
+        held.as_ref(),
+    );
     let unit = options.objective_unit;
     let score = match options.objective_kind.costly() {
         // A cost, negated so that higher stays better. `NO_CNEC_MARGIN` is
@@ -2865,7 +2890,7 @@ fn objective(
         // zero. Substituting 1e9 here would score a perimeter with nothing to
         // optimize at +1e9 and let it beat every real answer.
         Some(costly) => -costly.cost(
-            crac,
+            problem,
             &result,
             perimeter,
             unit,
@@ -2873,7 +2898,7 @@ fn objective(
             &moved_range_actions(controls),
         ),
         None => {
-            let margin = margin_of(crac, &result, perimeter, unit);
+            let margin = margin_of(problem, &result, perimeter, unit);
             if margin.is_finite() {
                 margin
             } else {
@@ -2881,12 +2906,12 @@ fn objective(
             }
         }
     };
-    score - options.mnec.cost(crac, &result, perimeter, unit)
+    score - options.mnec.cost(problem, &result, perimeter, unit)
 }
 
 /// Flows on the perimeter's CNEC branches, MW, at the current operating point.
 fn perimeter_flows(
-    crac: &Crac,
+    problem: &Problem,
     network: &NetworkMut<'_>,
     resolution: &Resolution,
     perimeter: &[State],
@@ -2896,7 +2921,13 @@ fn perimeter_flows(
 ) -> (Vec<f64>, Vec<(f64, f64, f64)>) {
     let view = network.view();
     let held = held_now(options, controls);
-    let result = evaluate_in(crac, &view, resolution, options.flow_model, held.as_ref());
+    let result = evaluate_in(
+        problem,
+        &view,
+        resolution,
+        options.flow_model,
+        held.as_ref(),
+    );
     cnecs
         .iter()
         .map(|&i| {
@@ -2945,7 +2976,7 @@ mod chained_tests {
         PstControl {
             branch: 0,
             // Widening steps, and *descending* in angle as the tap rises — the
-            // sign `CRAC_ANGLE_SIGN` produces on the vendored fixtures.
+            // sign `ANGLE_SIGN` produces on the vendored fixtures.
             tap_to_angle: (-8..=8)
                 .map(|t| (t, -(f64::from(t) * 0.4 + f64::from(t * t) * 0.01)))
                 .collect(),
@@ -2994,7 +3025,7 @@ mod chained_tests {
     }
 
     /// A window the table cannot satisfy pins the column to its anchor rather
-    /// than inverting. A CRAC can state one; an inverted row cannot be solved.
+    /// than inverting. A problem can state one; an inverted row cannot be solved.
     #[test]
     fn an_unsatisfiable_chained_window_pins_rather_than_inverts() {
         let anchor = pst(8);
@@ -3002,7 +3033,7 @@ mod chained_tests {
         assert_eq!((lo, hi), (0.0, 0.0));
     }
 
-    /// The rounding filter counts taps, which is the unit the CRAC states.
+    /// The rounding filter counts taps, which is the unit the problem states.
     #[test]
     fn the_rounding_filter_rejects_a_pair_outside_the_window() {
         let mut anchor = control();

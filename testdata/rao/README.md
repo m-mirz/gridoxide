@@ -10,20 +10,20 @@ suite's scenarios: `dc_scenarios.txt`, `ac_scenarios.txt`,
 [rao]: https://github.com/powsybl/powsybl-open-rao
 
 The format has **24 versions** across the reference checkout's 428 CRAC files,
-and it renamed things between them. These five, which `tests/rao_crac_test.rs`
+and it renamed things between them. These five, which `tests/openrao_reader_test.rs`
 reads, are chosen to span that:
 
 | File | Format version | What it is there to catch |
 |---|---|---|
 | `crac-v1.1.json` | 1.1 | An early 1.x file, with no `instants` list at all — the four instants were fixed. |
-| `crac-for-rao-result-v1.8.json` | 1.5 | The 1.x elementary-action spellings `pstSetpoints` and `injectionSetpoints`, which do not end in `Actions` and were therefore invisible to an earlier version of the reader *and* to its own unknown-key detector. |
+| `crac-for-rao-result-v1.8.json` | 1.5 | The 1.x elementary-action spellings `pstSetpoints` and `injectionSetpoints`, which do not end in `Actions` and so are easy to miss. |
 | `crac-v2.1.json` | 2.1 | Early 2.x. |
 | `crac-v2.6.json` | 2.6 | The richest: two curative instants, RA usage limits, all four range-action families, relative ranges, and a PST tap-to-angle map. |
 | `crac-v2.9.json` | 2.9 | The newest spellings. |
 
 **All five contain bare `NaN`**, which Java's Jackson writes for an absent rated
 current and which no JSON parser accepts. 98 of the 428 CRACs in the reference
-checkout do. `crac_json::parse` neutralises those literals — outside strings
+checkout do. `crac_json::parse` (`tests/openrao/crac_json.rs`) neutralises those literals — outside strings
 only — on a retry, which is the difference between reading a third of the corpus
 and reading all of it.
 

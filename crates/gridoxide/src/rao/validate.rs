@@ -27,8 +27,8 @@
 
 use super::Resolution;
 use super::castor::{PerimeterPlan, Plan};
-use super::crac::{Crac, State};
 use super::evaluate::{self, AcOptions, Network};
+use super::problem::{Problem, State};
 
 /// Thresholds a perimeter must clear to be accepted.
 #[derive(Clone, Copy, Debug)]
@@ -128,7 +128,7 @@ impl Validation {
 /// split is why this needs no access to the search: a `PerimeterPlan` already
 /// describes the network its numbers were measured on.
 pub fn validate(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     plan: &Plan,
@@ -136,7 +136,7 @@ pub fn validate(
 ) -> Validation {
     let perimeters: Vec<PerimeterValidation> = plan
         .perimeters()
-        .map(|p| validate_perimeter(crac, network, resolution, p, options))
+        .map(|p| validate_perimeter(problem, network, resolution, p, options))
         .collect();
     let ac_margin_mw = perimeters
         .iter()
@@ -149,7 +149,7 @@ pub fn validate(
 }
 
 fn validate_perimeter(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     plan: &PerimeterPlan,
@@ -173,10 +173,11 @@ fn validate_perimeter(
         base_mva: network.base_mva,
     };
 
-    let result = evaluate::evaluate_ac(crac, &post, resolution, &plan.open_branches, &options.ac);
+    let result =
+        evaluate::evaluate_ac(problem, &post, resolution, &plan.open_branches, &options.ac);
 
     // Only this perimeter's own states count. The evaluator measures every
-    // state the CRAC defines, and the others belong to other perimeters, with
+    // state the problem defines, and the others belong to other perimeters, with
     // their own decisions in force.
     let mut ac_margin_mw = f64::INFINITY;
     let mut worst_cnec = None;

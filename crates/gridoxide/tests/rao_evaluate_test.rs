@@ -13,8 +13,9 @@
 
 use std::path::PathBuf;
 
-use gridoxide::rao::crac::*;
-use gridoxide::rao::{Network, Resolution, Security, Unassessed, crac_json, evaluate};
+use crate::crac_json;
+use gridoxide::rao::problem::*;
+use gridoxide::rao::{Network, Resolution, Security, Unassessed, evaluate};
 
 mod openrao;
 
@@ -31,7 +32,7 @@ fn reference_file(name: &str) -> PathBuf {
 
 struct Case {
     net: gridoxide::rao::Case,
-    crac: Crac,
+    crac: Problem,
 }
 
 fn case() -> Case {
@@ -74,7 +75,7 @@ fn ids_match_with_or_without_ucte_column_padding() {
         "fixture should have padded ids: {padded:?}"
     );
 
-    let crac = Crac {
+    let crac = Problem {
         flow_cnecs: vec![FlowCnec {
             id: "x".into(),
             network_element: padded.trim().to_string(),
@@ -118,7 +119,7 @@ fn an_unresolvable_element_is_reported_and_its_cnec_skipped() {
 
 /// The CRAC with limits no flow reaches, so that only what is missing can keep
 /// the network from being secure.
-fn generous(c: &Case) -> gridoxide::rao::Crac {
+fn generous(c: &Case) -> gridoxide::rao::Problem {
     let mut crac = c.crac.clone();
     for t in crac.flow_cnecs.iter_mut().flat_map(|c| &mut c.thresholds) {
         t.min = t.min.map(|v| v * 1e3);
@@ -130,7 +131,7 @@ fn generous(c: &Case) -> gridoxide::rao::Crac {
 #[test]
 fn what_was_not_checked_is_not_secure() {
     let c = case();
-    let security = |crac: &gridoxide::rao::Crac| {
+    let security = |crac: &gridoxide::rao::Problem| {
         let result = evaluate(
             crac,
             &c.network(),

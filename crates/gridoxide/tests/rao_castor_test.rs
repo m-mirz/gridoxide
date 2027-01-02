@@ -14,9 +14,10 @@
 
 use std::path::PathBuf;
 
+use crate::crac_json;
 use gridoxide::opf::ipm::IpmSolver;
-use gridoxide::rao::crac::*;
-use gridoxide::rao::{Network, Resolution, SearchOptions, crac_json, evaluate_with, run};
+use gridoxide::rao::problem::*;
+use gridoxide::rao::{Network, Resolution, SearchOptions, evaluate_with, run};
 
 mod openrao;
 
@@ -26,7 +27,7 @@ fn rao_fixture(name: &str) -> PathBuf {
 
 struct Case {
     net: gridoxide::rao::Case,
-    crac: Crac,
+    crac: Problem,
 }
 
 fn case(crac_name: &str) -> Case {
@@ -536,7 +537,7 @@ fn monitored_cnecs_hold_the_optimizer_back_to_the_floor_they_are_owed() {
 /// disagree about is how many.
 #[test]
 fn a_curative_perimeter_may_not_exceed_the_crac_s_usage_limits() {
-    use gridoxide::rao::crac::RangeActionKind;
+    use gridoxide::rao::problem::RangeActionKind;
 
     let net = openrao::network("TestCase16Nodes.uct");
     let (crac, _) =
@@ -687,7 +688,7 @@ fn a_curative_perimeter_stops_once_it_is_better_than_preventive() {
 /// operate. A scheme that makes the objective worse still operates.
 #[test]
 fn automatons_are_simulated_rather_than_chosen() {
-    use gridoxide::rao::crac_json;
+    use crate::crac_json;
 
     let net = openrao::network("TestCase8Nodes_15_11_6_1.uct");
     let (crac, _) =
@@ -765,7 +766,7 @@ fn an_out_of_service_branch_can_be_closed_by_an_automaton() {
 /// Automatons run before the curative perimeters and hand them their result.
 #[test]
 fn curative_perimeters_start_from_what_the_automatons_left() {
-    use gridoxide::rao::crac_json;
+    use crate::crac_json;
 
     let net = openrao::network("TestCase12Nodes_15_11_5_1.uct");
     let (crac, _) =
@@ -1154,7 +1155,7 @@ fn an_automaton_stops_at_the_smallest_set_point_that_secures() {
 }
 
 /// Build an AC plan the way the reference's `@ac` scenarios are configured.
-fn ac_plan(net: &gridoxide::rao::Case, crac: &Crac) -> gridoxide::rao::Plan {
+fn ac_plan(net: &gridoxide::rao::Case, crac: &Problem) -> gridoxide::rao::Plan {
     let resolution = net.resolve(crac);
     let network = net.network();
     // `RaoUtil.getFlowUnit`: an AC load flow means an ampere objective, and the

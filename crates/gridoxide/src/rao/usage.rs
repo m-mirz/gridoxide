@@ -1,6 +1,6 @@
 //! The half of a usage rule that only a flow result can answer.
 //!
-//! A CRAC's usage rules say when a remedial action may be used, and they come
+//! A problem's usage rules say when a remedial action may be used, and they come
 //! in two kinds. `onInstant` and `onContingencyState` are **topological**: they
 //! can be checked against a state alone, and [`UsageRule::covers`] does that.
 //! `onFlowConstraint` and `onFlowConstraintInCountry` are not — they say the
@@ -19,7 +19,7 @@
 //! (`RaoUtil.canRemedialActionBeUsed`). So a conditional rule is another way
 //! *in*, never a restriction: an action carrying both `onInstant: preventive`
 //! and `onFlowConstraint` is available in every preventive state regardless of
-//! flows. Reading the rules as a conjunction would silence actions the CRAC
+//! flows. Reading the rules as a conjunction would silence actions the problem
 //! makes freely available.
 //!
 //! # Measured once, at the perimeter's starting point
@@ -50,9 +50,9 @@ use std::collections::HashMap;
 
 use crate::powerflow::linear::btheta::DcBranch;
 
-use super::crac::{Crac, State, UsageRule};
 use super::evaluate::{Network, Resolution, SecurityResult};
 use super::linear::ObjectiveUnit;
+use super::problem::{Problem, State, UsageRule};
 
 /// Which of a perimeter's CNECs are constrained, and where they are.
 ///
@@ -61,7 +61,7 @@ use super::linear::ObjectiveUnit;
 /// [`UsageRule::covers`] answers, and what this layer did before the flow test
 /// existed. That is deliberately the permissive reading: a caller who invokes
 /// [`optimize`](super::linear::optimize) directly, without a perimeter around
-/// it, should not silently lose the actions its CRAC offers.
+/// it, should not silently lose the actions its problem offers.
 ///
 /// It is also why [`search`](super::search::search) measures unconditionally
 /// rather than leaving it to a caller. The permissive default is safe only
@@ -120,26 +120,26 @@ impl Constrained {
     ///
     /// The topological rules defer to [`UsageRule::covers`]; the two
     /// conditional ones add their flow test on top of it.
-    pub fn activates(&self, rule: &UsageRule, state: &State, crac: &Crac) -> bool {
+    pub fn activates(&self, rule: &UsageRule, state: &State, problem: &Problem) -> bool {
         match rule {
             UsageRule::OnInstant { .. } | UsageRule::OnContingencyState { .. } => {
                 rule.covers(state)
             }
             _ if !self.measured => rule.covers(state),
             UsageRule::OnConstraint { instant, cnec } => {
-                let Some(index) = crac.flow_cnecs.iter().position(|c| c.id == *cnec) else {
-                    // A rule naming a CNEC this CRAC does not contain can never
+                let Some(index) = problem.flow_cnecs.iter().position(|c| c.id == *cnec) else {
+                    // A rule naming a CNEC this problem does not contain can never
                     // be satisfied, and treating it as free would hand the
                     // search an action nothing authorized.
                     return false;
                 };
-                let named = &crac.flow_cnecs[index];
+                let named = &problem.flow_cnecs[index];
                 // A curative or outage rule reaches only its own contingency's
                 // states. A preventive one reaches all of them, which is what
                 // makes "open this line before the outage, because that outage
                 // overloads something" expressible at all.
                 let preventive =
-                    crac.instants[*instant].kind == super::crac::InstantKind::Preventive;
+                    problem.instants[*instant].kind == super::problem::InstantKind::Preventive;
                 if !preventive && named.state.contingency != state.contingency {
                     return false;
                 }
@@ -157,7 +157,7 @@ impl Constrained {
                     return false;
                 }
                 self.at_or_below_zero.iter().any(|(&index, located)| {
-                    let cnec = &crac.flow_cnecs[index];
+                    let cnec = &problem.flow_cnecs[index];
                     // "Does not come before": a rule at the preventive instant
                     // is authorized by a curative overload too, since acting
                     // early is precisely the point.
@@ -170,27 +170,27 @@ impl Constrained {
     }
 
     /// Whether `rules` make an action available anywhere in `perimeter`.
-    pub fn allows(&self, rules: &[UsageRule], perimeter: &[State], crac: &Crac) -> bool {
+    pub fn allows(&self, rules: &[UsageRule], perimeter: &[State], problem: &Problem) -> bool {
         perimeter
             .iter()
-            .any(|s| rules.iter().any(|r| self.activates(r, s, crac)))
+            .any(|s| rules.iter().any(|r| self.activates(r, s, problem)))
     }
 }
 
 /// Which countries each CNEC's branch touches, by flat branch index.
 ///
-/// Derived from the network rather than from the CRAC, because a CRAC does not
+/// Derived from the network rather than from the problem, because a problem does not
 /// say where its elements are — the same reason
 /// [`search`](mod@super::search)'s far-from-most-limiting filter reads them from
 /// the buses.
 pub fn branch_countries(
-    crac: &Crac,
+    problem: &Problem,
     network: &Network<'_>,
     resolution: &Resolution,
     dc: &[DcBranch],
 ) -> HashMap<usize, Vec<String>> {
     let mut out: HashMap<usize, Vec<String>> = HashMap::new();
-    for cnec in &crac.flow_cnecs {
+    for cnec in &problem.flow_cnecs {
         let Some(branch) = resolution.branch(&cnec.network_element) else {
             continue;
         };
@@ -210,9 +210,9 @@ pub fn branch_countries(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rao::crac::{FlowCnec, Instant, InstantKind, Side, Threshold, Unit};
+    use crate::rao::problem::{FlowCnec, Instant, InstantKind, Side, Threshold, Unit};
 
-    fn crac() -> Crac {
+    fn problem() -> Problem {
         let cnec = |id: &str, contingency: Option<usize>, instant: usize| FlowCnec {
             id: id.into(),
             network_element: id.into(),
@@ -233,7 +233,7 @@ mod tests {
             i_max: None,
             nominal_v: None,
         };
-        Crac {
+        Problem {
             instants: vec![
                 Instant {
                     id: "preventive".into(),
@@ -270,37 +270,37 @@ mod tests {
 
     #[test]
     fn a_conditional_rule_needs_its_cnec_to_be_constrained() {
-        let crac = crac();
+        let problem = problem();
         let c = constrained();
         let on = |cnec: &str| UsageRule::OnConstraint {
             instant: 0,
             cnec: cnec.into(),
         };
 
-        assert!(c.activates(&on("tight"), &PREVENTIVE, &crac));
-        assert!(!c.activates(&on("slack"), &PREVENTIVE, &crac));
-        // A rule naming a CNEC the CRAC does not have authorizes nothing —
+        assert!(c.activates(&on("tight"), &PREVENTIVE, &problem));
+        assert!(!c.activates(&on("slack"), &PREVENTIVE, &problem));
+        // A rule naming a CNEC the problem does not have authorizes nothing —
         // treating it as unconditional would hand the search a free action.
-        assert!(!c.activates(&on("nonesuch"), &PREVENTIVE, &crac));
+        assert!(!c.activates(&on("nonesuch"), &PREVENTIVE, &problem));
     }
 
     /// A preventive rule may be authorized by a *curative* overload. That is the
     /// point of it: act before the outage, because the outage is what hurts.
     #[test]
     fn a_preventive_rule_reaches_across_contingencies() {
-        let crac = crac();
+        let problem = problem();
         let c = constrained();
         let rule = UsageRule::OnConstraint {
             instant: 0,
             cnec: "cur".into(),
         };
-        assert!(c.activates(&rule, &PREVENTIVE, &crac));
+        assert!(c.activates(&rule, &PREVENTIVE, &problem));
     }
 
     /// Availability is "any rule", not "every rule".
     #[test]
     fn an_unconditional_rule_is_not_narrowed_by_a_conditional_one() {
-        let crac = crac();
+        let problem = problem();
         let c = constrained();
         let rules = vec![
             UsageRule::OnInstant { instant: 0 },
@@ -310,11 +310,11 @@ mod tests {
             },
         ];
         assert!(
-            c.allows(&rules, &[PREVENTIVE], &crac),
+            c.allows(&rules, &[PREVENTIVE], &problem),
             "the free rule alone should make this available"
         );
         assert!(
-            !c.allows(&rules[1..], &[PREVENTIVE], &crac),
+            !c.allows(&rules[1..], &[PREVENTIVE], &problem),
             "…and without it, the unconstrained CNEC authorizes nothing"
         );
     }
@@ -323,7 +323,7 @@ mod tests {
     /// at one named element — and only at those at or after its own instant.
     #[test]
     fn the_country_rule_is_answered_by_any_overload_it_covers() {
-        let crac = crac();
+        let problem = problem();
         let c = constrained();
         let rule = |instant, country: &str, contingency| UsageRule::OnFlowConstraintInCountry {
             instant,
@@ -332,23 +332,23 @@ mod tests {
         };
         // `tight` is preventive and in FR; `cur` is curative and in BE. A
         // preventive rule sees both, because acting early is the point.
-        assert!(c.activates(&rule(0, "fr", None), &PREVENTIVE, &crac));
-        assert!(c.activates(&rule(0, "be", None), &PREVENTIVE, &crac));
-        assert!(!c.activates(&rule(0, "de", None), &PREVENTIVE, &crac));
+        assert!(c.activates(&rule(0, "fr", None), &PREVENTIVE, &problem));
+        assert!(c.activates(&rule(0, "be", None), &PREVENTIVE, &problem));
+        assert!(!c.activates(&rule(0, "de", None), &PREVENTIVE, &problem));
         // Naming a contingency binds the rule to *that contingency's states*,
         // so it cannot fire in the base case at all — the reference tests
         // `rule.contingency == state.contingency` before it looks at any flow.
         // Note the asymmetry with `OnConstraint` above, which a preventive
         // instant lets reach across contingencies. Both are the reference's.
-        assert!(!c.activates(&rule(0, "be", Some(0)), &PREVENTIVE, &crac));
+        assert!(!c.activates(&rule(0, "be", Some(0)), &PREVENTIVE, &problem));
         let curative = State {
             instant: 1,
             contingency: Some(0),
         };
-        assert!(c.activates(&rule(1, "be", Some(0)), &curative, &crac));
+        assert!(c.activates(&rule(1, "be", Some(0)), &curative, &problem));
         // FR's overload is in the base case, which a curative rule cannot see:
         // a preventive CNEC comes *before* the curative instant.
-        assert!(!c.activates(&rule(1, "fr", Some(0)), &curative, &crac));
+        assert!(!c.activates(&rule(1, "fr", Some(0)), &curative, &problem));
     }
 
     /// A margin of exactly zero counts. `isAnyMarginNegative` is `<= 0`.
@@ -393,13 +393,13 @@ mod tests {
     /// which is what this layer did before the flow test existed.
     #[test]
     fn an_unmeasured_perimeter_keeps_the_old_permissive_reading() {
-        let crac = crac();
+        let problem = problem();
         let c = Constrained::unmeasured();
         let rule = UsageRule::OnConstraint {
             instant: 0,
             cnec: "slack".into(),
         };
-        assert!(c.activates(&rule, &PREVENTIVE, &crac));
+        assert!(c.activates(&rule, &PREVENTIVE, &problem));
         assert!(!c.is_measured());
     }
 }

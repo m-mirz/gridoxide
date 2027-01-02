@@ -29,12 +29,6 @@ mod cli_import_test;
 mod cli_opf_test;
 #[path = "cli_qv_test.rs"]
 mod cli_qv_test;
-#[cfg(all(feature = "rao", feature = "ucte", feature = "iidm"))]
-#[path = "cli_rao_test.rs"]
-mod cli_rao_test;
-#[cfg(all(feature = "rao", feature = "ucte", feature = "iidm"))]
-#[path = "cli_security_test.rs"]
-mod cli_security_test;
 #[path = "cli_sensitivity_test.rs"]
 mod cli_sensitivity_test;
 #[path = "cli_short_circuit_test.rs"]

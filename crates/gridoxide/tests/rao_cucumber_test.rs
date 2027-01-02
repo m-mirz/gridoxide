@@ -68,13 +68,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::crac_json;
 use gridoxide::opf::ipm::IpmSolver;
-use gridoxide::rao::crac::*;
 use gridoxide::rao::evaluate::{FlowModel, evaluate_model};
 use gridoxide::rao::linear::ObjectiveUnit;
-use gridoxide::rao::{
-    Network, Resolution, SearchOptions, SecondPreventiveCondition, crac_json, run,
-};
+use gridoxide::rao::problem::*;
+use gridoxide::rao::{Network, Resolution, SearchOptions, SecondPreventiveCondition, run};
 use gridoxide::ucte;
 
 mod openrao;
@@ -707,13 +706,8 @@ fn resolve(kind: &str, reference: &str) -> PathBuf {
     openrao::root().join("files").join(kind).join(reference)
 }
 
-/// The scenario's configuration, read by the **library** and then clamped for
-/// this harness's own reasons.
-///
-/// `gridoxide::rao::parameters` is the reading; it used to live here, which is
-/// how the gate came to validate behaviour `gridox rao` could not ask for.
-/// Calling it from here is what keeps it validated: if that reading changes,
-/// these 1862 assertions say so.
+/// The scenario's configuration, as `crate::openrao_parameters` reads it, and then clamped for this
+/// harness's own reasons.
 ///
 /// The depth clamp stays **here**, because it is not a reading of the document.
 /// `max-preventive-search-tree-depth` is 5 in some configurations and a search
@@ -722,7 +716,7 @@ fn resolve(kind: &str, reference: &str) -> PathBuf {
 /// library honours what the file says; the harness declines to run it.
 fn options_from(config: &Path) -> SearchOptions {
     let text = std::fs::read_to_string(config).unwrap_or_default();
-    let mut options = gridoxide::rao::parameters::from_json(&text);
+    let mut options = crate::openrao_parameters::from_json(&text);
     options.max_depth = options.max_depth.min(3);
     options.curative_max_depth = options.curative_max_depth.map(|d| d.min(3));
     options
@@ -737,7 +731,7 @@ fn options_from(config: &Path) -> SearchOptions {
 fn flow_model_from(config: &Path) -> FlowModel {
     let text = std::fs::read_to_string(config).unwrap_or_default();
     match serde_json::from_str::<serde_json::Value>(&text) {
-        Ok(doc) => gridoxide::rao::parameters::flow_model(&doc),
+        Ok(doc) => crate::openrao_parameters::flow_model(&doc),
         Err(_) => FlowModel::Dc,
     }
 }
@@ -774,7 +768,7 @@ fn pick(
 /// action sits untouched, which is what the reference reports for a state that
 /// did not act. The sibling of [`resting_tap`], and needed for the same reason.
 fn setpoint_of(
-    crac: &Crac,
+    crac: &Problem,
     plan: &gridoxide::rao::Plan,
     net: &gridoxide::rao::Case,
     action: &str,
@@ -805,7 +799,7 @@ fn setpoint_of(
 }
 
 fn resting_tap(
-    crac: &Crac,
+    crac: &Problem,
     resolution: &Resolution,
     net: &gridoxide::rao::Case,
     transformers: &[gridoxide::network::Transformer],
@@ -838,7 +832,7 @@ fn resting_tap(
 /// steps are the only authority on which position an angle corresponds to, and
 /// the search reports angles.
 fn tap_in_network(
-    crac: &Crac,
+    crac: &Problem,
     resolution: &Resolution,
     net: &gridoxide::rao::Case,
     setpoints: &[gridoxide::rao::Setpoint],
@@ -879,7 +873,7 @@ fn tap_in_network(
 /// while the evaluator's bound has already been tightened by the reliability
 /// margin and, under AC, charged for reactive flow. Those are the right numbers
 /// for a margin and the wrong ones for this question.
-fn declared_threshold(crac: &Crac, cnec: &str, upper: bool, unit: MarginUnit) -> Option<f64> {
+fn declared_threshold(crac: &Problem, cnec: &str, upper: bool, unit: MarginUnit) -> Option<f64> {
     let cnec = crac.flow_cnecs.iter().find(|c| c.id == cnec)?;
     let want = match unit {
         MarginUnit::Ampere => Unit::Ampere,
@@ -905,7 +899,7 @@ fn declared_threshold(crac: &Crac, cnec: &str, upper: bool, unit: MarginUnit) ->
 /// MNEC that starts overloaded would otherwise be reported as the worst margin
 /// of a run that was never asked to repair it.
 fn worst_at_own_stage(
-    crac: &Crac,
+    crac: &Problem,
     unit: MarginUnit,
     pra: &HashMap<&str, Margin>,
     ara: &HashMap<String, Margin>,
@@ -1328,7 +1322,7 @@ fn check(scenario: &Scenario) -> Outcome {
         let mut used = Vec::new();
         let mut taps = HashMap::new();
         fn take_setpoints(
-            crac: &Crac,
+            crac: &Problem,
             setpoints: &[gridoxide::rao::Setpoint],
             used: &mut Vec<String>,
             taps: &mut HashMap<String, i32>,

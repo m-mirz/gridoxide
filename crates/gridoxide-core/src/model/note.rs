@@ -106,6 +106,12 @@ pub enum Kind {
     Disconnected,
     /// A converter that does not run, as nothing holds its DC voltage.
     ConverterIdle,
+    /// Contingencies an optimization of remedial actions cannot take.
+    ContingencyLeftOut,
+    /// Limits it cannot check.
+    LimitLeftOut,
+    /// Remedial actions it cannot offer.
+    ActionLeftOut,
 
     // Assumed.
     /// The angle reference chosen, as none is named or none holds its voltage.
@@ -221,7 +227,9 @@ impl Kind {
         use Kind::*;
         match self {
             NoNode | NotRead | AreaLeftOut | NoNominalVoltage | BoundaryInjection
-            | Disconnected | ConverterIdle => Group::LeftOut,
+            | Disconnected | ConverterIdle | ContingencyLeftOut | LimitLeftOut | ActionLeftOut => {
+                Group::LeftOut
+            }
             ReferenceChosen
             | ReferenceVoltage
             | ReferenceUnheld

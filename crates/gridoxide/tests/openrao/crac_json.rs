@@ -26,7 +26,7 @@
 //! # What is deliberately lossy
 //!
 //! Angle and voltage CNECs are counted, not converted — see
-//! [`Crac::angle_cnecs`]. Counter-trade range actions are carried but the
+//! [`Problem::angle_cnecs`]. Counter-trade range actions are carried but the
 //! optimizer does not model them. Both are stated in the model rather than
 //! hidden here.
 
@@ -34,7 +34,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use super::crac::*;
+use gridoxide::rao::problem::*;
 
 #[derive(Debug)]
 pub enum CracError {
@@ -103,18 +103,8 @@ pub struct CracReport {
     pub voltage_cnecs: usize,
 }
 
-impl CracReport {
-    /// True when nothing was skipped — the state a caller should normally
-    /// insist on before trusting an optimization built on this CRAC.
-    pub fn is_complete(&self) -> bool {
-        self.unknown_actions.is_empty()
-            && self.unknown_usage_rules.is_empty()
-            && self.dropped_actions.is_empty()
-    }
-}
-
 /// Read an OpenRAO JSON CRAC.
-pub fn parse(text: &str) -> Result<(Crac, CracReport), CracError> {
+pub fn parse(text: &str) -> Result<(Problem, CracReport), CracError> {
     let doc: Value = match serde_json::from_str(text) {
         Ok(doc) => doc,
         // 98 of the 428 CRACs in the reference checkout are not valid JSON:
@@ -192,7 +182,8 @@ fn neutralise_non_finite(text: &str) -> String {
     out
 }
 
-pub fn read(path: impl AsRef<std::path::Path>) -> Result<(Crac, CracReport), CracError> {
+#[cfg(feature = "ucte")]
+pub fn read(path: impl AsRef<std::path::Path>) -> Result<(Problem, CracReport), CracError> {
     let text =
         std::fs::read_to_string(path).map_err(|e| CracError::Json(serde_json::Error::io(e)))?;
     parse(&text)
@@ -244,7 +235,7 @@ fn default_instants() -> Vec<Instant> {
     ]
 }
 
-pub fn from_value(doc: &Value) -> Result<(Crac, CracReport), CracError> {
+pub fn from_value(doc: &Value) -> Result<(Problem, CracReport), CracError> {
     if !is_crac(doc) {
         return Err(CracError::NotACrac);
     }
@@ -352,7 +343,7 @@ pub fn from_value(doc: &Value) -> Result<(Crac, CracReport), CracError> {
         })
         .collect();
 
-    let crac = Crac {
+    let crac = Problem {
         id: text(doc, "id").unwrap_or_default(),
         name: text(doc, "name"),
         instants,
@@ -826,7 +817,7 @@ fn read_range_action(
         // set-point's own unit here — `Costly` measures movement in taps to
         // match.
         variation_cost: v.get("variationCosts").and_then(|c| {
-            Some(super::crac::VariationCost {
+            Some(VariationCost {
                 up: number(c, "up")?,
                 down: number(c, "down")?,
             })
